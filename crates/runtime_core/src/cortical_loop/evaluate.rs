@@ -23,7 +23,16 @@ impl CorticalLoop {
             "\x1b[33m>> [CORTEX] Evaluating physical evidence against strategy...\x1b[0m"
                 .to_string(),
         );
-        session.budget.record_call();
+        // Deterministic skip: a successful chunk read on a read-only mission is
+        // ledger-driven recon. The LLM evaluator added no signal (modifier ~0)
+        // and burned the call budget.
+        let skip_eval = !is_halt_action
+            && session.contract.read_only
+            && evidence.contains("[READ_CHUNK_OK]")
+            && !evidence.contains("[ACTION FAILED]");
+        if !skip_eval {
+            session.budget.record_call();
+        }
 
         let h_id = session.best_hypothesis_id.unwrap_or_default();
         // The Cortex force-pins `halt` for read-only audits once coverage is complete,
@@ -83,15 +92,26 @@ impl CorticalLoop {
             eval_evidence_context
         };
 
-        match EpistemicEngine::evaluate_evidence(
-            &self.client,
-            &self.api_key,
-            &h_content,
-            &evaluator_action,
-            &eval_evidence_context,
-        )
-        .await
-        {
+        let eval_result = if skip_eval {
+            self.log(
+                "\x1b[1;36m>> [EVAL BYPASS] Ledger-driven chunk read; LLM evaluator skipped.\x1b[0m"
+                    .to_string(),
+            );
+            Ok(crate::epistemic_engine::CriticResponse {
+                critique: "Deterministic: successful ledger-driven chunk read.".to_string(),
+                confidence_modifier: 0.10,
+            })
+        } else {
+            EpistemicEngine::evaluate_evidence(
+                &self.client,
+                &self.api_key,
+                &h_content,
+                &evaluator_action,
+                &eval_evidence_context,
+            )
+            .await
+        };
+        match eval_result {
             Err(e) => {
                 self.log(format!("\x1b[31m>> [CORTEX FATAL] Evaluator panicked: {}\x1b[0m", e));
 
