@@ -439,8 +439,14 @@ impl CorticalLoop {
                         .map(str::trim_end)
                         .filter(|t| !t.is_empty())
                         .unwrap_or(tail);
+                    let last_line = tail.lines().last().map(str::trim).unwrap_or("");
+                    let clean_sentinel_ending =
+                        last_line.eq_ignore_ascii_case("END OF REPORT") || last_line == "---";
                     let unclosed_backtick = cleaned_reasoning.matches('`').count() % 2 != 0;
-                    if unclosed_backtick || !tail.ends_with(['.', ')', '!', '`', '"']) {
+                    if unclosed_backtick
+                        || (!clean_sentinel_ending
+                            && !tail.ends_with(['.', ')', '!', '`', '"', ']']))
+                    {
                         defects.push(format!(
                             "report appears truncated (ends with {:?}); finish the final sentence",
                             tail.chars()

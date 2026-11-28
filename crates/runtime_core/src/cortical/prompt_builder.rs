@@ -38,7 +38,14 @@ pub fn build_enhanced_mission(
             gap_s,
             gap_len
         )
-    } else if session.coverage.coverage_pct() >= 99.9 && session.contract.read_only {
+    } else if session.coverage.coverage_pct() >= 99.9
+        && session.contract.read_only
+        && crate::completion_engine::SubgoalCompletionEngine::reconnaissance_complete(
+            &session.contract,
+            &session.local_evidence,
+            1.0,
+        )
+    {
         format!("{}\n\n[PHASE MANDATE: RECONNAISSANCE COMPLETE]\nYou have successfully read 100% of the target files. Do NOT propose any further read actions. You MUST now synthesize your findings and propose the `halt` action.", mission)
     } else if status == &ContractStatus::Satisfied && unwritten_targets.is_empty() {
         format!("{}\n\n[PHASE MANDATE: COMPLETION VERIFIED]\nThe deterministic contract has been satisfied. You MUST now propose the `halt` action. Do not propose any further reconnaissance.", mission)

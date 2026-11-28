@@ -91,6 +91,17 @@ impl MirrorBridge {
             }
         };
 
+        let bounded_corpus = if evidence_corpus.len() > 140_000 {
+            crate::epistemic_engine::EpistemicEngine::compress_preserving_reads_budget(
+                evidence_corpus,
+                4000,
+                8000,
+                120_000,
+            )
+        } else {
+            evidence_corpus.to_string()
+        };
+        let evidence_corpus = bounded_corpus.as_str();
         let is_report = crate::cortical::halt_claims::is_report_artifact(target_path);
         let target_abs = fs_target.display();
         let instructions = if is_report {

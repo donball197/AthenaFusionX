@@ -790,7 +790,35 @@ OUTPUT ONLY VALID JSON with this exact structure:
                 );
             }
             if !map.is_empty() {
-                let graph = TaskGraph { nodes: map };
+                let mut graph = TaskGraph { nodes: map };
+                for node in graph.nodes.values_mut() {
+                    let has_cmd_ok = node.success_criteria.iter().any(|c| c.trim() == "CMD_OK");
+                    let has_other_criteria = node
+                        .success_criteria
+                        .iter()
+                        .any(|c| !c.trim().is_empty() && c.trim() != "CMD_OK");
+                    if has_cmd_ok && has_other_criteria {
+                        let inferred =
+                            crate::completion_engine::SubgoalCompletionEngine::infer_contract(
+                                &node.id,
+                                &node.objective,
+                            );
+                        let command_required = inferred.conditions.iter().any(|condition| {
+                            matches!(
+                                condition,
+                                crate::completion_engine::CompletionCondition::CommandMarkerAcquired
+                                    | crate::completion_engine::CompletionCondition::CommandExecutionVerified { .. }
+                            )
+                        }) || Self::objective_requires_command(&node.objective);
+                        if !command_required {
+                            tracing::warn!(
+                                "Stripping spurious CMD_OK from node '{}' (other valid criteria present).",
+                                node.id
+                            );
+                            node.success_criteria.retain(|c| c.trim() != "CMD_OK");
+                        }
+                    }
+                }
                 Self::validate_success_contracts(&graph)?;
                 return Ok(graph);
             }

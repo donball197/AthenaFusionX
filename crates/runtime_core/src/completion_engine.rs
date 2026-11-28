@@ -103,7 +103,7 @@ pub struct CognitiveBudget {
 
 impl CognitiveBudget {
     pub fn default_for_node() -> Self {
-        Self { max_turns: 60, max_model_calls: 150, model_calls_made: 0 }
+        Self { max_turns: 200, max_model_calls: 500, model_calls_made: 0 }
     }
 
     pub fn record_call(&mut self) {
@@ -620,6 +620,26 @@ fn truncate_at_unquoted_stopper(line: &str, stoppers: &[&str]) -> String {
 /// appearance.
 /// P1-a: Extract ALL explicitly named shell commands from an objective.
 /// Handles "use 'sed'", "including grep", "run exactly: python3 ...", etc.
+fn contains_cmd_pattern(text: &str, pat: &str) -> bool {
+    let closes_token = pat.ends_with('\'') || pat.ends_with('`') || pat.ends_with('"');
+    let mut from = 0;
+    while let Some(rel) = text[from..].find(pat) {
+        let end = from + rel + pat.len();
+        if closes_token {
+            return true;
+        }
+        let boundary = text[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '/')));
+        if boundary {
+            return true;
+        }
+        from = end;
+    }
+    false
+}
+
 fn extract_all_named_commands(text: &str) -> Vec<String> {
     use std::collections::BTreeSet;
     const KNOWN_COMMANDS: &[&str] = &[
@@ -642,7 +662,7 @@ fn extract_all_named_commands(text: &str) -> Vec<String> {
             format!("`{}", cmd),
         ];
         for p in &patterns {
-            if text.contains(p.as_str()) {
+            if contains_cmd_pattern(text, p.as_str()) {
                 found.insert(cmd.to_string());
             }
         }
@@ -783,6 +803,19 @@ fn detect_read_only(text: &str) -> bool {
     PHRASES.iter().any(|p| lower.contains(p))
 }
 
+/// Returns true when `marker` appears as a declared criterion on its own
+/// line (e.g. `CMD_OK`, `- CMD_OK`, `SEARCH_MEMORY_OK:`, `READ_OK:path`),
+/// not merely as a substring inside prose ("how CMD_OK is used").
+/// This prevents bare marker words mentioned in mission prose from being
+/// mined into contract conditions when no formal criteria header exists.
+fn marker_declared(criteria_text: &str, marker: &str) -> bool {
+    criteria_text.lines().any(|l| {
+        let t = l.trim().trim_start_matches(['-', '*', '`', '>', ' ']);
+        let t = t.trim_end_matches('`');
+        t == marker || t.starts_with(&format!("{}:", marker))
+    })
+}
+
 fn declared_criteria_contract(
     node_id: &str,
     criteria_text: &str,
@@ -871,11 +904,11 @@ fn declared_criteria_contract(
         conditions.push(CompletionCondition::SearchCheckedAcquired { target });
     }
 
-    if criteria_text.contains("SEARCH_MEMORY_OK") {
+    if marker_declared(criteria_text, "SEARCH_MEMORY_OK") {
         conditions.push(CompletionCondition::SearchMemoryMarkerAcquired);
     }
 
-    if criteria_text.contains("DAG_LINEAGE_OK")
+    if marker_declared(criteria_text, "DAG_LINEAGE_OK")
         || criteria_text.contains("LINEAGE MODE: INHERIT_ONLY")
     {
         conditions.push(CompletionCondition::LineageEvidenceAcquired);
@@ -894,7 +927,7 @@ fn declared_criteria_contract(
         }
     }
 
-    if criteria_text.contains("CMD_OK") {
+    if marker_declared(criteria_text, "CMD_OK") {
         // P1-a: Extract ALL named commands from multi-step objectives.
         // The old code only extracted ONE command via extract_required_command
         // and fell back to CommandMarkerAcquired (any command satisfies),
@@ -976,7 +1009,7 @@ fn declared_criteria_contract(
     // code exists at the target. Only the checked form needs the
     // additional constraint.
     let has_analysis_signal =
-        criteria_text.contains("ANALYSIS_OK") || requires_semantic_verification(full_text);
+        marker_declared(criteria_text, "ANALYSIS_OK") || requires_semantic_verification(full_text);
     let has_checked_search = criteria_text.contains("SEARCH_CHECKED_OK:");
     let has_explicit_read_or_positive_search = conditions.iter().any(|c| {
         matches!(
@@ -987,7 +1020,7 @@ fn declared_criteria_contract(
                 | CompletionCondition::SearchTermAcquired { .. }
         )
     });
-    let is_inherit_only = criteria_text.contains("DAG_LINEAGE_OK")
+    let is_inherit_only = marker_declared(criteria_text, "DAG_LINEAGE_OK")
         || criteria_text.contains("LINEAGE MODE: INHERIT_ONLY");
     if (only_search_markers || has_output)
         && !has_explicit_read_or_positive_search
@@ -1004,7 +1037,7 @@ fn declared_criteria_contract(
     // other criteria it carries. Without this, a SEARCH_CHECKED_OK +
     // ANALYSIS_OK node can satisfy its physical criteria and terminate
     // without emitting the report its objective asked for.
-    if criteria_text.contains("ANALYSIS_OK")
+    if marker_declared(criteria_text, "ANALYSIS_OK")
         && !conditions.iter().any(|c| matches!(c, CompletionCondition::HaltDelivered))
     {
         conditions.push(CompletionCondition::HaltDelivered);
@@ -1163,7 +1196,7 @@ impl SubgoalCompletionEngine {
         let has_non_source_write_ok = extract_all_named_targets(scopes.criteria, "WRITE_OK:")
             .into_iter()
             .any(|p| !p.trim().ends_with(".rs"));
-        if scopes.criteria.contains("ANALYSIS_OK")
+        if marker_declared(scopes.criteria, "ANALYSIS_OK")
             && !scopes.criteria.contains("READ_OK:")
             && !scopes.criteria.contains("SEARCH_CODE_OK:")
             && !scopes.criteria.contains("SEARCH_CHECKED_OK:")
@@ -1515,7 +1548,7 @@ impl SubgoalCompletionEngine {
             conditions.push(CompletionCondition::WriteMarkerAcquired);
         }
 
-        if scopes.criteria.contains("ANALYSIS_OK")
+        if marker_declared(scopes.criteria, "ANALYSIS_OK")
             && !conditions.iter().any(|c| matches!(c, CompletionCondition::HaltDelivered))
         {
             conditions.push(CompletionCondition::HaltDelivered);

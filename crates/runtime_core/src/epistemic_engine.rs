@@ -455,10 +455,10 @@ impl EpistemicEngine {
 
                 if final_text.trim().is_empty() {
                     retries += 1;
-                    if retries > 2 {
+                    if retries >= 2 {
                         break;
                     }
-                    tokio::time::sleep(Duration::from_secs(2_u64.pow(retries as u32) * 2)).await;
+                    tokio::time::sleep(Duration::from_secs(2)).await;
                     continue;
                 }
                 let cleaned = Self::strip_thought_tags(&final_text);
@@ -1217,15 +1217,20 @@ authoritative action representation."#,
                 (Some(_), None) => true,
                 _ => false,
             };
-        let last_read_pos = ["[READ_OK]", "[READ_CHUNK_OK]"]
+        let node_start = evidence_so_far
+            .rfind("[DAG LINEAGE COMPLETE")
+            .unwrap_or(0);
+        let node_evidence = &evidence_so_far[node_start..];
+        let node_read_pos = ["[READ_OK]", "[READ_CHUNK_OK]"]
             .iter()
-            .filter_map(|m| evidence_so_far.rfind(m))
+            .filter_map(|m| node_evidence.rfind(m))
+            .map(|p| node_start + p)
             .max();
         let test_fix_needs_read = allow_test_fix_tools
-            && match (last_fail_pos, last_read_pos) {
-                (Some(fail), Some(read)) => read < fail,
-                (Some(_), None) => true,
-                _ => false,
+            && match (node_read_pos, last_fix_pos) {
+                (Some(read), Some(fix)) => read < fix,
+                (Some(_), None) => false,
+                (None, _) => true,
             };
         let test_fix_just_applied = is_command_strategy
             && !allow_test_fix_tools

@@ -466,6 +466,13 @@ fn has_lexical_substance(report: &str) -> bool {
             if slice.iter().all(|&b| matches!(b, b' ' | b'\n' | b'\t' | b'\r')) {
                 continue;
             }
+            // Do not penalize citing the same long workspace path across sections.
+            if slice
+                .split(|&b| matches!(b, b' ' | b'\n' | b'\t' | b'\r' | b'`' | b'"' | b'\''))
+                .any(|tok| tok.len() >= 28 && tok.contains(&b'/'))
+            {
+                continue;
+            }
             let count = windows.entry(slice).or_insert(0);
             *count += 1;
             if *count >= REPEATS {

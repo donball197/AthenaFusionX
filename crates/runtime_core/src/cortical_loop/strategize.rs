@@ -1095,9 +1095,13 @@ fields. Do NOT repeat the rejected proposal verbatim. Use the key \"type\" for t
                 );
                 let unclosed_fence = content.matches("```").count() % 2 == 1;
                 let tail = content.trim_end();
+                let last_line = tail.lines().last().map(str::trim).unwrap_or("");
+                let clean_sentinel_ending = last_line.eq_ignore_ascii_case("END OF REPORT")
+                    || last_line == "---"
+                    || tail.ends_with(['.', ')', '!', '?', '`', '"', ']']);
                 let truncated_ending = semantic
                     && !tail.is_empty()
-                    && (!tail.ends_with(['.', ')', '!', '?', '`', '"'])
+                    && (!clean_sentinel_ending
                         || content.matches('`').count() % 2 == 1);
                 let incomplete = unclosed_fence || truncated_ending;
                 let tiny = content.trim().len() < 500 && semantic;
