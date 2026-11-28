@@ -126,9 +126,23 @@ impl CorticalLoop {
         // so strict action_matches_strategy does not reject mutation proposals
         // while active_strategy is still read_file.
         {
-            let read_ok_done = session.local_evidence.contains("[READ_OK]")
-                || session.local_evidence.contains("[READ_FUNCTION_OK]")
-                || session.local_evidence.contains("[READ_CHUNK_OK]");
+            // File reads only: a directory listing is not a source read.
+            let read_ok_done = {
+                let lines: Vec<&str> = session.local_evidence.lines().collect();
+                lines.iter().enumerate().any(|(i, l)| {
+                    let t = l.trim_start();
+                    if let Some(rest) = t.strip_prefix("[READ_OK]") {
+                        let p = rest.split_whitespace().next().unwrap_or("");
+                        let listing = lines
+                            .get(i + 1)
+                            .map(|n| n.trim() == "DIRECTORY LISTING:")
+                            .unwrap_or(false);
+                        !p.is_empty() && !listing && !std::path::Path::new(p).is_dir()
+                    } else {
+                        t.starts_with("[READ_FUNCTION_OK]") || t.starts_with("[READ_CHUNK_OK]")
+                    }
+                })
+            };
             // FOREVER FIX: only real source-patch conditions arm the pivot.
             // Report-only WritePathAcquired must never inject replace_lines.
             let has_source_patch_condition = session.contract.conditions.iter().any(|c| {
@@ -145,7 +159,9 @@ impl CorticalLoop {
                     || m.contains("remove the unconditional")
             };
             let patch_marker_needed = has_source_patch_condition
-                || (mission_asks_source_mutation && !session.contract.read_only);
+                || (mission_asks_source_mutation
+                    && session.contract.is_mutation_task
+                    && !session.contract.read_only);
             let already_mutated = session.local_evidence.contains("[PATCH_FUNCTION_OK]")
                 || session.local_evidence.contains("[DIFF_PATCH_OK]")
                 || session.local_evidence.contains("[REPLACE_LINES_OK]")

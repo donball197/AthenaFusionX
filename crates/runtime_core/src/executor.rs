@@ -140,6 +140,8 @@ pub(crate) fn sanitize_in(workspace_root: &Path, path: &str) -> Result<PathBuf> 
         let crate_fallback = workspace_root.join("crates/runtime_core/src").join(p);
         if crate_fallback.exists() {
             crate_fallback
+        } else if let Some(found) = resolve_unique_suffix(workspace_root, p)? {
+            found
         } else if let Some(filename) = p.file_name().and_then(|f| f.to_str()) {
             let lower = filename.to_lowercase();
             let mut matched = None;
@@ -1399,5 +1401,50 @@ mod marker_hygiene_tests {
         assert!(write_target_is_fresh(&name, std::time::UNIX_EPOCH));
         let future = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
         assert!(!write_target_is_fresh(&name, future));
+    }
+}
+
+
+const SUFFIX_SEARCH_SKIP: &[&str] = &[
+    "target", "node_modules", ".git", ".venv", ".venv-mimo", ".nexus_venv",
+    "__pycache__", ".fastembed_cache", "vendor", "third_party",
+    ".patch_backups", ".surgical_backup", ".pytest_cache",
+];
+
+/// Bounded-depth search for a unique file whose path ends with `rel`
+/// (component-wise). Ok(None) = no match; Err = ambiguous.
+fn resolve_unique_suffix(root: &Path, rel: &Path) -> anyhow::Result<Option<std::path::PathBuf>> {
+    const MAX_DEPTH: usize = 6;
+    let mut matches: Vec<std::path::PathBuf> = Vec::new();
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            let path = entry.path();
+            if ft.is_dir() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if depth < MAX_DEPTH && !SUFFIX_SEARCH_SKIP.contains(&name.as_str()) {
+                    stack.push((path, depth + 1));
+                }
+            } else if path.ends_with(rel) {
+                matches.push(path);
+                if matches.len() > 5 {
+                    break;
+                }
+            }
+        }
+    }
+    match matches.len() {
+        0 => Ok(None),
+        1 => Ok(matches.pop()),
+        _ => Err(anyhow!(
+            "PATH_AMBIGUOUS: {} matches multiple files: {}",
+            rel.display(),
+            matches.iter().map(|m| m.display().to_string()).collect::<Vec<_>>().join(", ")
+        )),
     }
 }

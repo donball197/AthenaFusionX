@@ -158,8 +158,11 @@ impl EpistemicEngine {
                             "model": model_endpoint,
                             "messages": [{"role": "user", "content": text}],
                             "max_tokens": effective_max_tokens,
-                            "temperature": (match retries { 0 => 0.0_f64, 1 => 0.3, 2 => 0.6, _ => 0.8 })
+                            "temperature": (match retries { 0 => 0.15_f64, 1 => 0.35, 2 => 0.6, _ => 0.8 })
                         });
+                        if resolved.provider_name == "nvidia" {
+                            p["frequency_penalty"] = serde_json::json!(0.15);
+                        }
                         if model_endpoint.contains("Beam") {
                             p["reasoning_effort"] = serde_json::json!("low");
                         }
@@ -1189,6 +1192,65 @@ authoritative action representation."#,
             mission, strategy, world_context, bounded_evidence
         );
 
+        let allow_pre_write_recon = strategy.starts_with("write_file:")
+            && !mission.contains("[PHASE MANDATE: RECONNAISSANCE VERIFIED]")
+            && !evidence_so_far.contains("[WRITE_OK]");
+        let last_fail_pos = evidence_so_far.rfind("[ACTION FAILED]");
+        let last_fix_pos = [
+            "[DIFF_PATCH_OK]",
+            "[REPLACE_LINES_OK]",
+            "[WRITE_OK]",
+            "[CMD_OK]",
+        ]
+        .iter()
+        .filter_map(|m| evidence_so_far.rfind(m))
+        .max();
+        let is_command_strategy = strategy.starts_with("execute_command:")
+            || (crate::tools::schema::native_tool_name_for_strategy(strategy).is_none()
+                && (strategy.contains("pytest")
+                    || strategy.contains("cargo test")
+                    || strategy.contains("python ")
+                    || strategy.contains("&&")));
+        let allow_test_fix_tools = is_command_strategy
+            && match (last_fail_pos, last_fix_pos) {
+                (Some(fail), Some(fix)) => fail > fix,
+                (Some(_), None) => true,
+                _ => false,
+            };
+        let last_read_pos = ["[READ_OK]", "[READ_CHUNK_OK]"]
+            .iter()
+            .filter_map(|m| evidence_so_far.rfind(m))
+            .max();
+        let test_fix_needs_read = allow_test_fix_tools
+            && match (last_fail_pos, last_read_pos) {
+                (Some(fail), Some(read)) => read < fail,
+                (Some(_), None) => true,
+                _ => false,
+            };
+        let test_fix_just_applied = is_command_strategy
+            && !allow_test_fix_tools
+            && matches!((last_fail_pos, last_fix_pos), (Some(fail), Some(fix)) if fix > fail);
+        let unlock_all_tools = allow_pre_write_recon || allow_test_fix_tools;
+
+        let prompt = if test_fix_just_applied {
+            format!(
+                "{}\n\n[TEST FIX APPLIED — VERIFY NOW]\nA patch just landed after the previous test failure. Do NOT run `sed` or inline edits. Immediately execute the required test command verbatim to verify your fix.",
+                prompt
+            )
+        } else if test_fix_needs_read {
+            format!(
+                "{}\n\n[TEST FAILURE REMEDIATION - STEP 1: READ FIRST]\nYour previous test command failed. Before editing, you MUST call `read_file` on the failing test file (so you see the exact failing lines, helper configs, and sequence-length limits).",
+                prompt
+            )
+        } else if allow_test_fix_tools {
+            format!(
+                "{}\n\n[TEST FAILURE REMEDIATION - STEP 2: PATCH]\nYou have read the failing test file and source. Now fix ALL failing tests shown in the pytest output before re-running.\n- If multiple tests failed, prefer `write_file` to emit the complete corrected test file in one call; for a single localized fix you may use `diff_patch` (`type`: `'diff_patch'`, `path`, `search`, `replace`, `reasoning`).\n- CRITICAL for `diff_patch`: `search` MUST be the OLD/CURRENT buggy lines copied verbatim from `[READ_OK]` (never put the desired new code in `search`), and `replace` MUST be the NEW fixed lines (different from `search`).\n- Fix coupled constraints together (e.g., if raising image size increases visual tokens, also ensure `patch_size` / `max_sequence_length` fit).\n- Do NOT use `replace_lines` or global `sed -i`.",
+                prompt
+            )
+        } else {
+            prompt
+        };
+
         let is_open_halt_strategy = strategy.starts_with("halt:");
         let strategy_tools = if is_open_halt_strategy {
             Vec::new()
@@ -1196,6 +1258,24 @@ authoritative action representation."#,
             crate::tools::schema::tool_declarations_for_strategy(
                 crate::tools::schema::CognitivePhase::Verification,
                 "halt",
+            )
+        } else if test_fix_needs_read {
+            crate::tools::schema::tool_declarations_for_phase(
+                crate::tools::schema::CognitivePhase::All,
+            )
+            .into_iter()
+            .filter(|t| matches!(t.name.as_str(), "read_file" | "read_file_chunk"))
+            .collect()
+        } else if allow_test_fix_tools {
+            crate::tools::schema::tool_declarations_for_phase(
+                crate::tools::schema::CognitivePhase::All,
+            )
+            .into_iter()
+            .filter(|t| matches!(t.name.as_str(), "read_file" | "read_file_chunk" | "diff_patch" | "write_file"))
+            .collect()
+        } else if allow_pre_write_recon {
+            crate::tools::schema::tool_declarations_for_phase(
+                crate::tools::schema::CognitivePhase::All,
             )
         } else {
             crate::tools::schema::tool_declarations_for_strategy(phase, strategy)
@@ -1208,16 +1288,16 @@ authoritative action representation."#,
 
             }],
             "generationConfig": {
-                "temperature": 0.0,
+                "temperature": 0.15,
                 "maxOutputTokens": 8192
             }
         });
 
         // Explicit native strategies are authoritative. When the strategy
         // resolves to exactly one native tool, force that tool at the
-        // OpenAI-compatible provider boundary. This prevents the model from
-        // silently substituting another native action.
-        if !is_open_halt_strategy {
+        // OpenAI-compatible provider boundary — except when unlocking all tools
+        // for pre-write recon or test-failure remediation.
+        if !is_open_halt_strategy && !unlock_all_tools {
             if let Some(expected_tool) =
                 crate::tools::schema::native_tool_name_for_strategy(strategy)
             {

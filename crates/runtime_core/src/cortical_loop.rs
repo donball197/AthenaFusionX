@@ -935,6 +935,19 @@ pub(crate) fn filter_claim_bound_lineage(
                     | CC::SearchCheckedAcquired { .. }
             )
         });
+    let test_runner_node = conditions.iter().any(|c| {
+        matches!(
+            c,
+            CC::CommandMarkerAcquired
+                | CC::CommandExecutionVerified { .. }
+                | CC::MathematicalExecutionVerified { .. }
+        )
+    }) && (local_lower.contains("pytest")
+        || local_lower.contains("cargo test")
+        || local_lower.contains("unittest")
+        || claimed_cmds
+            .iter()
+            .any(|c| c.contains("pytest") || c.contains("cargo test") || c.contains("unittest")));
 
     let block_overlaps = |header: &str| -> bool {
         let h = header.trim_start();
@@ -1016,7 +1029,7 @@ pub(crate) fn filter_claim_bound_lineage(
                     == crate::evidence_paths::normalize_path(cp)
         }) || local_lower.contains(&block_path.to_ascii_lowercase())
             || basename_matches
-            || (pure_synthesis_node && is_read_evidence)
+            || ((pure_synthesis_node || test_runner_node) && is_read_evidence)
     };
 
     let mut out = String::new();

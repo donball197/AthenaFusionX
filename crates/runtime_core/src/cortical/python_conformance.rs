@@ -78,6 +78,22 @@ pub(crate) fn python_conformance_defects(
         .split("\nMANDATORY NODE SUCCESS CRITERIA:")
         .next()
         .unwrap_or(objective);
+    let mut ignored_path_tokens: Vec<String> = Vec::new();
+    for raw_tok in obj_for_idents.split_whitespace() {
+        let cleaned = raw_tok.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '/' && c != '.' && c != '_' && c != '-');
+        if cleaned.contains('/')
+            || cleaned.ends_with(".py")
+            || cleaned.ends_with(".rs")
+            || cleaned.ends_with(".md")
+            || cleaned.ends_with(".json")
+        {
+            for seg in cleaned.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+                if !seg.is_empty() {
+                    ignored_path_tokens.push(seg.to_string());
+                }
+            }
+        }
+    }
     for tok in obj_for_idents.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
         let tok = tok.trim_matches('_');
         let is_snake = tok.contains('_');
@@ -96,7 +112,7 @@ pub(crate) fn python_conformance_defects(
         {
             continue;
         }
-        if TOOL_NAMES.contains(&tok) || matches!(tok, "CodeWriter" | "CodeAnalyzer" | "AthenaFusionX" | "RedTeam") {
+        if TOOL_NAMES.contains(&tok) || matches!(tok, "CodeWriter" | "CodeAnalyzer" | "AthenaFusionX" | "RedTeam") || ignored_path_tokens.iter().any(|p| p == tok) {
             continue;
         }
         if !idents.iter().any(|i| i == tok) {

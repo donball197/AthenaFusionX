@@ -91,20 +91,33 @@ impl MirrorBridge {
             }
         };
 
+        let is_report = crate::cortical::halt_claims::is_report_artifact(target_path);
+        let target_abs = fs_target.display();
+        let instructions = if is_report {
+            format!(
+                "- Use the `write` tool to create `{target_abs}`.\n\
+                 - Content must be complete prose. No code blocks.\n\
+                 - Reference functions by name only (backticks ok).\n\
+                 - Do NOT cite line numbers.\n\
+                 - Finish every sentence. Close every section.\n"
+            )
+        } else {
+            format!(
+                "- First use the `read` tool to inspect the relevant workspace source files so you know exact module paths, class/function signatures, and conventions.\n\
+                 - Then use the `write` tool to write the COMPLETE, syntactically valid file to `{target_abs}` (exact path).\n\
+                 - Do NOT write placeholders or truncated stubs.\n"
+            )
+        };
+
         let prompt = format!(
-            "You are a subagent in the AthenaFusionX audit pipeline.\n\
-             Your ONLY task: write the deliverable file.\n\n\
+            "You are a subagent in the AthenaFusionX pipeline.\n\
+             Your ONLY task: produce the deliverable file.\n\n\
              MISSION:\n{mission}\n\n\
-             TARGET FILE: {prompt_target}\n\
-             (relative to workspace root)\n\n\
+             EXACT TARGET FILE PATH: {target_abs}\n\
+             (workspace-relative: {prompt_target})\n\n\
              EVIDENCE GATHERED BY THE PARENT AGENT:\n\
-             ---\n{evidence_corpus}\n---\n\n\
-             INSTRUCTIONS:\n\
-             - Use the `write` tool to create {prompt_target}.\n\
-             - Content must be complete prose. No code blocks.\n\
-             - Reference functions by name only (backticks ok).\n\
-             - Do NOT cite line numbers.\n\
-             - Finish every sentence. Close every section.\n"
+             ---\n{evidence_corpus}\n--- \n\n\
+             INSTRUCTIONS:\n{instructions}"
         );
 
         let client = reqwest::Client::builder().timeout(self.timeout).build()?;

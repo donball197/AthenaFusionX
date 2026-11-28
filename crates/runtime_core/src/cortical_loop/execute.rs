@@ -419,6 +419,22 @@ impl CorticalLoop {
                     .lines()
                     .filter(|l| l.starts_with("[WRITE_CONFORMANCE_FAILED]"))
                     .count();
+                if conformance_fails >= 3
+                    && std::env::var("NEXUS_MIRROR_DELEGATION").as_deref() == Ok("1")
+                    && !session.local_evidence.contains("[MIRROR_DELEGATION_REQUESTED]")
+                {
+                    if let Some(target_py) = mutation_paths.iter().find(|p| p.ends_with(".py")) {
+                        self.log(format!(
+                            "\x1b[1;36m>> [MIRROR] {} write conformance failures; requesting mirror delegation for `{}`.\x1b[0m",
+                            conformance_fails, target_py
+                        ));
+                        session.local_evidence.push_str(&format!(
+                            "[MIRROR_DELEGATION_REQUESTED] {}\n",
+                            target_py
+                        ));
+                        return Ok(CortexState::Strategize);
+                    }
+                }
                 if conformance_fails >= 5 {
                     session.local_evidence.push_str(
                         "[WRITE_CONFORMANCE_TERMINAL] Could not produce a conforming file after 5 attempts. No WRITE_OK or completion claim is authorized.\n",

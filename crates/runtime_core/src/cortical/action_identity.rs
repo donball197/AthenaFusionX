@@ -59,6 +59,16 @@ pub(crate) fn action_key(action: &AgentAction) -> String {
         return format!("halt:{:016x}", h.finish());
     }
 
+    // A diff_patch's identity includes its search/replace payload so fixing
+    // a second location in the same file is not vetoed as a duplicate.
+    if let AgentAction::DiffPatch { path, search, replace, .. } = action {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        search.hash(&mut h);
+        replace.hash(&mut h);
+        return format!("diff_patch:{}:{:016x}", path, h.finish());
+    }
+
     match input {
         Some(input) => calculate_action_key(input),
         None => format!("{:?}", action),

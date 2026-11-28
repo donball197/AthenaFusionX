@@ -1,0 +1,224 @@
+            // REFUSED-ACTION VETO: the read-only gate refuses before an action
+            // ever counts as attempted, so classify_duplicate never sees it and
+            // the same refused proposal was re-admitted every turn (60-turn
+            // spin). Once a refusal marker exists, veto repeats of any action
+            // the gate would refuse again.
+            if session.contract.read_only
+                && crate::cortical::read_only_gate::violates_read_only(&action)
+                && session.local_evidence.contains("[READ_ONLY_VIOLATION]")
+            {
+                self.log(format!(
+                    "\x1b[1;31m>> [ANTI-LOOP] Action [{}] was already refused by the read-only gate; vetoing re-proposal.\x1b[0m",
+                    action_key
+                ));
+                refused_cmds.push(match &action {
+                    AgentAction::ExecuteCommand { command, .. } => command.clone(),
+                    _ => action_key.clone(),
+                });
+                vetoed_keys.push(action_key);
+                continue;
+            }
+
+            // STRICT ANTI-LOOP:
+            // An identical action that has already crossed the execution
+            // boundary is not new evidence. Drop it from the batch, but
+            // let never-attempted sibling actions in the same proposal
+            // proceed -- one stale action must not starve the rest.
+            //
+            // EXCEPTION — active compile remediation:
+            // While a retention episode is open, the on-disk source is
+            // known to have changed since the previously-recorded attempt.
+            let bypass_antiloop_for_retention = session.compile_remediation.is_active()
+                && matches!(
+                    action,
+                    AgentAction::PatchFunction { .. }
+                        | AgentAction::ReadFunction { .. }
+                        | AgentAction::ReadFileChunk { .. }
+                        | AgentAction::ReadFile { .. }
+                );
+
+            // A repeated WriteFile is not a duplicate if its previous effect is
+            // gone (reverted, or never landed): the target is physically absent.
+            // Capped so an identical write that keeps failing still trips the veto.
+            let write_target_absent = is_retryable_absent_write(&action, attempt_count)
+                || is_retryable_rejected_halt(
+                    &action,
+                    attempt_count as usize,
+                    &session.local_evidence,
+                );
+
+            if attempt_count >= 1 && !bypass_antiloop_for_retention && !write_target_absent {
+                match crate::anti_loop::classify_duplicate(
+                    &action,
+                    &session.contract,
+                    &session.local_evidence,
+                ) {
+                    crate::anti_loop::FilterOutcome::ConditionSatisfied => {
+                        self.log(
+                            "\x1b[1;32m>> [ANTI-LOOP RESOLVED] Required command already executed; condition satisfied. Skipping redispatch.\x1b[0m"
+                                .to_string(),
+                        );
+                        condition_satisfied_seen = true;
+                    }
+                    crate::anti_loop::FilterOutcome::AllowRetry => {
+                        // RETRY CAP: AllowRetry exists for transient failures. A
+                        // deterministic failure (e.g. permission denied) would be
+                        // retried until the turn budget is gone, so stop
+                        // re-admitting the same command after 3 attempts.
+                        if attempt_count >= 3
+                            && matches!(&action, AgentAction::ExecuteCommand { .. } | AgentAction::WriteFile { .. })
+                        {
+                            self.log(format!(
+                                "\x1b[1;31m>> [ANTI-LOOP] Command [{}] already attempted {} times without satisfying its contract; vetoing further retries.\x1b[0m",
+                                action_key, attempt_count
+                            ));
+                            vetoed_keys.push(action_key);
+                            continue;
+                        }
+                        self.log(
+                            "\x1b[1;33m>> [ANTI-LOOP] Duplicate required by contract with no marker; permitting retry.\x1b[0m"
+                                .to_string(),
+                        );
+                        filtered_actions.push(action);
+                    }
+                    crate::anti_loop::FilterOutcome::FilterAndDecay => {
+                        self.log(format!(
+                            "\x1b[1;31m>> [ANTI-LOOP] Duplicate action [{}] filtered from batch.\x1b[0m",
+                            action_key
+                        ));
+                        vetoed_keys.push(action_key);
+                    }
+                }
+            } else {
+                if attempt_count >= 1 {
+                    self.log(format!(
+                        "\x1b[1;33m>> [ANTI-LOOP] Permitting repeated action [{}] (retention bypass or absent write target).\x1b[0m",
+                        action_key
+                    ));
+                }
+                filtered_actions.push(action);
+            }
+        }
+
+        // REFUSAL -> HALT: when every proposed action was refused by the
+        // read-only gate, report the refusal as a halt finding (once per node)
+        // instead of spinning until belief decays.
+        if filtered_actions.is_empty()
+            && !refused_cmds.is_empty()
+            && !session.local_evidence.contains("[REFUSAL_HALT_EMITTED]")
+        {
+            let cmds: Vec<String> = refused_cmds.iter().map(|c| c.replace('`', "")).collect();
+            let report = format!(
+                "Read-only gate refusal finding: the read-only command gate refused the required command before execution, so no command output was collected and this audit criterion is not met. Refused command: {}. The gate refuses command substitution, redirection and other constructs it cannot prove read-only; the command must be rewritten without them to be retried.",
+                cmds.join(" ; ")
+            );
+            session.local_evidence.push_str("[REFUSAL_HALT_EMITTED]\n");
+            self.log(
+                "\x1b[1;36m>> [ANTI-LOOP] Converting read-only refusal into a halt finding.\x1b[0m"
+                    .to_string(),
+            );
+            return AntiLoopOutcome::Proceed(vec![AgentAction::Halt {
+                _thought_process: None,
+                reasoning: report,
+            }]);
+        }
+
+        if filtered_actions.is_empty() && condition_satisfied_seen && vetoed_keys.is_empty() {
+            self.log(
+                "[ANTI-LOOP RESOLVED] All proposed actions already satisfy their required command condition; returning to Strategize for any remaining verification or remediation."
+                    .to_string(),
+            );
+            return AntiLoopOutcome::NeedsStrategize;
+--- planner 840-900 (near the CommandExecutionVerified match) ---
+            // completion engine's authoritative contract inference so the
+            // planner and executor cannot disagree about whether a command
+            // is actually required by the objective.
+            //
+            // infer_contract's has_write and command-condition branches are
+            // mutually exclusive except for the narrow leads_with_command_verb
+            // case (objective must literally START WITH "execute "/"run ").
+            // CRITICAL RULE [MATHEMATICAL DERIVATION] mandates a compound
+            // objective of the shape "write a script ... and execute it to
+            // compute ...", which contains a write verb NOT at the start of
+            // the text -- so infer_contract always takes the has_write path
+            // and never emits CommandMarkerAcquired/CommandExecutionVerified
+            // for these nodes, making command_required permanently false and
+            // rejecting every mathematical-derivation node the planner
+            // produces. Confirmed root cause (2026-09-26): the ALL/ANY
+            // duality-verification mission failed at the planner stage on
+            // every attempt with "objective does not require command
+            // execution", before any DAG node ever ran.
+            //
+            // Fix: also accept a standalone, independent signal that the
+            // objective explicitly names an execute/run action anywhere in
+            // its text (not just leading it) -- this is deliberately looser
+            // than infer_contract's classification, since CRITICAL RULE
+            // [CRITERION-ACTION CONSISTENCY] already tells the planner model
+            // not to attach CMD_OK unless the node genuinely requires command
+            // execution; this check exists to catch hallucinated/copied
+            // criteria, not to double as a strict grammar classifier.
+            if node.success_criteria.iter().any(|criterion| criterion.trim() == "CMD_OK") {
+                let inferred = crate::completion_engine::SubgoalCompletionEngine::infer_contract(
+                    &node.id,
+                    &node.objective,
+                );
+
+                let command_required = inferred.conditions.iter().any(|condition| {
+                    matches!(
+                        condition,
+                        crate::completion_engine::CompletionCondition::CommandMarkerAcquired
+                            | crate::completion_engine::CompletionCondition::CommandExecutionVerified { .. }
+                    )
+                }) || Self::objective_requires_command(&node.objective);
+
+                if !command_required {
+                    return Err(anyhow::anyhow!(
+                        "Planner produced invalid CMD_OK contract for node '{}': objective does not require command execution.",
+                        node.id
+                    ));
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    fn strip_terminal_nodes(graph: &mut TaskGraph) {
+        let terminal_ids: Vec<String> = graph
+            .nodes
+            .iter()
+            .filter(|(_, node)| {
+                let obj = node.objective.trim().to_lowercase();
+                // ⚡ FIX: Don't strip nodes that include a file path (a write step)
+                if obj.contains(".md") || obj.contains(".json") || obj.contains(".rs") {
+--- validation tests ---
+crates/runtime_core/src/orchestrator_v2/planner.rs:1661:    fn missing_success_criteria_are_rejected_for_real_nodes() {
+crates/runtime_core/src/orchestrator_v2/planner.rs:1679:    fn empty_success_criteria_are_rejected_for_real_nodes() {
+--- contract struct name ---
+--- condition enum ---
+    /// `[DIFF_PATCH_OK]` (or vice versa). `PatchMarkerAcquired` remains
+    /// for inference paths that cannot determine a specific kind/path.
+    PatchPathAcquired {
+        kind: String,
+        path: String,
+        function_name: Option<String>,
+    },
+    CommandMarkerAcquired,
+    CommandExecutionVerified {
+        command: String,
+    },
+    /// Mathematical derivation execution has a deliberately broader
+    /// evidence compatibility rule than ordinary command execution.
+    /// This must remain explicit so mathematical evidence can never
+    /// satisfy an unrelated CommandExecutionVerified contract.
+    MathematicalExecutionVerified {
+        command: String,
+    },
+    LineageEvidenceAcquired,
+    ReadFunctionMarkerAcquired {
+        path: String,
+        function_name: String,
+    },
+    SourceCodeEvidenceRequired,
+    /// Inline-analysis nodes: the deliverable is the HALT answer itself.
+    HaltDelivered,

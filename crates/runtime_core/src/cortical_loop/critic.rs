@@ -763,6 +763,48 @@ impl CorticalLoop {
             }
         }
 
+        // DIAGNOSTIC-READ BYPASS: when a command/test condition is active and the
+        // latest command failed without a subsequent patch/fix, non-destructive
+        // reads/searches to inspect the failing test or source must not be vetoed
+        // by the LLM critic's ANTI-REDUNDANT-READ rule anchoring on [WRITE_OK].
+        {
+            let has_cmd_cond = session.contract.conditions.iter().any(|c| {
+                matches!(
+                    c,
+                    crate::completion_engine::CompletionCondition::CommandMarkerAcquired
+                        | crate::completion_engine::CompletionCondition::CommandExecutionVerified { .. }
+                        | crate::completion_engine::CompletionCondition::MathematicalExecutionVerified { .. }
+                )
+            });
+            let last_fail_pos = session.local_evidence.rfind("[ACTION FAILED]");
+            let last_fix_pos = ["[DIFF_PATCH_OK]", "[REPLACE_LINES_OK]", "[WRITE_OK]", "[CMD_OK]"]
+                .iter()
+                .filter_map(|m| session.local_evidence.rfind(m))
+                .max();
+            let unaddressed_fail = match (last_fail_pos, last_fix_pos) {
+                (Some(f), Some(x)) => f > x,
+                (Some(_), None) => true,
+                _ => false,
+            };
+            let diagnostic_read = !actions.is_empty()
+                && actions.iter().all(|a| {
+                    matches!(
+                        a,
+                        AgentAction::ReadFile { .. }
+                            | AgentAction::ReadFileChunk { .. }
+                            | AgentAction::SearchCode { .. }
+                    )
+                });
+            if has_cmd_cond && unaddressed_fail && diagnostic_read {
+                self.log(
+                    "\x1b[1;36m>> [CRITIC BYPASS] Test-failure diagnostic read; LLM critic skipped.\x1b[0m"
+                        .to_string(),
+                );
+                session.last_critic_rejected_actions = None;
+                return Ok(CortexState::Execute { actions, proposal, belief });
+            }
+        }
+
         self.log("\x1b[31m>> [RED TEAM] Criticizing proposal...\x1b[0m".to_string());
         session.budget.record_call();
 

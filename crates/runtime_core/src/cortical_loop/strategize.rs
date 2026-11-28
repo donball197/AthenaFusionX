@@ -1389,6 +1389,49 @@ fields. Do NOT repeat the rejected proposal verbatim. Use the key \"type\" for t
             };
 
             let veto_pivot_ok = veto_mandated_pivot_ok(first_action, session);
+            let pre_write_recon_ok = active_strategy.starts_with("write_file:")
+                && matches!(
+                    first_action,
+                    AgentAction::SearchCode { .. }
+                        | AgentAction::ReadFile { .. }
+                        | AgentAction::ReadFileChunk { .. }
+                        | AgentAction::ReadFunction { .. }
+                )
+                && !session.local_evidence.contains("[WRITE_OK]");
+            let last_fail_pos = session.local_evidence.rfind("[ACTION FAILED]");
+            let last_fix_pos = [
+                "[DIFF_PATCH_OK]",
+                "[REPLACE_LINES_OK]",
+                "[WRITE_OK]",
+                "[CMD_OK]",
+            ]
+            .iter()
+            .filter_map(|m| session.local_evidence.rfind(m))
+            .max();
+            let has_unaddressed_cmd_fail = match (last_fail_pos, last_fix_pos) {
+                (Some(fail), Some(fix)) => fail > fix,
+                (Some(_), None) => true,
+                _ => false,
+            };
+            let is_cmd_contract = active_strategy.starts_with("execute_command:")
+                || session.contract.conditions.iter().any(|c| {
+                    matches!(
+                        c,
+                        crate::completion_engine::CompletionCondition::CommandMarkerAcquired
+                            | crate::completion_engine::CompletionCondition::CommandExecutionVerified { .. }
+                            | crate::completion_engine::CompletionCondition::MathematicalExecutionVerified { .. }
+                    )
+                });
+            let test_fix_pivot_ok = is_cmd_contract
+                && has_unaddressed_cmd_fail
+                && matches!(
+                    first_action,
+                    AgentAction::ReadFile { .. }
+                        | AgentAction::ReadFileChunk { .. }
+                        | AgentAction::DiffPatch { .. }
+                        | AgentAction::ReplaceLines { .. }
+                        | AgentAction::WriteFile { .. }
+                );
 
             if !strategy_ok
                 && !advances_unmet
@@ -1399,6 +1442,8 @@ fields. Do NOT repeat the rejected proposal verbatim. Use the key \"type\" for t
                 && !audit_read_pivot_ok
                 && !cross_action_pivot_ok
                 && !post_read_mutation_pivot_ok
+                && !pre_write_recon_ok
+                && !test_fix_pivot_ok
             {
                 self.log(format!(
                     "\x1b[1;31m>> [STRATEGY VIOLATION]\x1b[0m Selected strategy '{}' produced incompatible action '{:?}'. Rejecting proposal and forcing re-strategy.",
