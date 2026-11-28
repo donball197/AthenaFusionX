@@ -112,3 +112,4 @@ pub mod journal;
 
 #[cfg(test)]
 mod report_readonly_dryrun;
+pub mod harness;
