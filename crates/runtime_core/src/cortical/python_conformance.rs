@@ -71,9 +71,19 @@ pub(crate) fn python_conformance_defects(
         })
         .collect();
     let mut idents: Vec<String> = Vec::new();
-    for tok in objective.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+    let obj_for_idents = objective
+        .split("\nASSIGNED ROLE:")
+        .next()
+        .unwrap_or(objective)
+        .split("\nMANDATORY NODE SUCCESS CRITERIA:")
+        .next()
+        .unwrap_or(objective);
+    for tok in obj_for_idents.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
         let tok = tok.trim_matches('_');
-        if tok.len() < 3 || !tok.contains('_') {
+        let is_snake = tok.contains('_');
+        let is_camel = tok.chars().filter(|c| c.is_ascii_uppercase()).count() >= 2
+            && tok.chars().any(|c| c.is_ascii_lowercase());
+        if tok.len() < 3 || (!is_snake && !is_camel) {
             continue;
         }
         // marker tokens such as WRITE_OK
@@ -86,7 +96,7 @@ pub(crate) fn python_conformance_defects(
         {
             continue;
         }
-        if TOOL_NAMES.contains(&tok) {
+        if TOOL_NAMES.contains(&tok) || matches!(tok, "CodeWriter" | "CodeAnalyzer" | "AthenaFusionX" | "RedTeam") {
             continue;
         }
         if !idents.iter().any(|i| i == tok) {

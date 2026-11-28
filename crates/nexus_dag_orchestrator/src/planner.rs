@@ -77,7 +77,7 @@ impl DagPlanner {
                 { "role": "user", "content": format!("Objective: {}", objective) }
             ],
             "temperature": 0.1,
-            "max_tokens": 2048
+            "max_tokens": 8192
         });
 
         let response = ureq::post(&endpoint)

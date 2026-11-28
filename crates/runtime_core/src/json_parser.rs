@@ -2,26 +2,69 @@ use crate::agent_protocol::AgentAction;
 use anyhow::Result;
 
 pub fn sanitize_json_escapes(json_str: &str) -> String {
-    let mut sanitized = String::with_capacity(json_str.len() + 128);
+    let mut sanitized = String::with_capacity(json_str.len() + 64);
     let mut in_string = false;
-    let mut last_char = ' ';
+    let mut escaped = false;
+    let mut chars = json_str.chars().peekable();
 
-    for c in json_str.chars() {
-        match c {
-            '"' if last_char != '\\' => {
-                in_string = !in_string;
-                sanitized.push('"');
-            }
-            '\n' if in_string => sanitized.push_str("\\n"),
-            '\r' if in_string => sanitized.push_str("\\r"),
-            '\t' if in_string => sanitized.push_str("\\t"),
-            '\\' => {
-                sanitized.push('\\');
-            }
-            _ => sanitized.push(c),
+    while let Some(c) = chars.next() {
+        if escaped {
+            sanitized.push(c);
+            escaped = false;
+            continue;
         }
-        last_char = c;
+
+        if c == '\\' {
+            if in_string {
+                match chars.peek() {
+                    Some(&'"') | Some(&'\\') | Some(&'/') | Some(&'b')
+                    | Some(&'f') | Some(&'n') | Some(&'r') | Some(&'t')
+                    | Some(&'u') => {
+                        sanitized.push(c);
+                        escaped = true;
+                    }
+                    _ => {
+                        sanitized.push_str("\\\\");
+                    }
+                }
+            } else {
+                sanitized.push(c);
+                escaped = true;
+            }
+            continue;
+        }
+
+        if c == '"' {
+            if in_string {
+                let next_sig = chars.clone().find(|ch| !ch.is_whitespace());
+                match next_sig {
+                    Some(':') | Some(',') | Some('}') | Some(']') | None => {
+                        in_string = false;
+                        sanitized.push(c);
+                    }
+                    _ => {
+                        sanitized.push_str("\\\"");
+                    }
+                }
+            } else {
+                in_string = true;
+                sanitized.push(c);
+            }
+            continue;
+        }
+
+        if in_string {
+            match c {
+                '\n' => sanitized.push_str("\\n"),
+                '\r' => sanitized.push_str("\\r"),
+                '\t' => sanitized.push_str("\\t"),
+                _ => sanitized.push(c),
+            }
+        } else {
+            sanitized.push(c);
+        }
     }
+
     sanitized
 }
 
