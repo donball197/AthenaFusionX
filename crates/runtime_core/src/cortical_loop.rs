@@ -460,6 +460,16 @@ impl CorticalLoop {
                 }
             }
 
+            // Budget exhaustion may only interrupt at a Strategize boundary, so an
+            // in-flight critique/execute/evaluate (e.g. a pending halt) always
+            // completes. Hard caps still bound the grace period.
+            let budget_exhausted = if matches!(state, CortexState::Strategize) {
+                session.budget.is_exhausted(turn)
+            } else {
+                turn >= session.budget.max_turns + 6
+                    || session.budget.model_calls_made >= session.budget.max_model_calls + 12
+            };
+
             if let Some(best_node) = session.graph.select_best_hypothesis().cloned() {
                 let current_belief = best_node.belief_score;
 
@@ -511,7 +521,7 @@ impl CorticalLoop {
                     });
                 }
 
-                if session.budget.is_exhausted(turn) {
+                if budget_exhausted {
                     if current_belief >= 0.80
                         && session.consecutive_mutation_vetoes < 2
                         && turn < 80
@@ -532,7 +542,7 @@ impl CorticalLoop {
                         });
                     }
                 }
-            } else if session.budget.is_exhausted(turn) {
+            } else if budget_exhausted {
                 // No hypothesis survived belief decay (e.g. every candidate
                 // strategy was falsified and dropped below the 0.15
                 // selection floor), but accumulated evidence in
