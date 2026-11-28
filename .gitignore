@@ -133,3 +133,6 @@ nexus_heal_sandbox_*
 .venv/
 __pycache__/
 *.pyc
+.venv/
+__pycache__/
+*.pyc
