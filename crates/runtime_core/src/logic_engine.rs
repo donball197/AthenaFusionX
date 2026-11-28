@@ -42,7 +42,9 @@ impl LogicEngine {
                 let file_progress = observations.iter().any(|obs| {
                     (obs.contains("[WRITE_OK]")
                         || obs.contains("[DIFF_PATCH_OK]")
-                        || obs.contains("[PATCH_OK]"))
+                        || obs.contains("[PATCH_FUNCTION_OK]")
+                        || obs.contains("[REPLACE_LINES_OK]")
+                        || obs.contains("[ATOMIC_PATCH_OK]"))
                         && obs.contains(&path)
                 });
 

@@ -60,10 +60,10 @@ impl CorticalLoop {
             let bypass_antiloop_for_retention = session.compile_remediation.is_active()
                 && matches!(
                     action,
-                    AgentAction::PatchFunction { _thought_process: None, .. }
-                        | AgentAction::ReadFunction { _thought_process: None, .. }
-                        | AgentAction::ReadFileChunk { _thought_process: None, .. }
-                        | AgentAction::ReadFile { _thought_process: None, .. }
+                    AgentAction::PatchFunction { .. }
+                        | AgentAction::ReadFunction { .. }
+                        | AgentAction::ReadFileChunk { .. }
+                        | AgentAction::ReadFile { .. }
                 );
 
             // A repeated WriteFile is not a duplicate if its previous effect is
@@ -189,7 +189,7 @@ impl CorticalLoop {
             session.local_evidence.push('\n');
 
             const LOOP_VETO_BUDGET: usize = 6;
-            const MIRROR_DELEGATION_TRIGGER: usize = 3;
+            const MIRROR_DELEGATION_TRIGGER: usize = 2;
             let stuck_count = consecutive_loop_vetoes(&session.local_evidence);
 
             if stuck_count >= MIRROR_DELEGATION_TRIGGER
@@ -254,11 +254,33 @@ impl CorticalLoop {
 fn is_state_sensitive(action: &AgentAction) -> bool {
     matches!(
         action,
-        AgentAction::ExecuteCommand { _thought_process: None, .. }
-            | AgentAction::ReadFile { _thought_process: None, .. }
-            | AgentAction::ReadFileChunk { _thought_process: None, .. }
-            | AgentAction::ReadFunction { _thought_process: None, .. }
-            | AgentAction::SearchCode { _thought_process: None, .. }
+        AgentAction::ExecuteCommand { .. }
+            | AgentAction::ReadFile { .. }
+            | AgentAction::ReadFileChunk { .. }
+            | AgentAction::ReadFunction { .. }
+            | AgentAction::SearchCode { .. }
+    )
+}
+
+/// Extracts the leading bracketed marker tag (without `[` or `]`) from an evidence line.
+fn evidence_tag(line: &str) -> Option<&str> {
+    line.trim_start()
+        .strip_prefix('[')
+        .and_then(|rest| rest.split(']').next())
+}
+
+/// True when `tag` is a marker the executor emits for a physical workspace
+/// mutation (`synthesize_report` also emits `WRITE_OK`). Exact match, so new
+/// or failure tags never count as progress. `PATCH_IDEMPOTENT_OK`, `CMD_OK`
+/// and read markers are deliberately excluded.
+pub(crate) fn is_mutation_progress(tag: &str) -> bool {
+    matches!(
+        tag,
+        "WRITE_OK"
+            | "PATCH_FUNCTION_OK"
+            | "DIFF_PATCH_OK"
+            | "REPLACE_LINES_OK"
+            | "ATOMIC_PATCH_OK"
     )
 }
 
@@ -266,19 +288,7 @@ fn is_state_sensitive(action: &AgentAction) -> bool {
 pub(crate) fn mutation_epoch(evidence: &str) -> usize {
     evidence
         .lines()
-        .filter(|l| {
-            l.trim_start()
-                .strip_prefix('[')
-                .and_then(|r| r.split(']').next())
-                .map(|m| {
-                    matches!(
-                        m,
-                        "WRITE_OK" | "PATCH_FUNCTION_OK" | "DIFF_PATCH_OK" | "REPLACE_LINES_OK"
-                    ) || m.starts_with("ATOMIC_PATCH")
-                        || m.starts_with("SYNTHESIZE")
-                })
-                .unwrap_or(false)
-        })
+        .filter(|l| evidence_tag(l).map(is_mutation_progress).unwrap_or(false))
         .count()
 }
 
@@ -304,26 +314,20 @@ fn is_retryable_absent_write(action: &AgentAction, attempt_count: u32) -> bool {
     attempt_count <= 2
         && matches!(
             action,
-            AgentAction::WriteFile { _thought_process: None, path, .. }
+            AgentAction::WriteFile { path, .. }
                 if !std::path::Path::new(path.trim()).exists()
         )
 }
 
-/// Number of all-duplicate LOOP_VETO lines since the last physical success
-/// marker (`[..._OK]`). An interleaved success means the node made progress,
-/// so the stuck budget measures consecutive stalls, not lifetime vetoes.
+/// Number of all-duplicate LOOP_VETO lines since the last physical mutation
+/// progress marker. An interleaved mutation means the node changed workspace
+/// state, so the stuck budget measures consecutive stalls without progress.
 fn consecutive_loop_vetoes(evidence: &str) -> usize {
     let mut count = 0usize;
     for l in evidence.lines().rev() {
         if l.starts_with("[LOOP_VETO] All proposed actions already attempted") {
             count += 1;
-        } else if l
-            .trim_start()
-            .strip_prefix('[')
-            .and_then(|r| r.split(']').next())
-            .map(|m| m.ends_with("_OK"))
-            .unwrap_or(false)
-        {
+        } else if evidence_tag(l).map(is_mutation_progress).unwrap_or(false) {
             break;
         }
     }
@@ -355,14 +359,54 @@ mod tests {
     }
 
     #[test]
-    fn six_vetoes_interleaved_with_progress_do_not_trip_the_budget() {
+    fn six_vetoes_interleaved_with_mutation_progress_do_not_trip_the_budget() {
+        let mut ev = String::new();
+        for _ in 0..6 {
+            ev.push_str(VETO);
+            ev.push('\n');
+            ev.push_str("[ATOMIC_PATCH_OK] path=a.rs\n");
+        }
+        assert!(consecutive_loop_vetoes(&ev) < 6);
+    }
+
+    #[test]
+    fn read_only_markers_do_not_reset_consecutive_vetoes() {
         let mut ev = String::new();
         for _ in 0..6 {
             ev.push_str(VETO);
             ev.push('\n');
             ev.push_str("[READ_OK] path=a.rs\n");
         }
-        assert!(consecutive_loop_vetoes(&ev) < 6);
+        assert_eq!(consecutive_loop_vetoes(&ev), 6);
+    }
+
+    #[test]
+    fn idempotent_and_failed_markers_are_not_mutation_progress() {
+        for tag in ["PATCH_IDEMPOTENT_OK", "CMD_OK", "READ_OK", "ATOMIC_PATCH_FAILED", "WRITE_CONFORMANCE_FAILED"] {
+            assert!(!is_mutation_progress(tag), "{tag} must not count");
+        }
+    }
+
+    #[test]
+    fn thought_process_populated_actions_still_track_epoch_and_absent_write() {
+        let read: AgentAction = serde_json::from_value(serde_json::json!({
+            "type": "read_file",
+            "_thought_process": "checking file",
+            "path": "src/lib.rs"
+        }))
+        .expect("read_file with _thought_process must deserialize");
+        let before = "[READ_OK] src/lib.rs\n";
+        let after = "[READ_OK] src/lib.rs\n[WRITE_OK] out.md\n";
+        assert_ne!(attempt_key_for(&read, before), attempt_key_for(&read, after));
+
+        let write: AgentAction = serde_json::from_value(serde_json::json!({
+            "type": "write_file",
+            "_thought_process": "retrying missing file",
+            "path": "/nonexistent_antiloop_dir/thought_test.rs",
+            "content": "x"
+        }))
+        .expect("write_file with _thought_process must deserialize");
+        assert!(is_retryable_absent_write(&write, 1));
     }
 
     #[test]
