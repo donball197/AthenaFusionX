@@ -120,6 +120,7 @@ pub struct SubgoalCompletionEngine;
 mod artifact_extractor;
 mod command_parser;
 mod declared_criteria;
+mod early_contracts;
 mod mission_scopes;
 mod objective_classifier;
 pub(crate) use artifact_extractor::extract_required_artifact_paths;
@@ -166,23 +167,7 @@ impl SubgoalCompletionEngine {
         // treated as declaring that marker as a requirement.
         // FOREVER FIX: only *source* mutation criteria force read_only=false.
         // A report WRITE_OK of a non-.rs path must not disarm read-only intent.
-        let declared_source_mutation = scopes.criteria.contains("PATCH_FUNCTION_OK:")
-            || scopes.criteria.contains("DIFF_PATCH_OK:")
-            || scopes.criteria.contains("REPLACE_LINES_OK:")
-            || scopes.criteria.lines().any(|l| {
-                let t = l.trim_start();
-                t.starts_with("WRITE_OK:")
-                    && t.strip_prefix("WRITE_OK:")
-                        .map(|p| p.trim().ends_with(".rs"))
-                        .unwrap_or(false)
-            });
-        let read_only = !declared_source_mutation
-            && (detect_read_only(objective)
-                || detect_read_only(scopes.root_directive)
-                || crate::cortical::read_only_gate::mission_read_only_intent(objective)
-                || crate::cortical::read_only_gate::mission_read_only_intent(
-                    scopes.root_directive,
-                ));
+        let read_only = early_contracts::compute_read_only(&scopes, objective);
 
         if let Some(contract) =
             declared_criteria_contract(node_id, scopes.criteria, objective, read_only)
@@ -190,164 +175,14 @@ impl SubgoalCompletionEngine {
             return contract;
         }
 
-        // Explicit PATCH_FUNCTION_OK contract.
-        //
-        // Guarded by !read_only so a READ-ONLY mission whose text also
-        // mentions patch_function cannot produce a mutation condition.
-        // Without this, the contract would carry PatchMarkerAcquired
-        // alongside read_only = true, and the invariant "read-only never
-        // mutates" would rely solely on the execute-time refusal in
-        // cortical_loop::handle_execute rather than being true by
-        // construction.
-        if (scopes.criteria.contains("PATCH_FUNCTION_OK:")
-            || (classify_text.contains("patch_function")
-                && !classify_text.contains("read_function")))
-            && !read_only
-        {
-            return SubgoalContract {
-                node_id: node_id.to_string(),
-                objective: objective.to_string(),
-                conditions: vec![CompletionCondition::PatchMarkerAcquired],
-                is_mutation_task: true,
-                read_only,
-                required_artifact_paths: Vec::new(),
-            };
-        }
-
-        // Explicit READ_FUNCTION_OK contract:
-        if let Some(pos) = scopes.criteria.find("READ_FUNCTION_OK:") {
-            let remainder = &scopes.criteria[pos + "READ_FUNCTION_OK:".len()..];
-            let target =
-                remainder.lines().next().unwrap_or("").trim().trim_matches('`').trim_matches('"');
-            let mut parts = target.splitn(2, ':');
-            let path = parts.next().unwrap_or("").trim().to_string();
-            let func = parts.next().unwrap_or("").trim().to_string();
-            if !path.is_empty() && !func.is_empty() {
-                return SubgoalContract {
-                    node_id: node_id.to_string(),
-                    objective: objective.to_string(),
-                    conditions: vec![CompletionCondition::ReadFunctionMarkerAcquired {
-                        path,
-                        function_name: func,
-                    }],
-                    is_mutation_task: false,
-                    read_only,
-                    required_artifact_paths: Vec::new(),
-                };
-            }
-        }
-
-        if objective.contains("LINEAGE MODE: INHERIT_ONLY")
-            || classify_text.contains("lineage mode: inherit_only")
-            || is_lineage_inherit_only_objective(classify_text)
-        {
-            return SubgoalContract {
-                node_id: node_id.to_string(),
-                objective: objective.to_string(),
-                conditions: vec![CompletionCondition::LineageEvidenceAcquired],
-                is_mutation_task: false,
-                read_only,
-                required_artifact_paths: Vec::new(),
-            };
-        }
-
-        // Negative-evidence probes (e.g. "read a nonexistent file, then halt"): the target
-        // path is declared absent, so ReadPathAcquired can never be met. The halt that
-        // quotes the substrate failure is the deliverable; the verifier still judges it.
-        if is_negative_evidence_probe(classify_text) {
-            return SubgoalContract {
-                node_id: node_id.to_string(),
-                objective: objective.to_string(),
-                conditions: vec![CompletionCondition::HaltDelivered],
-                is_mutation_task: false,
-                read_only: true,
-                required_artifact_paths: Vec::new(),
-            };
-        }
-
-        // Inline-analysis contract: no reads, searches, report writes, or belief threshold.
-        let has_non_source_write_ok = extract_all_named_targets(scopes.criteria, "WRITE_OK:")
-            .into_iter()
-            .any(|p| !p.trim().ends_with(".rs"));
-        if scopes.criteria.contains("ANALYSIS_OK")
-            && !scopes.criteria.contains("READ_OK:")
-            && !scopes.criteria.contains("SEARCH_CODE_OK:")
-            && !scopes.criteria.contains("SEARCH_CHECKED_OK:")
-            && !has_non_source_write_ok
-        {
-            return SubgoalContract {
-                node_id: node_id.to_string(),
-                objective: objective.to_string(),
-                conditions: vec![CompletionCondition::HaltDelivered],
-                is_mutation_task: false,
-                read_only: true,
-                required_artifact_paths: Vec::new(),
-            };
-        }
-
-        // Native host observation is a physical execution contract.
-        // It must take precedence over generic "inspect/investigate" source
-        // analysis because the requested facts exist only in live host state.
-        if is_host_observation_objective(classify_text) {
-            return SubgoalContract {
-                node_id: node_id.to_string(),
-                objective: objective.to_string(),
-                conditions: vec![CompletionCondition::CommandExecutionVerified {
-                    command: "uptime; df -h /; free -m".to_string(),
-                }],
-                is_mutation_task: false,
-                read_only,
-                required_artifact_paths: Vec::new(),
-            };
-        }
-
-        // A directive that LEADS with an explicit command verb
-        // ("Execute ...", "Run ...") followed by a recognized binary is a
-        // command objective, not a mutation objective, even when its
-        // verification clause references a previously-applied "patch" as
-        // a noun. This mirrors the precedence of `generate_hypotheses`,
-        // which checks `extract_required_command` before any patch/write
-        // intent detection. Without this check, `infer_contract` would
-        // classify "Execute cargo check -p foo to verify the patch
-        // compiles" as a mutation task and require PatchMarkerAcquired,
-        // which command execution can never satisfy.
-        //
-        // The guard is intentionally narrow: only apply when the
-        // directive *begins* with the command verb, so that a compound
-        // directive like "Patch X and then run cargo check" is not
-        // silently downgraded to a command-only contract that discards
-        // the patch requirement.
-        // The mathematical planner emits this explicit contract marker.
-        // It is a protocol boundary, not inference from arbitrary evidence
-        // strings such as "ALL TABLE".
-        if objective.contains("MATHEMATICAL_EXECUTION_VERIFIED:") {
-            if let Some(command) = extract_required_command(objective) {
-                return SubgoalContract {
-                    node_id: node_id.to_string(),
-                    objective: objective.to_string(),
-                    conditions: vec![CompletionCondition::MathematicalExecutionVerified {
-                        command,
-                    }],
-                    is_mutation_task: false,
-                    read_only,
-                    required_artifact_paths: Vec::new(),
-                };
-            }
-        }
-
-        let leads_with_command_verb =
-            classify_text.starts_with("execute ") || classify_text.starts_with("run ");
-        if leads_with_command_verb {
-            if let Some(command) = extract_required_command(objective) {
-                return SubgoalContract {
-                    node_id: node_id.to_string(),
-                    objective: objective.to_string(),
-                    conditions: vec![CompletionCondition::CommandExecutionVerified { command }],
-                    is_mutation_task: false,
-                    read_only,
-                    required_artifact_paths: Vec::new(),
-                };
-            }
+        if let Some(contract) = early_contracts::try_early_contract(
+            node_id,
+            objective,
+            &scopes,
+            classify_text,
+            read_only,
+        ) {
+            return contract;
         }
 
         // Detect every material intent independently.
