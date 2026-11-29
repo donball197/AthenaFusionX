@@ -7,10 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bearer token guard: returns true if the Authorization header matches.
 pub fn check_bearer(auth_header: &str, expected_token: &str) -> bool {
-    auth_header
-        .strip_prefix("Bearer ")
-        .map(|t| t.trim() == expected_token)
-        .unwrap_or(false)
+    auth_header.strip_prefix("Bearer ").map(|t| t.trim() == expected_token).unwrap_or(false)
 }
 
 /// Summary of a hold for list views.

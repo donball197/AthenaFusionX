@@ -8,15 +8,15 @@ use crossterm::{
 use ratatui::{
     prelude::*,
     widgets::{
-        Block, BorderType, Borders, Cell, Gauge, List, ListItem, ListState,
-        Paragraph, Row, Table, Tabs, Wrap,
+        Block, BorderType, Borders, Cell, Gauge, List, ListItem, ListState, Paragraph, Row, Table,
+        Tabs, Wrap,
     },
 };
 use std::fs;
 use std::io::stdout;
 use std::path::PathBuf;
 
-use crate::hold::{load, FileStatus, DEFAULT_DIR, Hold, HeldFile, HeldFinding};
+use crate::hold::{load, FileStatus, HeldFile, HeldFinding, Hold, DEFAULT_DIR};
 
 const BORDER_DIM: Color = Color::Rgb(26, 46, 34);
 const BORDER_BRIGHT: Color = Color::Rgb(42, 78, 56);
@@ -100,11 +100,19 @@ impl App {
     }
 
     fn held_count(&self) -> usize {
-        self.holds.iter().flat_map(|(_, h)| h.files.iter()).filter(|f| f.status == FileStatus::Held).count()
+        self.holds
+            .iter()
+            .flat_map(|(_, h)| h.files.iter())
+            .filter(|f| f.status == FileStatus::Held)
+            .count()
     }
 
     fn promoted_count(&self) -> usize {
-        self.holds.iter().flat_map(|(_, h)| h.files.iter()).filter(|f| f.status == FileStatus::Promoted).count()
+        self.holds
+            .iter()
+            .flat_map(|(_, h)| h.files.iter())
+            .filter(|f| f.status == FileStatus::Promoted)
+            .count()
     }
 
     fn total_files(&self) -> usize {
@@ -190,9 +198,17 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
                 .border_style(Style::default().fg(BORDER_BRIGHT))
-                .title(Span::styled(" NEXUS SECURITY HOLD ", Style::default().fg(GREEN).add_modifier(Modifier::BOLD)))
+                .title(Span::styled(
+                    " NEXUS SECURITY HOLD ",
+                    Style::default().fg(GREEN).add_modifier(Modifier::BOLD),
+                ))
                 .title_bottom(Span::styled(
-                    format!(" {} findings | {} held | {} promoted ", app.total_findings(), app.held_count(), app.promoted_count()),
+                    format!(
+                        " {} findings | {} held | {} promoted ",
+                        app.total_findings(),
+                        app.held_count(),
+                        app.promoted_count()
+                    ),
                     Style::default().fg(GRAY_DARK),
                 )),
         )
@@ -217,21 +233,36 @@ fn draw_overview(frame: &mut Frame, app: &mut App, area: Rect) {
         .constraints([Constraint::Percentage(35), Constraint::Percentage(65)])
         .split(area);
 
-    let items: Vec<ListItem<'static>> = app.holds.iter().map(|(id, h)| {
-        let held = h.files.iter().filter(|f| f.status == FileStatus::Held).count();
-        let promoted = h.files.iter().filter(|f| f.status == FileStatus::Promoted).count();
-        let style = if held > 0 { Style::default().fg(AMBER) } else { Style::default().fg(GREEN) };
-        ListItem::new(vec![
-            Line::from(Span::styled(format!(" * {}", id), style.add_modifier(Modifier::BOLD))),
-            Line::from(Span::styled(format!("   {} files | {} held | {} promoted", h.files.len(), held, promoted), Style::default().fg(GRAY_DARK))),
-            Line::from(Span::styled(format!("   > {}", h.authoritative_root.display()), Style::default().fg(GRAY_DARK))),
-        ])
-    }).collect();
+    let items: Vec<ListItem<'static>> = app
+        .holds
+        .iter()
+        .map(|(id, h)| {
+            let held = h.files.iter().filter(|f| f.status == FileStatus::Held).count();
+            let promoted = h.files.iter().filter(|f| f.status == FileStatus::Promoted).count();
+            let style =
+                if held > 0 { Style::default().fg(AMBER) } else { Style::default().fg(GREEN) };
+            ListItem::new(vec![
+                Line::from(Span::styled(format!(" * {}", id), style.add_modifier(Modifier::BOLD))),
+                Line::from(Span::styled(
+                    format!("   {} files | {} held | {} promoted", h.files.len(), held, promoted),
+                    Style::default().fg(GRAY_DARK),
+                )),
+                Line::from(Span::styled(
+                    format!("   > {}", h.authoritative_root.display()),
+                    Style::default().fg(GRAY_DARK),
+                )),
+            ])
+        })
+        .collect();
 
     let list = List::new(items)
-        .block(Block::default().borders(Borders::ALL).border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(BORDER_DIM))
-            .title(Span::styled(" Holds ", Style::default().fg(GRAY))))
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .border_style(Style::default().fg(BORDER_DIM))
+                .title(Span::styled(" Holds ", Style::default().fg(GRAY))),
+        )
         .highlight_style(Style::default().bg(Color::Rgb(18, 33, 26)).add_modifier(Modifier::BOLD))
         .highlight_symbol(">> ");
     frame.render_stateful_widget(list, cols[0], &mut app.list_state);
@@ -252,9 +283,13 @@ fn draw_overview(frame: &mut Frame, app: &mut App, area: Rect) {
 
     frame.render_widget(
         Gauge::default()
-            .block(Block::default().borders(Borders::ALL).border_type(BorderType::Rounded)
-                .border_style(Style::default().fg(BORDER_DIM))
-                .title(Span::styled(" Held ", Style::default().fg(AMBER))))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Rounded)
+                    .border_style(Style::default().fg(BORDER_DIM))
+                    .title(Span::styled(" Held ", Style::default().fg(AMBER))),
+            )
             .gauge_style(Style::default().fg(AMBER))
             .ratio(if total > 0 { held as f64 / total as f64 } else { 0.0 })
             .label(format!("{}/{}", held, total)),
@@ -263,9 +298,13 @@ fn draw_overview(frame: &mut Frame, app: &mut App, area: Rect) {
 
     frame.render_widget(
         Gauge::default()
-            .block(Block::default().borders(Borders::ALL).border_type(BorderType::Rounded)
-                .border_style(Style::default().fg(BORDER_DIM))
-                .title(Span::styled(" Promoted ", Style::default().fg(GREEN))))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Rounded)
+                    .border_style(Style::default().fg(BORDER_DIM))
+                    .title(Span::styled(" Promoted ", Style::default().fg(GREEN))),
+            )
             .gauge_style(Style::default().fg(GREEN))
             .ratio(if total > 0 { promoted as f64 / total as f64 } else { 0.0 })
             .label(format!("{}/{}", promoted, total)),
@@ -273,25 +312,45 @@ fn draw_overview(frame: &mut Frame, app: &mut App, area: Rect) {
     );
 
     if let Some(h) = app.current_hold() {
-        let rows: Vec<Row> = h.files.iter().enumerate().map(|(i, f)| {
-            let s = match f.status {
-                FileStatus::Held => Style::default().fg(AMBER),
-                FileStatus::Promoted => Style::default().fg(GREEN),
-            };
-            Row::new(vec![
-                Cell::from(format!("{}", i + 1)),
-                Cell::from(f.rel.clone()),
-                Cell::from(format!("{:?}", f.status)).style(s),
-                Cell::from(format!("{}", f.findings.len())),
-            ])
-        }).collect();
+        let rows: Vec<Row> = h
+            .files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let s = match f.status {
+                    FileStatus::Held => Style::default().fg(AMBER),
+                    FileStatus::Promoted => Style::default().fg(GREEN),
+                };
+                Row::new(vec![
+                    Cell::from(format!("{}", i + 1)),
+                    Cell::from(f.rel.clone()),
+                    Cell::from(format!("{:?}", f.status)).style(s),
+                    Cell::from(format!("{}", f.findings.len())),
+                ])
+            })
+            .collect();
 
         frame.render_widget(
-            Table::new(rows, [Constraint::Length(4), Constraint::Min(20), Constraint::Length(10), Constraint::Length(8)])
-                .header(Row::new(vec!["#", "File", "Status", "Findings"]).style(Style::default().fg(GRAY).add_modifier(Modifier::BOLD)))
-                .block(Block::default().borders(Borders::ALL).border_type(BorderType::Rounded)
+            Table::new(
+                rows,
+                [
+                    Constraint::Length(4),
+                    Constraint::Min(20),
+                    Constraint::Length(10),
+                    Constraint::Length(8),
+                ],
+            )
+            .header(
+                Row::new(vec!["#", "File", "Status", "Findings"])
+                    .style(Style::default().fg(GRAY).add_modifier(Modifier::BOLD)),
+            )
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Rounded)
                     .border_style(Style::default().fg(BORDER_DIM))
-                    .title(Span::styled(format!(" Files in {} ", h.id), Style::default().fg(GRAY)))),
+                    .title(Span::styled(format!(" Files in {} ", h.id), Style::default().fg(GRAY))),
+            ),
             right[1],
         );
     }
@@ -311,9 +370,13 @@ fn draw_findings(frame: &mut Frame, app: &mut App, area: Rect) {
                     FileStatus::Held => "*",
                     FileStatus::Promoted => "ok",
                 };
-                let sev = if x.pattern.contains("COMMAND") { RED }
-                    else if x.pattern.contains("SQL") { AMBER }
-                    else { CYAN };
+                let sev = if x.pattern.contains("COMMAND") {
+                    RED
+                } else if x.pattern.contains("SQL") {
+                    AMBER
+                } else {
+                    CYAN
+                };
                 let fname = f.rel.split('/').last().unwrap_or("").to_string();
                 items.push(ListItem::new(Line::from(vec![
                     Span::styled(format!(" {} ", icon), Style::default().fg(GREEN)),
@@ -326,9 +389,13 @@ fn draw_findings(frame: &mut Frame, app: &mut App, area: Rect) {
     }
 
     let list = List::new(items)
-        .block(Block::default().borders(Borders::ALL).border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(BORDER_DIM))
-            .title(Span::styled(" Findings ", Style::default().fg(GRAY))))
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .border_style(Style::default().fg(BORDER_DIM))
+                .title(Span::styled(" Findings ", Style::default().fg(GRAY))),
+        )
         .highlight_style(Style::default().bg(Color::Rgb(18, 33, 26)).add_modifier(Modifier::BOLD))
         .highlight_symbol(">> ");
     frame.render_stateful_widget(list, cols[0], &mut app.list_state);
@@ -337,13 +404,20 @@ fn draw_findings(frame: &mut Frame, app: &mut App, area: Rect) {
         let mut lines = vec![
             Line::from(vec![
                 Span::styled("Pattern:  ", Style::default().fg(GRAY_DARK)),
-                Span::styled(x.pattern.clone(), Style::default().fg(AMBER).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    x.pattern.clone(),
+                    Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
+                ),
             ]),
             Line::from(""),
             Line::from(vec![
                 Span::styled("Location: ", Style::default().fg(GRAY_DARK)),
                 Span::styled(
-                    format!("{}:{}", app.current_file().map(|f| f.rel.clone()).unwrap_or_default(), x.line),
+                    format!(
+                        "{}:{}",
+                        app.current_file().map(|f| f.rel.clone()).unwrap_or_default(),
+                        x.line
+                    ),
                     Style::default().fg(CYAN),
                 ),
             ]),
@@ -359,7 +433,10 @@ fn draw_findings(frame: &mut Frame, app: &mut App, area: Rect) {
             } else {
                 (Style::default().fg(GRAY_DARK), "   ")
             };
-            lines.push(Line::from(vec![Span::styled(mark, style), Span::styled(line.to_string(), style)]));
+            lines.push(Line::from(vec![
+                Span::styled(mark, style),
+                Span::styled(line.to_string(), style),
+            ]));
         }
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled("-- Trust --", Style::default().fg(GRAY))));
@@ -370,9 +447,16 @@ fn draw_findings(frame: &mut Frame, app: &mut App, area: Rect) {
 
         frame.render_widget(
             Paragraph::new(lines)
-                .block(Block::default().borders(Borders::ALL).border_type(BorderType::Rounded)
-                    .border_style(Style::default().fg(BORDER_DIM))
-                    .title(Span::styled(format!(" {} @ line {} ", x.pattern, x.line), Style::default().fg(GREEN))))
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_type(BorderType::Rounded)
+                        .border_style(Style::default().fg(BORDER_DIM))
+                        .title(Span::styled(
+                            format!(" {} @ line {} ", x.pattern, x.line),
+                            Style::default().fg(GREEN),
+                        )),
+                )
                 .wrap(Wrap { trim: false }),
             cols[1],
         );
@@ -384,7 +468,10 @@ fn draw_diff(frame: &mut Frame, app: &mut App, area: Rect) {
         let mut lines = vec![
             Line::from(vec![
                 Span::styled(" File: ", Style::default().fg(GRAY_DARK)),
-                Span::styled(app.current_file().map(|f| f.rel.clone()).unwrap_or_default(), Style::default().fg(CYAN)),
+                Span::styled(
+                    app.current_file().map(|f| f.rel.clone()).unwrap_or_default(),
+                    Style::default().fg(CYAN),
+                ),
             ]),
             Line::from(""),
         ];
@@ -403,9 +490,13 @@ fn draw_diff(frame: &mut Frame, app: &mut App, area: Rect) {
         }
         frame.render_widget(
             Paragraph::new(lines)
-                .block(Block::default().borders(Borders::ALL).border_type(BorderType::Rounded)
-                    .border_style(Style::default().fg(BORDER_DIM))
-                    .title(Span::styled(" Diff View ", Style::default().fg(GRAY))))
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_type(BorderType::Rounded)
+                        .border_style(Style::default().fg(BORDER_DIM))
+                        .title(Span::styled(" Diff View ", Style::default().fg(GRAY))),
+                )
                 .scroll((app.scroll_diff, 0))
                 .wrap(Wrap { trim: false }),
             area,
@@ -419,29 +510,37 @@ fn draw_terminal(frame: &mut Frame, app: &mut App, area: Rect) {
         .constraints([Constraint::Min(0), Constraint::Length(3)])
         .split(area);
 
-    let output: Vec<Line> = app.terminal_lines.iter().map(|l| {
-        let style = if l.contains("==") || l.contains("NEXUS") {
-            Style::default().fg(GREEN_DIM)
-        } else if l.contains("ERROR") || l.contains("fail") || l.contains("Unknown") {
-            Style::default().fg(RED)
-        } else if l.contains("ok") || l.contains("OK") {
-            Style::default().fg(GREEN)
-        } else if l.starts_with("nexus>") {
-            Style::default().fg(GREEN).add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(GRAY)
-        };
-        Line::from(Span::styled(l.clone(), style))
-    }).collect();
+    let output: Vec<Line> = app
+        .terminal_lines
+        .iter()
+        .map(|l| {
+            let style = if l.contains("==") || l.contains("NEXUS") {
+                Style::default().fg(GREEN_DIM)
+            } else if l.contains("ERROR") || l.contains("fail") || l.contains("Unknown") {
+                Style::default().fg(RED)
+            } else if l.contains("ok") || l.contains("OK") {
+                Style::default().fg(GREEN)
+            } else if l.starts_with("nexus>") {
+                Style::default().fg(GREEN).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(GRAY)
+            };
+            Line::from(Span::styled(l.clone(), style))
+        })
+        .collect();
 
     let h = chunks[0].height.saturating_sub(1) as usize;
     let scroll = app.terminal_lines.len().saturating_sub(h) as u16;
 
     frame.render_widget(
         Paragraph::new(output)
-            .block(Block::default().borders(Borders::ALL).border_type(BorderType::Rounded)
-                .border_style(Style::default().fg(BORDER_DIM))
-                .title(Span::styled(" Nexus Shell ", Style::default().fg(GRAY))))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Rounded)
+                    .border_style(Style::default().fg(BORDER_DIM))
+                    .title(Span::styled(" Nexus Shell ", Style::default().fg(GRAY))),
+            )
             .scroll((scroll, 0)),
         chunks[0],
     );
@@ -452,8 +551,12 @@ fn draw_terminal(frame: &mut Frame, app: &mut App, area: Rect) {
             Span::styled(app.terminal_input.clone(), Style::default().fg(WHITE)),
             Span::styled("_", Style::default().fg(GREEN)),
         ]))
-        .block(Block::default().borders(Borders::ALL).border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(BORDER_BRIGHT))),
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .border_style(Style::default().fg(BORDER_BRIGHT)),
+        ),
         chunks[1],
     );
 }
@@ -501,7 +604,10 @@ fn draw_help(frame: &mut Frame) {
     let area = frame.area();
     let popup = centered(60, 70, area);
     let help = vec![
-        Line::from(Span::styled(" NEXUS COMMAND CENTER - KEYBINDINGS ", Style::default().fg(GREEN).add_modifier(Modifier::BOLD))),
+        Line::from(Span::styled(
+            " NEXUS COMMAND CENTER - KEYBINDINGS ",
+            Style::default().fg(GREEN).add_modifier(Modifier::BOLD),
+        )),
         Line::from(""),
         Line::from(Span::styled(" NAVIGATION ", Style::default().fg(AMBER))),
         Line::from("  j / Down       Next item"),
@@ -521,27 +627,35 @@ fn draw_help(frame: &mut Frame) {
     frame.render_widget(Block::default().style(Style::default().bg(Color::Rgb(0, 0, 0))), area);
     frame.render_widget(
         Paragraph::new(help)
-            .block(Block::default().borders(Borders::ALL).border_type(BorderType::Double)
-                .border_style(Style::default().fg(GREEN))
-                .title(Span::styled(" Help ", Style::default().fg(GREEN))))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Double)
+                    .border_style(Style::default().fg(GREEN))
+                    .title(Span::styled(" Help ", Style::default().fg(GREEN))),
+            )
             .wrap(Wrap { trim: false }),
         popup,
     );
 }
 
 fn centered(px: u16, py: u16, r: Rect) -> Rect {
-    let v = Layout::default().direction(Direction::Vertical)
+    let v = Layout::default()
+        .direction(Direction::Vertical)
         .constraints([
             Constraint::Percentage((100 - py) / 2),
             Constraint::Percentage(py),
             Constraint::Percentage((100 - py) / 2),
-        ]).split(r);
-    Layout::default().direction(Direction::Horizontal)
+        ])
+        .split(r);
+    Layout::default()
+        .direction(Direction::Horizontal)
         .constraints([
             Constraint::Percentage((100 - px) / 2),
             Constraint::Percentage(px),
             Constraint::Percentage((100 - px) / 2),
-        ]).split(v[1])[1]
+        ])
+        .split(v[1])[1]
 }
 
 fn handle_keys(app: &mut App) -> Result<()> {
@@ -592,56 +706,120 @@ fn handle_key_event(app: &mut App, key: crossterm::event::KeyEvent) -> Result<()
         }
 
         match key.code {
-            KeyCode::Char('?') => { app.show_help = !app.show_help; return Ok(()); }
-            KeyCode::Tab => { app.active_tab = (app.active_tab + 1) % 4; return Ok(()); }
-            KeyCode::Char('1') if key.modifiers == KeyModifiers::NONE => { app.active_tab = 0; return Ok(()); }
-            KeyCode::Char('2') if key.modifiers == KeyModifiers::NONE => { app.active_tab = 1; return Ok(()); }
-            KeyCode::Char('3') if key.modifiers == KeyModifiers::NONE => { app.active_tab = 2; return Ok(()); }
-            KeyCode::Char('4') if key.modifiers == KeyModifiers::NONE => { app.active_tab = 3; return Ok(()); }
+            KeyCode::Char('?') => {
+                app.show_help = !app.show_help;
+                return Ok(());
+            }
+            KeyCode::Tab => {
+                app.active_tab = (app.active_tab + 1) % 4;
+                return Ok(());
+            }
+            KeyCode::Char('1') if key.modifiers == KeyModifiers::NONE => {
+                app.active_tab = 0;
+                return Ok(());
+            }
+            KeyCode::Char('2') if key.modifiers == KeyModifiers::NONE => {
+                app.active_tab = 1;
+                return Ok(());
+            }
+            KeyCode::Char('3') if key.modifiers == KeyModifiers::NONE => {
+                app.active_tab = 2;
+                return Ok(());
+            }
+            KeyCode::Char('4') if key.modifiers == KeyModifiers::NONE => {
+                app.active_tab = 3;
+                return Ok(());
+            }
             _ => {}
         }
 
         if app.active_tab == 3 {
             match key.code {
-                KeyCode::Char(c) => { app.terminal_input.push(c); return Ok(()); }
-                KeyCode::Backspace => { app.terminal_input.pop(); return Ok(()); }
+                KeyCode::Char(c) => {
+                    app.terminal_input.push(c);
+                    return Ok(());
+                }
+                KeyCode::Backspace => {
+                    app.terminal_input.pop();
+                    return Ok(());
+                }
                 KeyCode::Enter => {
                     let cmd = app.terminal_input.trim().to_string();
                     app.terminal_lines.push(format!("nexus> {}", cmd));
                     let mut out: Vec<String> = Vec::new();
                     match cmd.as_str() {
                         "q" | "exit" => app.should_quit = true,
-                        "clear" => { app.terminal_lines.clear(); }
+                        "clear" => {
+                            app.terminal_lines.clear();
+                        }
                         "help" => {
-                            for l in ["  review <id>  - Show hold details", "  list         - List all holds", "  status       - Show counts", "  ls           - List files", "  findings     - List findings", "  clear        - Clear screen", "  version      - Version info", "  date         - Timestamp", "  q            - Quit"] {
+                            for l in [
+                                "  review <id>  - Show hold details",
+                                "  list         - List all holds",
+                                "  status       - Show counts",
+                                "  ls           - List files",
+                                "  findings     - List findings",
+                                "  clear        - Clear screen",
+                                "  version      - Version info",
+                                "  date         - Timestamp",
+                                "  q            - Quit",
+                            ] {
                                 out.push(l.to_string());
                             }
                         }
                         "list" => {
                             for (id, h) in &app.holds {
-                                let held = h.files.iter().filter(|f| f.status == FileStatus::Held).count();
-                                out.push(format!("  {}  files={} held={}", id, h.files.len(), held));
+                                let held =
+                                    h.files.iter().filter(|f| f.status == FileStatus::Held).count();
+                                out.push(format!(
+                                    "  {}  files={} held={}",
+                                    id,
+                                    h.files.len(),
+                                    held
+                                ));
                             }
-                            if app.holds.is_empty() { out.push("  (no holds)".into()); }
+                            if app.holds.is_empty() {
+                                out.push("  (no holds)".into());
+                            }
                         }
                         "status" => {
-                            out.push(format!("  Holds: {} | Files: {} | Findings: {}", app.holds.len(), app.total_files(), app.total_findings()));
-                            out.push(format!("  Held: {} | Promoted: {}", app.held_count(), app.promoted_count()));
+                            out.push(format!(
+                                "  Holds: {} | Files: {} | Findings: {}",
+                                app.holds.len(),
+                                app.total_files(),
+                                app.total_findings()
+                            ));
+                            out.push(format!(
+                                "  Held: {} | Promoted: {}",
+                                app.held_count(),
+                                app.promoted_count()
+                            ));
                         }
                         "ls" | "files" => {
                             if let Some(h) = app.current_hold() {
-                                for f in &h.files { out.push(format!("  [{:?}] {}", f.status, f.rel)); }
-                            } else { out.push("  (no hold selected)".into()); }
+                                for f in &h.files {
+                                    out.push(format!("  [{:?}] {}", f.status, f.rel));
+                                }
+                            } else {
+                                out.push("  (no hold selected)".into());
+                            }
                         }
                         "findings" => {
                             if let Some(h) = app.current_hold() {
                                 for f in &h.files {
-                                    for x in &f.findings { out.push(format!("  {} @ {}:{}", x.pattern, f.rel, x.line)); }
+                                    for x in &f.findings {
+                                        out.push(format!("  {} @ {}:{}", x.pattern, f.rel, x.line));
+                                    }
                                 }
-                            } else { out.push("  (no hold selected)".into()); }
+                            } else {
+                                out.push("  (no hold selected)".into());
+                            }
                         }
                         "date" => {
-                            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+                            let now = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_secs();
                             out.push(format!("  Unix timestamp: {}", now));
                         }
                         "version" => {
@@ -654,10 +832,18 @@ fn handle_key_event(app: &mut App, key: crossterm::event::KeyEvent) -> Result<()
                                 for (id, h) in &app.holds {
                                     if id == target || target.is_empty() {
                                         out.push(format!("  Hold: {}", id));
-                                        out.push(format!("  Root: {}", h.authoritative_root.display()));
+                                        out.push(format!(
+                                            "  Root: {}",
+                                            h.authoritative_root.display()
+                                        ));
                                         for f in &h.files {
                                             out.push(format!("  [{:?}] {}", f.status, f.rel));
-                                            for x in &f.findings { out.push(format!("    - {} @ line {}", x.pattern, x.line)); }
+                                            for x in &f.findings {
+                                                out.push(format!(
+                                                    "    - {} @ line {}",
+                                                    x.pattern, x.line
+                                                ));
+                                            }
                                         }
                                     }
                                 }

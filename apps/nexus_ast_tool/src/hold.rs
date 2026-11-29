@@ -61,14 +61,13 @@ fn safe_id(id: &str) -> Result<()> {
     Ok(())
 }
 
-
 fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
 fn require_regular_non_symlink(path: &Path) -> Result<()> {
-    let metadata = fs::symlink_metadata(path)
-        .with_context(|| format!("cannot inspect {}", path.display()))?;
+    let metadata =
+        fs::symlink_metadata(path).with_context(|| format!("cannot inspect {}", path.display()))?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         bail!("expected a regular non-symlink file: {}", path.display());
     }
@@ -76,8 +75,8 @@ fn require_regular_non_symlink(path: &Path) -> Result<()> {
 }
 
 fn require_directory_non_symlink(path: &Path) -> Result<()> {
-    let metadata = fs::symlink_metadata(path)
-        .with_context(|| format!("cannot inspect {}", path.display()))?;
+    let metadata =
+        fs::symlink_metadata(path).with_context(|| format!("cannot inspect {}", path.display()))?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         bail!("expected a regular non-symlink directory: {}", path.display());
     }
@@ -150,7 +149,11 @@ fn write_atomic(target: &Path, bytes: &[u8], permissions: Option<fs::Permissions
         let nonce = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let candidate = parent.join(format!(".{name}.nexus-{}-{nonce}.tmp", std::process::id()));
         match OpenOptions::new().write(true).create_new(true).open(&candidate) {
-            Ok(file) => { temp_path = Some(candidate); temp_file = Some(file); break; }
+            Ok(file) => {
+                temp_path = Some(candidate);
+                temp_file = Some(file);
+                break;
+            }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e).context("cannot create temp file"),
         }
@@ -160,21 +163,29 @@ fn write_atomic(target: &Path, bytes: &[u8], permissions: Option<fs::Permissions
     let result = (|| -> Result<()> {
         file.write_all(bytes)?;
         file.sync_all()?;
-        if let Some(p) = permissions { file.set_permissions(p)?; }
+        if let Some(p) = permissions {
+            file.set_permissions(p)?;
+        }
         drop(file);
         fs::rename(&temp_path, target)?;
         Ok(())
     })();
-    if result.is_err() { let _ = fs::remove_file(&temp_path); }
+    if result.is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
     result
 }
 
 fn validate_manifest(h: &Hold, id: &str) -> Result<()> {
-    if h.id != id { bail!("hold manifest ID mismatch"); }
+    if h.id != id {
+        bail!("hold manifest ID mismatch");
+    }
     let mut seen = HashSet::new();
     for file in &h.files {
         let rel = safe_rel(&file.rel)?;
-        if !seen.insert(rel) { bail!("duplicate file path in hold: {}", file.rel); }
+        if !seen.insert(rel) {
+            bail!("duplicate file path in hold: {}", file.rel);
+        }
     }
     Ok(())
 }
@@ -196,7 +207,11 @@ pub fn load(dir: &Path, id: &str) -> Result<Hold> {
 
 #[allow(dead_code)]
 fn target(h: &Hold, rel: &Path) -> PathBuf {
-    if h.single_file { h.authoritative_root.clone() } else { h.authoritative_root.join(rel) }
+    if h.single_file {
+        h.authoritative_root.clone()
+    } else {
+        h.authoritative_root.join(rel)
+    }
 }
 
 /// entries: (authoritative file, sandbox file, findings fixed in it)
@@ -221,10 +236,10 @@ pub fn create(
         };
         let rel_s = rel.to_string_lossy().to_string();
         safe_rel(&rel_s)?;
-        let orig_bytes = fs::read(&auth)
-            .with_context(|| format!("cannot read original {}", auth.display()))?;
-        let patched_bytes = fs::read(&sb)
-            .with_context(|| format!("cannot read patched {}", sb.display()))?;
+        let orig_bytes =
+            fs::read(&auth).with_context(|| format!("cannot read original {}", auth.display()))?;
+        let patched_bytes =
+            fs::read(&sb).with_context(|| format!("cannot read patched {}", sb.display()))?;
 
         for (sub, bytes) in [("patched", &patched_bytes), ("orig", &orig_bytes)] {
             let dst = base.join(sub).join(&rel);
@@ -261,7 +276,13 @@ pub fn list(dir: &Path) -> Result<()> {
         let id = e.file_name().to_string_lossy().to_string();
         if let Ok(h) = load(dir, &id) {
             let held = h.files.iter().filter(|f| f.status == FileStatus::Held).count();
-            println!("{}  files={} held={} root={}", h.id, h.files.len(), held, h.authoritative_root.display());
+            println!(
+                "{}  files={} held={} root={}",
+                h.id,
+                h.files.len(),
+                held,
+                h.authoritative_root.display()
+            );
         }
     }
     Ok(())
@@ -313,9 +334,13 @@ pub fn promote_confirmed(dir: &Path, id: &str) -> Result<(usize, usize)> {
 
         let rel = safe_rel(&h.files[i].rel)?;
 
-        let orig_hash = h.files[i].orig_sha256.as_deref()
+        let orig_hash = h.files[i]
+            .orig_sha256
+            .as_deref()
             .ok_or_else(|| anyhow!("hold {} has no original hash; recreate it", id))?;
-        let patched_hash = h.files[i].patched_sha256.as_deref()
+        let patched_hash = h.files[i]
+            .patched_sha256
+            .as_deref()
             .ok_or_else(|| anyhow!("hold {} has no patched hash; recreate it", id))?;
 
         let orig_path = checked_artifact(dir, id, "orig", &rel)?;
@@ -332,8 +357,8 @@ pub fn promote_confirmed(dir: &Path, id: &str) -> Result<(usize, usize)> {
         }
 
         let tgt = checked_target(&h, &rel)?;
-        let current = fs::read(&tgt)
-            .with_context(|| format!("cannot read target {}", tgt.display()))?;
+        let current =
+            fs::read(&tgt).with_context(|| format!("cannot read target {}", tgt.display()))?;
 
         if current != orig {
             eprintln!("CONFLICT {}: changed since hold; skipped", tgt.display());
@@ -365,7 +390,6 @@ pub fn promote_confirmed(dir: &Path, id: &str) -> Result<(usize, usize)> {
 
     Ok((promoted, conflicts))
 }
-
 
 #[cfg(test)]
 mod tests {

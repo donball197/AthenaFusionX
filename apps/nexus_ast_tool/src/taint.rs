@@ -65,12 +65,7 @@ pub struct TaintAnalyzer<'a> {
 
 impl<'a> TaintAnalyzer<'a> {
     pub fn new(source: &'a str, language: SupportedLanguage) -> Self {
-        Self {
-            source,
-            language,
-            tainted: HashMap::new(),
-            sanitized: HashSet::new(),
-        }
+        Self { source, language, tainted: HashMap::new(), sanitized: HashSet::new() }
     }
 
     /// Walk a function body and track all variable assignments.
@@ -109,11 +104,7 @@ impl<'a> TaintAnalyzer<'a> {
                     ) {
                         self.tainted.insert(
                             name.clone(),
-                            TaintFact {
-                                name: name.clone(),
-                                source: *source,
-                                path: trace.clone(),
-                            },
+                            TaintFact { name: name.clone(), source: *source, path: trace.clone() },
                         );
                     }
                 }
@@ -126,12 +117,8 @@ impl<'a> TaintAnalyzer<'a> {
 
     /// Check if an AST node references any tainted data.
     pub fn check_expression(&self, node: Node) -> TaintReport {
-        let mut report = TaintReport {
-            tainted: false,
-            source: None,
-            path: vec![],
-            sanitized: false,
-        };
+        let mut report =
+            TaintReport { tainted: false, source: None, path: vec![], sanitized: false };
         self.walk_for_taint(node, &mut report);
         report
     }
@@ -228,9 +215,7 @@ impl<'a> TaintAnalyzer<'a> {
             .or_else(|| node.child_by_field_name("name"))
             .or_else(|| node.child_by_field_name("pattern"))
             .or_else(|| node.child_by_field_name("declarator"));
-        let right = node
-            .child_by_field_name("right")
-            .or_else(|| node.child_by_field_name("value"));
+        let right = node.child_by_field_name("right").or_else(|| node.child_by_field_name("value"));
         let (Some(left), Some(right)) = (left, right) else { return };
 
         if matches!(left.kind(), "object_pattern" | "array_pattern") {
@@ -253,11 +238,7 @@ impl<'a> TaintAnalyzer<'a> {
             };
 
             for (idx, lhs) in lhs_nodes.iter().enumerate() {
-                let rhs = if rhs_nodes.len() == lhs_nodes.len() {
-                    rhs_nodes[idx]
-                } else {
-                    right
-                };
+                let rhs = if rhs_nodes.len() == lhs_nodes.len() { rhs_nodes[idx] } else { right };
                 self.assign_pair(node, *lhs, rhs);
             }
             return;
@@ -290,12 +271,8 @@ impl<'a> TaintAnalyzer<'a> {
     }
 
     fn assign_pair(&mut self, stmt_node: Node, left: Node, right: Node) {
-        let left_text = self
-            .node_text(left)
-            .trim()
-            .trim_start_matches(['$', '*', '&'])
-            .trim()
-            .to_string();
+        let left_text =
+            self.node_text(left).trim().trim_start_matches(['$', '*', '&']).trim().to_string();
         if left_text.is_empty() || left_text == "_" {
             return;
         }
@@ -314,11 +291,14 @@ impl<'a> TaintAnalyzer<'a> {
 
         // 2. Direct taint source on right side
         if let Some(source) = self.detect_source(&right_text) {
-            self.tainted.insert(left_text.clone(), TaintFact {
-                name: left_text.clone(),
-                source,
-                path: vec![left_text.clone(), right_text.trim().to_string()],
-            });
+            self.tainted.insert(
+                left_text.clone(),
+                TaintFact {
+                    name: left_text.clone(),
+                    source,
+                    path: vec![left_text.clone(), right_text.trim().to_string()],
+                },
+            );
             self.sanitized.remove(&left_text);
             return;
         }
@@ -327,11 +307,10 @@ impl<'a> TaintAnalyzer<'a> {
         if let Some(fact) = self.find_tainted_in_subtree(right) {
             let mut path = fact.path.clone();
             path.insert(0, left_text.clone());
-            self.tainted.insert(left_text.clone(), TaintFact {
-                name: left_text.clone(),
-                source: fact.source,
-                path,
-            });
+            self.tainted.insert(
+                left_text.clone(),
+                TaintFact { name: left_text.clone(), source: fact.source, path },
+            );
             self.sanitized.remove(&left_text);
             return;
         }
@@ -460,7 +439,11 @@ impl<'a> TaintAnalyzer<'a> {
         let call_part = trimmed[..paren_pos].trim();
         // Handle member calls: obj.method, ns.func.method
         let name = call_part.split('.').last()?.trim().trim_start_matches('$');
-        if name.is_empty() { None } else { Some(name.to_string()) }
+        if name.is_empty() {
+            None
+        } else {
+            Some(name.to_string())
+        }
     }
 
     /// Language-aware detection of user input sources.
@@ -468,45 +451,81 @@ impl<'a> TaintAnalyzer<'a> {
         let t = text.trim();
 
         // Body / POST data
-        if t.contains("req.body") || t.contains("request.body") || t.contains("ctx.request.body")
-            || t.contains("$_POST") || t.contains("$_REQUEST") || t.contains("req.form")
-            || t.contains("request.form") || t.contains("request.values")
-            || t.contains("request.get_json") || t.contains("request.json")
-            || t.contains("request.data") || t.contains("request.files")
-            || t.contains("r.FormValue") || t.contains("r.PostFormValue")
-            || t.contains("r.Form") || t.contains("r.PostForm") || t.contains("r.Body")
-            || t.contains("c.PostForm") || t.contains("c.Bind") || t.contains("c.ShouldBind") {
+        if t.contains("req.body")
+            || t.contains("request.body")
+            || t.contains("ctx.request.body")
+            || t.contains("$_POST")
+            || t.contains("$_REQUEST")
+            || t.contains("req.form")
+            || t.contains("request.form")
+            || t.contains("request.values")
+            || t.contains("request.get_json")
+            || t.contains("request.json")
+            || t.contains("request.data")
+            || t.contains("request.files")
+            || t.contains("r.FormValue")
+            || t.contains("r.PostFormValue")
+            || t.contains("r.Form")
+            || t.contains("r.PostForm")
+            || t.contains("r.Body")
+            || t.contains("c.PostForm")
+            || t.contains("c.Bind")
+            || t.contains("c.ShouldBind")
+        {
             return Some(TaintSource::Body);
         }
         // Query parameters
-        if t.contains("req.query") || t.contains("request.query") || t.contains("$_GET")
-            || t.contains("ctx.query") || t.contains("req.searchParams")
-            || t.contains("request.args") || t.contains("request.query_params")
-            || t.contains("r.URL.Query") || t.contains("req.URL.Query")
-            || t.contains("c.Query") || t.contains("c.DefaultQuery") {
+        if t.contains("req.query")
+            || t.contains("request.query")
+            || t.contains("$_GET")
+            || t.contains("ctx.query")
+            || t.contains("req.searchParams")
+            || t.contains("request.args")
+            || t.contains("request.query_params")
+            || t.contains("r.URL.Query")
+            || t.contains("req.URL.Query")
+            || t.contains("c.Query")
+            || t.contains("c.DefaultQuery")
+        {
             return Some(TaintSource::Query);
         }
         // URL parameters
-        if t.contains("req.params") || t.contains("request.params") || t.contains("ctx.params")
+        if t.contains("req.params")
+            || t.contains("request.params")
+            || t.contains("ctx.params")
             || t.contains("request.path_params")
-            || t.contains("r.PathValue") || t.contains("mux.Vars")
-            || t.contains("chi.URLParam") || t.contains("c.Param") {
+            || t.contains("r.PathValue")
+            || t.contains("mux.Vars")
+            || t.contains("chi.URLParam")
+            || t.contains("c.Param")
+        {
             return Some(TaintSource::Params);
         }
         // Headers
-        if t.contains("req.headers") || t.contains("request.headers") || t.contains("$_SERVER")
+        if t.contains("req.headers")
+            || t.contains("request.headers")
+            || t.contains("$_SERVER")
             || t.contains("ctx.headers")
-            || t.contains("r.Header") || t.contains("c.GetHeader") {
+            || t.contains("r.Header")
+            || t.contains("c.GetHeader")
+        {
             return Some(TaintSource::Headers);
         }
         // Cookies
-        if t.contains("req.cookies") || t.contains("request.cookies") || t.contains("$_COOKIE")
-            || t.contains("r.Cookie") || t.contains("c.Cookie") {
+        if t.contains("req.cookies")
+            || t.contains("request.cookies")
+            || t.contains("$_COOKIE")
+            || t.contains("r.Cookie")
+            || t.contains("c.Cookie")
+        {
             return Some(TaintSource::Cookies);
         }
         // URL / location
-        if t.contains("req.url") || t.contains("request.url") || t.contains("location.href")
-            || t.contains("location.search") {
+        if t.contains("req.url")
+            || t.contains("request.url")
+            || t.contains("location.href")
+            || t.contains("location.search")
+        {
             return Some(TaintSource::Url);
         }
         // PHP raw input
@@ -514,14 +533,22 @@ impl<'a> TaintAnalyzer<'a> {
             return Some(TaintSource::PhpInput);
         }
         // C / C++ external inputs
-        if t.contains("getenv(") || t.contains("fgets(") || t.contains("gets(")
-            || t.contains("scanf(") || t.contains("recv(") || t.contains("recvfrom(")
-            || t.contains("argv[") {
+        if t.contains("getenv(")
+            || t.contains("fgets(")
+            || t.contains("gets(")
+            || t.contains("scanf(")
+            || t.contains("recv(")
+            || t.contains("recvfrom(")
+            || t.contains("argv[")
+        {
             return Some(TaintSource::Unknown);
         }
         // Generic request objects
-        if t.starts_with("req.") || t.starts_with("request.") || t.starts_with("ctx.")
-            || t.starts_with("$_") {
+        if t.starts_with("req.")
+            || t.starts_with("request.")
+            || t.starts_with("ctx.")
+            || t.starts_with("$_")
+        {
             return Some(TaintSource::Request);
         }
         None
@@ -712,9 +739,14 @@ pub fn find_enclosing_function(node: Node) -> Option<Node> {
     while let Some(p) = n.parent() {
         if matches!(
             p.kind(),
-            "function_declaration" | "function_expression" | "arrow_function"
-                | "method_definition" | "function_item" | "function_definition"
-                | "method_declaration" | "func_literal"
+            "function_declaration"
+                | "function_expression"
+                | "arrow_function"
+                | "method_definition"
+                | "function_item"
+                | "function_definition"
+                | "method_declaration"
+                | "func_literal"
         ) {
             return Some(p);
         }
@@ -729,43 +761,76 @@ pub fn is_sanitizer(func_name: &str, language: SupportedLanguage) -> bool {
     match language {
         SupportedLanguage::PHP => matches!(
             func_name,
-            "htmlspecialchars" | "htmlentities" | "mysqli_real_escape_string"
-                | "urlencode" | "filter_var" | "strip_tags" | "intval"
-                | "floatval" | "preg_quote" | "escapeshellarg"
-                | "escapeshellcmd" | "addslashes" | "pg_escape_string"
-                | "filter_input" | "json_encode" | "real_escape_string"
+            "htmlspecialchars"
+                | "htmlentities"
+                | "mysqli_real_escape_string"
+                | "urlencode"
+                | "filter_var"
+                | "strip_tags"
+                | "intval"
+                | "floatval"
+                | "preg_quote"
+                | "escapeshellarg"
+                | "escapeshellcmd"
+                | "addslashes"
+                | "pg_escape_string"
+                | "filter_input"
+                | "json_encode"
+                | "real_escape_string"
         ),
         SupportedLanguage::JavaScript | SupportedLanguage::TypeScript => matches!(
             func_name,
-            "encodeURIComponent" | "encodeURI" | "escape"
-                | "sanitize" | "DOMPurify" | "xss" | "htmlspecialchars"
-                | "Number" | "parseInt" | "parseFloat"
-                | "escapeHtml" | "encodeHTML" | "sanitizeHtml" | "escapeSQL"
+            "encodeURIComponent"
+                | "encodeURI"
+                | "escape"
+                | "sanitize"
+                | "DOMPurify"
+                | "xss"
+                | "htmlspecialchars"
+                | "Number"
+                | "parseInt"
+                | "parseFloat"
+                | "escapeHtml"
+                | "encodeHTML"
+                | "sanitizeHtml"
+                | "escapeSQL"
         ),
         SupportedLanguage::Python => matches!(
             func_name,
-            "escape" | "html_escape" | "shlex" | "quote"
-                | "int" | "float" | "bleach" | "clean"
-                | "markupsafe" | "cgi_escape" | "quote_plus" | "parameterize"
+            "escape"
+                | "html_escape"
+                | "shlex"
+                | "quote"
+                | "int"
+                | "float"
+                | "bleach"
+                | "clean"
+                | "markupsafe"
+                | "cgi_escape"
+                | "quote_plus"
+                | "parameterize"
         ),
-        SupportedLanguage::Rust => matches!(
-            func_name,
-            "escape" | "html_escape" | "sanitize" | "parse" | "from_str"
-        ),
+        SupportedLanguage::Rust => {
+            matches!(func_name, "escape" | "html_escape" | "sanitize" | "parse" | "from_str")
+        }
         SupportedLanguage::Go => matches!(
             func_name,
-            "EscapeString" | "QueryEscape" | "PathEscape"
-                | "HTMLEscape" | "ParseInt" | "Atoi"
+            "EscapeString" | "QueryEscape" | "PathEscape" | "HTMLEscape" | "ParseInt" | "Atoi"
         ),
         SupportedLanguage::C | SupportedLanguage::Cpp => matches!(
             func_name,
-            "snprintf" | "strncpy" | "strlcpy" | "sanitize"
-                | "atoi" | "atol" | "strtol" | "strtoul"
+            "snprintf"
+                | "strncpy"
+                | "strlcpy"
+                | "sanitize"
+                | "atoi"
+                | "atol"
+                | "strtol"
+                | "strtoul"
         ),
-        SupportedLanguage::Zig => matches!(
-            func_name,
-            "parseInt" | "parseFloat" | "escape" | "sanitize"
-        ),
+        SupportedLanguage::Zig => {
+            matches!(func_name, "parseInt" | "parseFloat" | "escape" | "sanitize")
+        }
     }
 }
 

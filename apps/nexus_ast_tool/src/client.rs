@@ -144,11 +144,15 @@ impl ApiClient {
         let resp: serde_json::Value = req.send_json(body)?.into_json()?;
         if strict {
             if resp["choices"][0]["finish_reason"].as_str() == Some("length") {
-                return Err(anyhow!("LLM output truncated (finish_reason=length, max_tokens={})", effective_max_tokens));
+                return Err(anyhow!(
+                    "LLM output truncated (finish_reason=length, max_tokens={})",
+                    effective_max_tokens
+                ));
             }
             let msg = &resp["choices"][0]["message"];
             let content_empty = msg["content"].as_str().map_or(true, |x| x.trim().is_empty());
-            let rc_ok = msg["reasoning_content"].as_str()
+            let rc_ok = msg["reasoning_content"]
+                .as_str()
                 .map_or(false, |x| x.contains("<payload>") && x.contains("</payload>"));
             if content_empty && !rc_ok {
                 return Err(anyhow!("Model returned no usable content (reasoning-only output)"));
@@ -457,7 +461,8 @@ impl ApiClient {
             let ex = "[EXAMPLE INPUT]:\nlet query = format!(\"SELECT * FROM users WHERE id = {}\", id);\nsqlx::query(&query).execute(&pool).await?;\n[EXAMPLE OUTPUT]:\n<payload>sqlx::query(\"SELECT * FROM users WHERE id = ?\").bind(id).execute(&pool).await?;</payload>";
             (rule, ex)
         } else if lang.eq_ignore_ascii_case("Go") {
-            let is_cmdi = code_snippet.contains("exec.Command") || code_snippet.contains("CommandContext");
+            let is_cmdi =
+                code_snippet.contains("exec.Command") || code_snippet.contains("CommandContext");
             let rule = if is_cmdi {
                 "MANDATORY: The ONLY safe form is exec.Command with a CONSTANT string as the command name and separate string arguments. For example: exec.Command(\"ls\", dir). NEVER pass a user-controlled variable as the command name (e.g., exec.Command(cmd) is FORBIDDEN). If you must support dynamic commands, use a strict allowlist: allowed := map[string]bool{\"ls\": true, \"pwd\": true}; if allowed[cmd] { exec.Command(cmd).Output() }."
             } else {
@@ -481,19 +486,19 @@ impl ApiClient {
             )
         } else {
             {
-            let is_go_lang = lang.eq_ignore_ascii_case("Go");
-            if is_go_lang {
-                (
-                    r#"MANDATORY: For database/sql SQL injection, use placeholders and pass values as arguments, e.g. db.Query("SELECT * FROM t WHERE c = ?", v) (use $1 style for Postgres). Never build SQL with + or fmt.Sprintf. For command injection, use exec.Command("prog", arg1, arg2) with separate args; never exec.Command("sh", "-c", userString). Keep the same assigned variables and err handling as the snippet."#,
-                    r#"[EXAMPLE INPUT]:
+                let is_go_lang = lang.eq_ignore_ascii_case("Go");
+                if is_go_lang {
+                    (
+                        r#"MANDATORY: For database/sql SQL injection, use placeholders and pass values as arguments, e.g. db.Query("SELECT * FROM t WHERE c = ?", v) (use $1 style for Postgres). Never build SQL with + or fmt.Sprintf. For command injection, use exec.Command("prog", arg1, arg2) with separate args; never exec.Command("sh", "-c", userString). Keep the same assigned variables and err handling as the snippet."#,
+                        r#"[EXAMPLE INPUT]:
 rows, _ := db.Query("SELECT * FROM users WHERE email = '" + email + "'")
 [EXAMPLE OUTPUT]:
 <payload>rows, _ := db.Query("SELECT * FROM users WHERE email = ?", email)</payload>"#,
-                )
-            } else {
-                ("MANDATORY: Replace unsafe dynamic construction with secure parameterized API.", "")
+                    )
+                } else {
+                    ("MANDATORY: Replace unsafe dynamic construction with secure parameterized API.", "")
+                }
             }
-        }
         };
 
         let context_block = if context_snippet.trim().is_empty() {

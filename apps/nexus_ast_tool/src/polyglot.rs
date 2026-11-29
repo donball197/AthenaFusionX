@@ -1,14 +1,14 @@
 //! Polyglot Language Engine & Universal Symbol Discovery
 //! Enforcing Zero Fragmentation (Strict 0.23.x ABI)
 
+use crate::callgraph::{enclosing_function_name, CallGraphIndex, TaintLocation};
+use crate::taint::{find_enclosing_function, TaintAnalyzer, TaintSource};
 use anyhow::{anyhow, Result};
 use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tree_sitter::{Language, Parser, Query, QueryCursor};
 use walkdir::WalkDir;
-use crate::callgraph::{enclosing_function_name, CallGraphIndex, TaintLocation};
-use crate::taint::{TaintAnalyzer, TaintSource, find_enclosing_function};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum SupportedLanguage {
@@ -95,9 +95,7 @@ impl SupportedLanguage {
     }
 
     pub fn tree_sitter_language_for_path(&self, path: &Path) -> Language {
-        if *self == Self::TypeScript
-            && path.extension().and_then(|s| s.to_str()) == Some("tsx")
-        {
+        if *self == Self::TypeScript && path.extension().and_then(|s| s.to_str()) == Some("tsx") {
             return tree_sitter_typescript::LANGUAGE_TSX.into();
         }
         self.tree_sitter_language()
@@ -475,7 +473,9 @@ impl PolyglotScanner {
         let mut symbols = Vec::new();
         for entry in WalkDir::new(root)
             .into_iter()
-            .filter_entry(|e| !is_ignored(e.path()) && (include_tests() || e.depth() == 0 || !is_test_noise(e)))
+            .filter_entry(|e| {
+                !is_ignored(e.path()) && (include_tests() || e.depth() == 0 || !is_test_noise(e))
+            })
             .filter_map(|e| e.ok())
         {
             let path = entry.path();
@@ -558,7 +558,9 @@ impl PolyglotScanner {
         let mut loaded_files: Vec<(PathBuf, String, SupportedLanguage)> = Vec::new();
         for entry in WalkDir::new(root)
             .into_iter()
-            .filter_entry(|e| !is_ignored(e.path()) && (include_tests() || e.depth() == 0 || !is_test_noise(e)))
+            .filter_entry(|e| {
+                !is_ignored(e.path()) && (include_tests() || e.depth() == 0 || !is_test_noise(e))
+            })
             .filter_map(|e| e.ok())
         {
             let path = entry.path();
@@ -630,8 +632,7 @@ impl PolyglotScanner {
             if !SupportedLanguage::rule_applies_to(&rule.language, file_lang) {
                 continue;
             }
-            let Ok(query) = Query::new(&ts_lang, &rule.tree_sitter_query)
-            else {
+            let Ok(query) = Query::new(&ts_lang, &rule.tree_sitter_query) else {
                 continue;
             };
             if let Ok(mut discovered) =
@@ -782,10 +783,8 @@ impl PolyglotScanner {
                                     .and_then(|p| p.utf8_text(source.as_bytes()).ok());
                                 if prop_name == Some("exec") {
                                     if let Some(obj) = func_node.child_by_field_name("object") {
-                                        let obj_text = obj
-                                            .utf8_text(source.as_bytes())
-                                            .unwrap_or("")
-                                            .trim();
+                                        let obj_text =
+                                            obj.utf8_text(source.as_bytes()).unwrap_or("").trim();
                                         if obj.kind() == "regex"
                                             || obj_text.starts_with('/')
                                             || obj_text.starts_with("new RegExp")
@@ -837,13 +836,11 @@ impl PolyglotScanner {
                     let func_node = find_enclosing_function(capture.node);
                     let mut analyzer = TaintAnalyzer::new(source, lang);
                     if let Some(func) = func_node {
-                        let (has_callers, caller_seeds) = match (
-                            call_graph,
-                            enclosing_function_name(func, source),
-                        ) {
-                            (Some(cg), Some(ref fname)) => cg.seeds_for(fname),
-                            _ => (false, Vec::new()),
-                        };
+                        let (has_callers, caller_seeds) =
+                            match (call_graph, enclosing_function_name(func, source)) {
+                                (Some(cg), Some(ref fname)) => cg.seeds_for(fname),
+                                _ => (false, Vec::new()),
+                            };
                         let simple_seeds: Vec<(usize, TaintSource, Vec<String>)> = caller_seeds
                             .iter()
                             .map(|s| (s.param_index, s.source, s.trace.clone()))
@@ -868,9 +865,8 @@ impl PolyglotScanner {
                     }
                     taint_path = taint_report.path;
                     if taint_locations.is_empty() && !taint_path.is_empty() {
-                        let source_line = func_node
-                            .map(|f| f.start_position().row + 1)
-                            .unwrap_or(sink_start + 1);
+                        let source_line =
+                            func_node.map(|f| f.start_position().row + 1).unwrap_or(sink_start + 1);
                         taint_locations.push(TaintLocation {
                             path: path.to_path_buf(),
                             line: source_line,
@@ -915,9 +911,7 @@ impl PolyglotScanner {
             | "OS_COMMAND"
             | "PYTHON_OS_COMMAND_INJECTION"
             | "COMMAND_INJECTION"
-            | "GO_COMMAND_INJECTION" => {
-                Self::verify_cmdi_patch(lang, source, patch_snippet)
-            }
+            | "GO_COMMAND_INJECTION" => Self::verify_cmdi_patch(lang, source, patch_snippet),
             _ => Ok(()),
         }
     }
@@ -1063,7 +1057,10 @@ impl PolyglotScanner {
         }
         match lang {
             SupportedLanguage::PHP => {
-                if patch.contains("->get_result()") && !patch.contains("->prepare(") && !patch.contains("->bind_param(") {
+                if patch.contains("->get_result()")
+                    && !patch.contains("->prepare(")
+                    && !patch.contains("->bind_param(")
+                {
                     return Err("INCOMPLETE PATCH REJECTED: get_result() without preceding prepare()/bind_param()".into());
                 }
                 let has_var_prepare =
@@ -1198,8 +1195,7 @@ impl PolyglotScanner {
                             } else {
                                 trimmed
                             };
-                            if arg_start
-                                .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                            if arg_start.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
                             {
                                 if let Some(close) = arg_start.find(')') {
                                     let arg = &arg_start[..close];
@@ -1222,7 +1218,6 @@ impl PolyglotScanner {
     }
 }
 
-
 // ---- nexus_tune additions ----
 fn include_tests() -> bool {
     std::env::var("NEXUS_INCLUDE_TESTS").is_ok()
@@ -1231,12 +1226,20 @@ fn include_tests() -> bool {
 fn is_test_noise(e: &walkdir::DirEntry) -> bool {
     let name = e.file_name().to_str().unwrap_or("");
     if e.file_type().is_dir() {
-        return matches!(name, "test" | "tests" | "__tests__" | "cypress" | "e2e" | "spec" | "mocks");
+        return matches!(
+            name,
+            "test" | "tests" | "__tests__" | "cypress" | "e2e" | "spec" | "mocks"
+        );
     }
     const SUFFIXES: &[&str] = &[
-        ".spec.ts", ".test.ts", ".spec.js", ".test.js",
-        ".config.ts", ".config.js", ".d.ts", ".min.js",
+        ".spec.ts",
+        ".test.ts",
+        ".spec.js",
+        ".test.js",
+        ".config.ts",
+        ".config.js",
+        ".d.ts",
+        ".min.js",
     ];
     SUFFIXES.iter().any(|s| name.ends_with(s))
 }
-

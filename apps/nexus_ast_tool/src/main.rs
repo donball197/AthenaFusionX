@@ -1,7 +1,7 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use nexus_ast_tool::polyglot::{PolyglotScanner, SecurityFinding};
-use nexus_ast_tool::sandbox::{verify_poc_against_patch, patch_static_issues, HealSandbox};
+use nexus_ast_tool::sandbox::{patch_static_issues, verify_poc_against_patch, HealSandbox};
 use nexus_ast_tool::sarif::{render_json, render_sarif, AuditFindingRecord};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -49,7 +49,10 @@ enum Commands {
         branch_fix: bool,
         #[arg(long)]
         run_tests: bool,
-        #[arg(long, help = "Hold verified patches for human promotion instead of auto-promoting (needs --auto-heal --sandbox-verify)")]
+        #[arg(
+            long,
+            help = "Hold verified patches for human promotion instead of auto-promoting (needs --auto-heal --sandbox-verify)"
+        )]
         hold: bool,
         #[arg(long, default_value = ".nexus/holds")]
         hold_dir: PathBuf,
@@ -327,7 +330,8 @@ fn main() -> Result<()> {
             let mut branch_name = String::new();
 
             if let Some(repo_url) = repo {
-                scan_path = std::env::temp_dir().join(format!("nexus_audit_target_{}", std::process::id()));
+                scan_path =
+                    std::env::temp_dir().join(format!("nexus_audit_target_{}", std::process::id()));
                 if scan_path.exists() {
                     fs::remove_dir_all(&scan_path)?;
                 }
@@ -466,9 +470,14 @@ fn main() -> Result<()> {
                             nexus_ast_tool::client::ApiClient::triage_vulnerability(
                                 &finding.pattern_name,
                                 &triage_snippet,
-                            ).map_err(|e| e.to_string())
+                            )
+                            .map_err(|e| e.to_string())
                         } else {
-                            Ok(("EXPLOITABLE".to_string(), finding.severity.clone(), "Auto-heal mode - no LLM triage".to_string()))
+                            Ok((
+                                "EXPLOITABLE".to_string(),
+                                finding.severity.clone(),
+                                "Auto-heal mode - no LLM triage".to_string(),
+                            ))
                         };
                         match triage_result {
                             Ok((state_raw, llm_severity, reason)) => {
@@ -549,10 +558,11 @@ fn main() -> Result<()> {
                                             .contains("$result = mysqli_query")
                                             || finding.sink_text.contains("$result=mysqli_query");
 
-                                        let has_prior_prepare = lines[..live_sink_start].iter().any(|l| {
-                                            l.contains("$stmt = $con->prepare")
-                                                || l.contains("$stmt=$con->prepare")
-                                        });
+                                        let has_prior_prepare =
+                                            lines[..live_sink_start].iter().any(|l| {
+                                                l.contains("$stmt = $con->prepare")
+                                                    || l.contains("$stmt=$con->prepare")
+                                            });
                                         let (cleaned_patch, effective_start, effective_end) =
                                             if is_secondary_fetch && has_prior_prepare {
                                                 println!(
@@ -607,48 +617,99 @@ fn main() -> Result<()> {
                                                 // Expand 2-line builder + sink spans for Rust/Go/Zig
                                                 if finding.pattern_name == "RUST_SQL_INJECTION" {
                                                     let head_line = lines[eff_start].trim();
-                                                    let cur_block = lines[eff_start..=eff_end].join("\n");
-                                                    if head_line.starts_with("let ") && cur_block.contains("format!") {
-                                                        let after_let = head_line.trim_start_matches("let ").trim_start_matches("mut ").trim();
+                                                    let cur_block =
+                                                        lines[eff_start..=eff_end].join("\n");
+                                                    if head_line.starts_with("let ")
+                                                        && cur_block.contains("format!")
+                                                    {
+                                                        let after_let = head_line
+                                                            .trim_start_matches("let ")
+                                                            .trim_start_matches("mut ")
+                                                            .trim();
                                                         let var_name = after_let
-                                                            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                                                            .split(|c: char| {
+                                                                !c.is_ascii_alphanumeric()
+                                                                    && c != '_'
+                                                            })
                                                             .next()
                                                             .unwrap_or("");
-                                                        if !var_name.is_empty() && eff_end + 1 < lines.len() && lines[eff_end + 1].contains(var_name) {
-                                                            if let Some((_, next_end)) = finding.language.enclosing_statement_lines(
-                                                                &finding.path,
-                                                                &file_source,
-                                                                eff_end + 2,
-                                                                eff_end + 2,
-                                                            ) {
-                                                                eff_end = next_end.saturating_sub(1).min(lines.len().saturating_sub(1));
+                                                        if !var_name.is_empty()
+                                                            && eff_end + 1 < lines.len()
+                                                            && lines[eff_end + 1].contains(var_name)
+                                                        {
+                                                            if let Some((_, next_end)) = finding
+                                                                .language
+                                                                .enclosing_statement_lines(
+                                                                    &finding.path,
+                                                                    &file_source,
+                                                                    eff_end + 2,
+                                                                    eff_end + 2,
+                                                                )
+                                                            {
+                                                                eff_end =
+                                                                    next_end.saturating_sub(1).min(
+                                                                        lines
+                                                                            .len()
+                                                                            .saturating_sub(1),
+                                                                    );
                                                             } else {
-                                                                eff_end = (eff_end + 1).min(lines.len().saturating_sub(1));
+                                                                eff_end = (eff_end + 1).min(
+                                                                    lines.len().saturating_sub(1),
+                                                                );
                                                             }
                                                         }
                                                     }
-                                                } else if matches!(finding.pattern_name.as_str(), "GO_SQL_INJECTION" | "GO_COMMAND_INJECTION") && eff_start > 0 {
+                                                } else if matches!(
+                                                    finding.pattern_name.as_str(),
+                                                    "GO_SQL_INJECTION" | "GO_COMMAND_INJECTION"
+                                                ) && eff_start > 0
+                                                {
                                                     let prev = lines[eff_start - 1].trim();
                                                     if prev.contains("fmt.Sprintf(") {
-                                                        if let Some(lhs) = prev.split(":=").next().or_else(|| prev.split('=').next()) {
+                                                        if let Some(lhs) = prev
+                                                            .split(":=")
+                                                            .next()
+                                                            .or_else(|| prev.split('=').next())
+                                                        {
                                                             let var_name = lhs.trim();
                                                             if !var_name.is_empty()
-                                                                && var_name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                                                                && lines[eff_start..=eff_end].join("\n").contains(var_name)
+                                                                && var_name.chars().all(|c| {
+                                                                    c.is_ascii_alphanumeric()
+                                                                        || c == '_'
+                                                                })
+                                                                && lines[eff_start..=eff_end]
+                                                                    .join("\n")
+                                                                    .contains(var_name)
                                                             {
                                                                 eff_start -= 1;
                                                             }
                                                         }
                                                     }
-                                                } else if finding.pattern_name == "ZIG_COMMAND_INJECTION" && eff_start > 0 {
+                                                } else if finding.pattern_name
+                                                    == "ZIG_COMMAND_INJECTION"
+                                                    && eff_start > 0
+                                                {
                                                     let prev = lines[eff_start - 1].trim();
-                                                    if (prev.starts_with("const ") || prev.starts_with("var ")) && prev.contains('=') {
-                                                        let decl = prev.trim_start_matches("const ").trim_start_matches("var ").trim();
+                                                    if (prev.starts_with("const ")
+                                                        || prev.starts_with("var "))
+                                                        && prev.contains('=')
+                                                    {
+                                                        let decl = prev
+                                                            .trim_start_matches("const ")
+                                                            .trim_start_matches("var ")
+                                                            .trim();
                                                         let var_name = decl
-                                                            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                                                            .split(|c: char| {
+                                                                !c.is_ascii_alphanumeric()
+                                                                    && c != '_'
+                                                            })
                                                             .next()
                                                             .unwrap_or("");
-                                                        if !var_name.is_empty() && lines[eff_start..=eff_end].join("\n").contains(var_name) {
+                                                        if !var_name.is_empty()
+                                                            && lines[eff_start..=eff_end]
+                                                                .join("\n")
+                                                                .contains(var_name)
+                                                        {
                                                             eff_start -= 1;
                                                         }
                                                     }
@@ -689,23 +750,39 @@ fn main() -> Result<()> {
                                                     if attempt == 1 {
                                                         break;
                                                     }
-                                                    let is_php_retry = lang_str.eq_ignore_ascii_case("PHP");
+                                                    let is_php_retry =
+                                                        lang_str.eq_ignore_ascii_case("PHP");
                                                     let cand_raw = nexus_ast_tool::sanitizer::sanitize_model_patch(&replacement, is_php_retry);
-                                                    let cand = format_with_indentation(&cand_raw, lines[eff_start]);
+                                                    let cand = format_with_indentation(
+                                                        &cand_raw,
+                                                        lines[eff_start],
+                                                    );
                                                     let mut cs = lines[..eff_start].join("\n");
                                                     cs.push('\n');
                                                     cs.push_str(&cand);
                                                     if eff_end + 1 < lines.len() {
                                                         cs.push('\n');
-                                                        cs.push_str(&lines[eff_end + 1..].join("\n"));
+                                                        cs.push_str(
+                                                            &lines[eff_end + 1..].join("\n"),
+                                                        );
                                                     }
-                                                    let mut issues = patch_static_issues(&file_source, &cs);
+                                                    let mut issues =
+                                                        patch_static_issues(&file_source, &cs);
                                                     // Auto-inject missing Python imports
-                                                    if finding.pattern_name.contains("PYTHON") && issues.iter().any(|i| i.contains("pyflakes: undefined name")) {
-                                                        let mut imports_to_add: Vec<&str> = Vec::new();
+                                                    if finding.pattern_name.contains("PYTHON")
+                                                        && issues.iter().any(|i| {
+                                                            i.contains("pyflakes: undefined name")
+                                                        })
+                                                    {
+                                                        let mut imports_to_add: Vec<&str> =
+                                                            Vec::new();
                                                         for iss in &issues {
-                                                            if let Some(rest) = iss.strip_prefix("pyflakes: undefined name '") {
-                                                                if let Some(name) = rest.split('\'').next() {
+                                                            if let Some(rest) = iss.strip_prefix(
+                                                                "pyflakes: undefined name '",
+                                                            ) {
+                                                                if let Some(name) =
+                                                                    rest.split('\'').next()
+                                                                {
                                                                     match name {
                                                                         "ast" => imports_to_add.push("import ast"),
                                                                         "json" => imports_to_add.push("import json"),
@@ -719,19 +796,30 @@ fn main() -> Result<()> {
                                                         }
                                                         if !imports_to_add.is_empty() {
                                                             let imp = imports_to_add.join("\n");
-                                                            issues.retain(|i| !i.starts_with("pyflakes:"));
-                                                            issues.push(format!("auto_import: {}", imp.replace('\n', "; ")));
+                                                            issues.retain(|i| {
+                                                                !i.starts_with("pyflakes:")
+                                                            });
+                                                            issues.push(format!(
+                                                                "auto_import: {}",
+                                                                imp.replace('\n', "; ")
+                                                            ));
                                                         }
                                                     }
-                                                    if let Err(sem_err) = PolyglotScanner::verify_semantic_integrity(
-                                                        &finding.pattern_name,
-                                                        finding.language,
-                                                        &file_source,
-                                                        &cand,
-                                                    ) {
+                                                    if let Err(sem_err) =
+                                                        PolyglotScanner::verify_semantic_integrity(
+                                                            &finding.pattern_name,
+                                                            finding.language,
+                                                            &file_source,
+                                                            &cand,
+                                                        )
+                                                    {
                                                         issues.push(sem_err);
                                                     }
-                                                    if cand.trim_start().starts_with('.') && !effective_snippet.trim_start().starts_with('.') {
+                                                    if cand.trim_start().starts_with('.')
+                                                        && !effective_snippet
+                                                            .trim_start()
+                                                            .starts_with('.')
+                                                    {
                                                         issues.push("patch starts with '.' and dropped the receiver/query call - keep the full call expression".to_string());
                                                     }
                                                     if finding.pattern_name == "SQL_INJECTION"
@@ -762,12 +850,20 @@ fn main() -> Result<()> {
                                                         issues.push("fmt.Sprintf query construction still present - replace ALL query-building lines with ONE parameterized db.Query using ? placeholder".to_string());
                                                     }
                                                     // Go CMDi: bare variable to exec.Command needs allowlist
-                                                    if finding.pattern_name == "GO_COMMAND_INJECTION" {
-                                                        if let Some(pos) = cand.find("exec.Command(") {
-                                                            let ac = &cand[pos + "exec.Command(".len()..];
+                                                    if finding.pattern_name
+                                                        == "GO_COMMAND_INJECTION"
+                                                    {
+                                                        if let Some(pos) =
+                                                            cand.find("exec.Command(")
+                                                        {
+                                                            let ac = &cand
+                                                                [pos + "exec.Command(".len()..];
                                                             let tc = ac.trim_start();
-                                                            if tc.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
-                                                                if !cand.contains("map[string]bool{")
+                                                            if tc.starts_with(|c: char| {
+                                                                c.is_ascii_alphabetic() || c == '_'
+                                                            }) {
+                                                                if !cand
+                                                                    .contains("map[string]bool{")
                                                                     && !cand.contains("allowed :=")
                                                                     && !cand.contains("allowed=")
                                                                 {
@@ -779,8 +875,12 @@ fn main() -> Result<()> {
                                                     // Python SQLi: f-strings must be replaced
                                                     if finding.pattern_name == "SQL_INJECTION"
                                                         && lang_str.eq_ignore_ascii_case("python")
-                                                        && (cand.contains("f\"") || cand.contains("f'"))
-                                                        && (cand.contains("SELECT") || cand.contains("INSERT") || cand.contains("UPDATE") || cand.contains("DELETE"))
+                                                        && (cand.contains("f\"")
+                                                            || cand.contains("f'"))
+                                                        && (cand.contains("SELECT")
+                                                            || cand.contains("INSERT")
+                                                            || cand.contains("UPDATE")
+                                                            || cand.contains("DELETE"))
                                                     {
                                                         issues.push("SQL f-string interpolation still present - use parameterized execute with bound parameters".to_string());
                                                     }
@@ -834,8 +934,11 @@ fn main() -> Result<()> {
                                             failed_fix_count += 1;
                                             continue;
                                         }
-                                        let orig_slice = lines[effective_start..=effective_end].join("\n");
-                                        if cleaned_patch.trim_start().starts_with('.') && !orig_slice.trim_start().starts_with('.') {
+                                        let orig_slice =
+                                            lines[effective_start..=effective_end].join("\n");
+                                        if cleaned_patch.trim_start().starts_with('.')
+                                            && !orig_slice.trim_start().starts_with('.')
+                                        {
                                             println!(
                                                 "        [❌ Patch Rejected] Patch starts with '.' and dropped the receiver/query call."
                                             );
@@ -884,16 +987,23 @@ fn main() -> Result<()> {
                                         }
 
                                         // Gate 1: Formal Syntax Check (differential when original file has pre-existing syntax errors)
-                                        let orig_errors = finding
-                                            .language
-                                            .tree_sitter_error_count_for_path(&finding.path, &file_source);
-                                        let new_errors = finding
-                                            .language
-                                            .tree_sitter_error_count_for_path(&finding.path, &new_source);
+                                        let orig_errors =
+                                            finding.language.tree_sitter_error_count_for_path(
+                                                &finding.path,
+                                                &file_source,
+                                            );
+                                        let new_errors =
+                                            finding.language.tree_sitter_error_count_for_path(
+                                                &finding.path,
+                                                &new_source,
+                                            );
                                         let ts_ok = match (orig_errors, new_errors) {
                                             (Some(0), Some(0)) => true,
                                             (Some(oe), Some(ne)) if oe > 0 && ne <= oe => {
-                                                finding.language.parses_cleanly_for_path(&finding.path, &cleaned_patch)
+                                                finding.language.parses_cleanly_for_path(
+                                                    &finding.path,
+                                                    &cleaned_patch,
+                                                )
                                             }
                                             _ => false,
                                         };
@@ -948,10 +1058,13 @@ fn main() -> Result<()> {
                                             && ast_ok
                                             && lang_str.eq_ignore_ascii_case("python")
                                         {
-                                            let mut issues = patch_static_issues(&file_source, &new_source);
+                                            let mut issues =
+                                                patch_static_issues(&file_source, &new_source);
                                             if cleaned_patch.contains("json.loads") {
                                                 let mut from = 0usize;
-                                                while let Some(pos) = new_source[from..].find("dumps(") {
+                                                while let Some(pos) =
+                                                    new_source[from..].find("dumps(")
+                                                {
                                                     let abs = from + pos;
                                                     if !new_source[..abs].ends_with("json.") {
                                                         issues.push("deserializer swapped but a non-json dumps() write site remains".to_string());
@@ -974,11 +1087,21 @@ fn main() -> Result<()> {
                                             let poc_result = if poc_verify {
                                                 let outcome = verify_poc_against_patch(
                                                     &finding,
-                                                    &lines[effective_start.saturating_sub(5)..=(effective_end + 5).min(lines.len().saturating_sub(1))].join("\n"),
+                                                    &lines[effective_start.saturating_sub(5)
+                                                        ..=(effective_end + 5)
+                                                            .min(lines.len().saturating_sub(1))]
+                                                        .join("\n"),
                                                     &cleaned_patch,
                                                 );
-                                                println!("        [🧪 PoC Gate] {}", outcome.detail);
-                                                match (outcome.executed, outcome.exploited_before, outcome.blocked_after) {
+                                                println!(
+                                                    "        [🧪 PoC Gate] {}",
+                                                    outcome.detail
+                                                );
+                                                match (
+                                                    outcome.executed,
+                                                    outcome.exploited_before,
+                                                    outcome.blocked_after,
+                                                ) {
                                                     (true, Some(true), Some(true)) => Some(true),
                                                     (true, Some(true), Some(false)) => Some(false),
                                                     _ => None,
@@ -987,7 +1110,10 @@ fn main() -> Result<()> {
                                                 None
                                             };
 
-                                            if poc_strict_mode() && poc_verify && poc_result.is_none() {
+                                            if poc_strict_mode()
+                                                && poc_verify
+                                                && poc_result.is_none()
+                                            {
                                                 unconfirmed_count += 1;
                                                 println!("        [⚠️ Patch Unconfirmed] PoC did not demonstrate exploit-then-block. Nothing was written.");
                                                 audit_records.push(AuditFindingRecord {
@@ -1011,7 +1137,9 @@ fn main() -> Result<()> {
                                                     triage_reason: Some(reason.clone()),
                                                     model_severity: Some(llm_severity.clone()),
                                                     remediation_status: "REJECTED".to_string(),
-                                                    remediation_detail: Some("PoC verification failed".to_string()),
+                                                    remediation_detail: Some(
+                                                        "PoC verification failed".to_string(),
+                                                    ),
                                                     poc_verified: poc_result,
                                                 });
                                                 continue;
@@ -1058,7 +1186,11 @@ fn main() -> Result<()> {
                                             "tree-sitter syntax gate failed"
                                         } else if lint == Some(false) {
                                             "external linter rejected the patch"
-                                        } else if !semantic_ok { &semantic_error } else if !static_ok { &static_error } else {
+                                        } else if !semantic_ok {
+                                            &semantic_error
+                                        } else if !static_ok {
+                                            &static_error
+                                        } else {
                                             "AST rescan still detects the sink"
                                         };
 
@@ -1127,7 +1259,7 @@ fn main() -> Result<()> {
                         }
                     }
                 } else if !findings.is_empty() {
-                            eprintln!(">>> [WARN] AUTO-HEAL REQUIRES AI TRIAGE: {} finding(s) skipped. Add --ai-triage to classify and heal.", findings.len());
+                    eprintln!(">>> [WARN] AUTO-HEAL REQUIRES AI TRIAGE: {} finding(s) skipped. Add --ai-triage to classify and heal.", findings.len());
                     unknown_count = findings.len();
                     for finding in &findings {
                         report_md.push_str(&format!(
@@ -1179,14 +1311,31 @@ fn main() -> Result<()> {
                 true
             };
 
-            let remediation_clean = actionable_count > 0 && failed_fix_count == 0 && unconfirmed_count == 0
+            let remediation_clean = actionable_count > 0
+                && failed_fix_count == 0
+                && unconfirmed_count == 0
                 && actionable_count == (fixed_count + already_resolved_count)
                 && tests_passed;
 
-            eprintln!(">>> [DEBUG] tests_passed={} fixed_count={} modified_files={} hold={}", tests_passed, fixed_count, sandbox_modified_files.len(), hold);
-            eprintln!(">>> [DEBUG] failed_fix_count={} unconfirmed_count={} actionable={}", failed_fix_count, unconfirmed_count, actionable_count);
+            eprintln!(
+                ">>> [DEBUG] tests_passed={} fixed_count={} modified_files={} hold={}",
+                tests_passed,
+                fixed_count,
+                sandbox_modified_files.len(),
+                hold
+            );
+            eprintln!(
+                ">>> [DEBUG] failed_fix_count={} unconfirmed_count={} actionable={}",
+                failed_fix_count, unconfirmed_count, actionable_count
+            );
             for (i, rec) in audit_records.iter().enumerate() {
-                eprintln!(">>> [DEBUG] rec[{}] pattern={} status={} path={}", i, rec.finding.pattern_name, rec.remediation_status, rec.finding.path.display());
+                eprintln!(
+                    ">>> [DEBUG] rec[{}] pattern={} status={} path={}",
+                    i,
+                    rec.finding.pattern_name,
+                    rec.remediation_status,
+                    rec.finding.path.display()
+                );
             }
 
             if let Some(ref sb) = heal_sandbox {
@@ -1206,7 +1355,8 @@ fn main() -> Result<()> {
                             Ok((p.clone(), sb.sandbox_path(p)?, fl))
                         })
                         .collect::<Result<Vec<_>>>()?;
-                    let h = nexus_ast_tool::hold::create(&hold_dir, &sb.authoritative_root, entries)?;
+                    let h =
+                        nexus_ast_tool::hold::create(&hold_dir, &sb.authoritative_root, entries)?;
                     println!(
                         "==> [Hold] {} file(s) held as {}. Nothing written to target. Review: nexus_ast_tool review --hold {}  |  Apply: nexus_ast_tool promote --hold {}",
                         h.files.len(), h.id, h.id, h.id
@@ -1226,7 +1376,10 @@ fn main() -> Result<()> {
             if generate_report {
                 report_md.push_str("\n# Final Audit Summary\n\n");
                 report_md.push_str(&format!("- **Actionable findings:** {}\n", actionable_count));
-                report_md.push_str(&format!("- **Sink removed (runtime unverified):** {}\n", fixed_count));
+                report_md.push_str(&format!(
+                    "- **Sink removed (runtime unverified):** {}\n",
+                    fixed_count
+                ));
                 report_md.push_str(&format!("- **Remediation failed:** {}\n", failed_fix_count));
                 report_md.push_str(&format!("- **Unconfirmed:** {}\n", unconfirmed_count));
                 report_md
@@ -1239,7 +1392,11 @@ fn main() -> Result<()> {
                     if tests_passed { "PASSED / SKIPPED" } else { "FAILED" }
                 ));
 
-                let success_rate = if actionable_count > 0 { fixed_count as f64 / actionable_count as f64 } else { 1.0 };
+                let success_rate = if actionable_count > 0 {
+                    fixed_count as f64 / actionable_count as f64
+                } else {
+                    1.0
+                };
                 if remediation_clean && actionable_count > 0 {
                     report_md.push_str("\n## Remediation Integrity\n\n**PASS** — Every actionable finding was verified fixed and passed all gates.\n\n");
                 } else if success_rate >= 0.8 && actionable_count > 0 {
@@ -1264,7 +1421,10 @@ fn main() -> Result<()> {
                 if let Some(ref sarif_path) = sarif_out {
                     let sarif_str = render_sarif(&audit_records, &rules, &scan_path)?;
                     fs::write(sarif_path, sarif_str)?;
-                    println!("\n==> [Report Generator] 📄 SARIF 2.1.0 written to {}", sarif_path.display());
+                    println!(
+                        "\n==> [Report Generator] 📄 SARIF 2.1.0 written to {}",
+                        sarif_path.display()
+                    );
                 }
                 if let Some(ref j_path) = json_out {
                     let json_str = render_json(&audit_records, summary_json.clone())?;
@@ -1274,19 +1434,28 @@ fn main() -> Result<()> {
 
                 match fmt_lower.as_str() {
                     "sarif" => {
-                        let out_path = sarif_out.clone().unwrap_or_else(|| PathBuf::from("bounty_report.sarif"));
+                        let out_path = sarif_out
+                            .clone()
+                            .unwrap_or_else(|| PathBuf::from("bounty_report.sarif"));
                         if sarif_out.is_none() {
                             let sarif_str = render_sarif(&audit_records, &rules, &scan_path)?;
                             fs::write(&out_path, sarif_str)?;
-                            println!("\n==> [Report Generator] 📄 {} generated.", out_path.display());
+                            println!(
+                                "\n==> [Report Generator] 📄 {} generated.",
+                                out_path.display()
+                            );
                         }
                     }
                     "json" => {
-                        let out_path = json_out.clone().unwrap_or_else(|| PathBuf::from("bounty_report.json"));
+                        let out_path =
+                            json_out.clone().unwrap_or_else(|| PathBuf::from("bounty_report.json"));
                         if json_out.is_none() {
                             let json_str = render_json(&audit_records, summary_json)?;
                             fs::write(&out_path, json_str)?;
-                            println!("\n==> [Report Generator] 📄 {} generated.", out_path.display());
+                            println!(
+                                "\n==> [Report Generator] 📄 {} generated.",
+                                out_path.display()
+                            );
                         }
                     }
                     _ => {
