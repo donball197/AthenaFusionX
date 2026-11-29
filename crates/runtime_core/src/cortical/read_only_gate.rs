@@ -257,6 +257,9 @@ pub(crate) fn is_read_only_safe_command(cmd: &str) -> bool {
 
     for seg in &segments {
         let mut toks: Vec<String> = seg.split_whitespace().map(norm).collect();
+        if toks.is_empty() {
+            return false; // an empty segment is never a command (e.g. "ls |")
+        }
         // Header-only segments carry no command.
         match toks.first().map(String::as_str) {
             Some("for") | Some("case") | Some("[") | Some("[[") => continue,

@@ -1503,11 +1503,24 @@ mod code_span_diversity_tests {
 
     #[test]
     fn repeated_path_citations_are_not_filler() {
+        let sentences = [
+            "evaluate hands the contract conditions to the outcome verifier",
+            "reconnaissance_complete drops write and patch conditions before probing",
+            "infer_contract runs raw inference then merges prose deliverables",
+            "declared criteria mining ignores prose that merely mentions markers",
+            "read only detection scans the objective and the root directive",
+            "belief thresholds apply only when reads or analysis are required",
+            "semantic classification keys off analysis verbs in the objective",
+            "required command extraction binds a contract to one exact command",
+            "scope parsing splits objective criteria root context and lineage",
+            "artifact path extraction needs an explicit write verb in the clause",
+            "negative probes receive a halt only contract instead of reads",
+            "lineage inheritance skips independent rediscovery of source state",
+        ];
         let mut r = String::new();
-        for i in 0..12 {
+        for s in sentences {
             r.push_str(&format!(
-                "Finding {i}: `fn_{i}` at `crates/runtime_core/src/completion_engine.rs:{}` decides case number {i} by checking a different condition and then returning early.\n",
-                100 + i * 7
+                "- `crates/runtime_core/src/completion_engine.rs` {s}.\\n"
             ));
         }
         assert!(has_lexical_substance(&r));
