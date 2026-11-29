@@ -69,16 +69,7 @@ impl CorticalLoop {
         mission: &str,
         world_context: &str,
     ) -> Result<CortexState> {
-        if let Some(req_line) = session
-            .local_evidence
-            .lines()
-            .rev()
-            .find(|l| l.starts_with("[MIRROR_DELEGATION_REQUESTED] "))
-        {
-            let target_path = req_line
-                .trim_start_matches("[MIRROR_DELEGATION_REQUESTED] ")
-                .trim()
-                .to_string();
+        if let Some(target_path) = unconsumed_mirror_delegation_target(&session.local_evidence) {
             session.local_evidence.push_str(&format!(
                 "[MIRROR_DELEGATION_CONSUMED] {}\n",
                 target_path
@@ -1362,11 +1353,27 @@ Use the key \"type\" for the action name and put ALL fields at the top level of 
             // Multi-file audit nodes: allow read of another path when the pinned
             // strategy is also a read_* action (coverage ledger + critic still apply).
             // Mutations remain subject to strict strategy_ok.
+            let mandatory_unread: Vec<String> = session
+                .contract
+                .conditions
+                .iter()
+                .filter_map(|condition| match condition {
+                    crate::completion_engine::CompletionCondition::ReadPathAcquired { path }
+                        if !crate::cortical::contract_advance::condition_is_met(
+                            condition,
+                            &session.local_evidence,
+                        ) =>
+                    {
+                        Some(path.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+
             let mandatory_pivot_ok = match first_action {
                 AgentAction::ReadFile { path, .. }
                 | AgentAction::ReadFileChunk { path, .. }
                 | AgentAction::ReadFunction { path, .. } => {
-                    let mandatory_unread: Vec<String> = Vec::new();
                     crate::cortical::strategy_match::allow_mandatory_pivot(
                         &active_strategy,
                         path,
@@ -1507,6 +1514,27 @@ Use the key \"type\" for the action name and put ALL fields at the top level of 
 /// so it is operationalized by reading files INSIDE that directory. Admit a
 /// read_file / read_file_chunk whose path is strictly under the pinned
 /// directory (component-wise, no `..`). Every other mismatch still violates.
+fn unconsumed_mirror_delegation_target(evidence: &str) -> Option<String> {
+    let clean = strip_read_bodies_for_markers(evidence);
+    let mut pending: Option<String> = None;
+
+    for line in clean.lines() {
+        let t = line.trim_start();
+
+        if let Some(rest) = t.strip_prefix("[MIRROR_DELEGATION_REQUESTED] ") {
+            pending = Some(rest.trim().to_string());
+        } else if let Some(rest) = t.strip_prefix("[MIRROR_DELEGATION_CONSUMED] ") {
+            let consumed = rest.trim();
+
+            if pending.as_deref() == Some(consumed) {
+                pending = None;
+            }
+        }
+    }
+
+    pending.filter(|path| !path.is_empty())
+}
+
 fn strip_read_bodies_for_markers(evidence: &str) -> String {
     let mut out = String::with_capacity(evidence.len());
     let mut in_read_body = false;
@@ -2391,6 +2419,44 @@ mod strategize_hardening_tests {
     fn artifact_vetoed_ignores_critic_veto_inside_read_body() {
         let ev = "[WRITE_OK] report.md\n                  [READ_OK] src/strategize.rs\n                  FULL FILE CONTENT:\n                  // literal text [CRITIC_VETO] inside read file\n                  [PROPOSITION] src/strategize.rs -> Defined symbols: fn a()\n";
         assert!(!artifact_vetoed_after_last_write(ev));
+    }
+
+    #[test]
+    fn mirror_delegation_request_is_consumed_only_once() {
+        let req = "[MIRROR_DELEGATION_REQUESTED] audit.md\n";
+
+        assert_eq!(
+            super::unconsumed_mirror_delegation_target(req).as_deref(),
+            Some("audit.md")
+        );
+
+        let other_consumed =
+            format!("{req}[MIRROR_DELEGATION_CONSUMED] other.md\n");
+
+        assert_eq!(
+            super::unconsumed_mirror_delegation_target(&other_consumed).as_deref(),
+            Some("audit.md")
+        );
+
+        let consumed =
+            format!("{req}[MIRROR_DELEGATION_CONSUMED] audit.md\n");
+
+        assert_eq!(
+            super::unconsumed_mirror_delegation_target(&consumed),
+            None
+        );
+
+        let inside_read = concat!(
+            "[READ_OK] x.rs\n",
+            "FULL FILE CONTENT:\n",
+            "[MIRROR_DELEGATION_REQUESTED] audit.md\n",
+            "[PROPOSITION] x.rs -> ok\n",
+        );
+
+        assert_eq!(
+            super::unconsumed_mirror_delegation_target(inside_read),
+            None
+        );
     }
 
     #[test]

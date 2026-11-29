@@ -1045,12 +1045,18 @@ impl crate::cortical_loop::CorticalLoop {
             }
         }
         if let Some(in_flight) = active_strategy.strip_prefix("read_file:") {
-            let mandated = session
-                .contract
-                .conditions
-                .iter()
-                .any(|c| matches!(c, CC::ReadPathAcquired { path } if path == in_flight));
-            if mandated {
+            let mandated_unmet = session.contract.conditions.iter().any(|c| {
+                matches!(
+                    c,
+                    CC::ReadPathAcquired { path }
+                        if crate::evidence_paths::paths_equivalent(path, in_flight)
+                ) && !crate::cortical::contract_advance::condition_is_met(
+                    c,
+                    &session.local_evidence,
+                )
+            });
+
+            if mandated_unmet {
                 return;
             }
         }
@@ -1087,6 +1093,20 @@ impl crate::cortical_loop::CorticalLoop {
                     session
                         .local_evidence
                         .push_str(&format!("\n[CONTRACT_FIRST_FORCED] {}\n", strat));
+
+                    if let Some(id) = session.graph.find_by_content(&strat) {
+                        session.graph.promote_hypothesis(id, 0.58);
+                        session.best_hypothesis_id = Some(id);
+                    } else {
+                        let hid = session.graph.add_node(
+                            crate::cognition_graph::NodeKind::Hypothesis,
+                            &strat,
+                            0.58,
+                            100,
+                        );
+                        session.best_hypothesis_id = Some(hid);
+                    }
+
                     *active_strategy = strat;
                 }
             }

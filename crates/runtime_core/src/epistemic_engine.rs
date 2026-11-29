@@ -589,6 +589,28 @@ impl EpistemicEngine {
             let t = line.trim_start();
             t.starts_with("[READ_OK]") || t.starts_with("[READ_CHUNK_OK]")
         };
+
+        let starts_grep_cmd = |line: &str| {
+            line.trim_start()
+                .strip_prefix("[CMD_OK] Command: ")
+                .is_some_and(|cmd| {
+                    cmd.split(['|', '&', ';']).any(|seg| {
+                        let mut toks = seg.split_whitespace();
+
+                        matches!(toks.next(), Some("grep") | Some("rg"))
+                            && toks.any(|f| {
+                                f == "--line-number"
+                                    || (f.starts_with('-')
+                                        && !f.starts_with("--")
+                                        && f.contains('n'))
+                            })
+                    })
+                })
+        };
+
+        let starts_pinned_region =
+            |line: &str| starts_read_region(line) || starts_grep_cmd(line);
+
         let ends_region = |line: &str| {
             const ENDERS: &[&str] = &[
                 "[READ_OK]",
@@ -610,8 +632,11 @@ impl EpistemicEngine {
                 "[HALT_REJECTED]",
                 "[PHYSICAL SESSION EVIDENCE]",
             ];
+
             let t = line.trim_start();
-            ENDERS.iter().any(|m| t.starts_with(m)) && !starts_read_region(t)
+
+            ENDERS.iter().any(|m| t.starts_with(m))
+                && !starts_pinned_region(t)
         };
 
         enum Seg {
@@ -622,14 +647,20 @@ impl EpistemicEngine {
         let lines: Vec<&str> = evidence.lines().collect();
         let mut segs: Vec<Seg> = Vec::new();
         let mut i = 0;
+
         while i < lines.len() {
-            if starts_read_region(lines[i]) {
+            if starts_pinned_region(lines[i]) {
                 let mut region = String::new();
+
                 while i < lines.len() {
                     let cur = lines[i];
-                    if !region.is_empty() && (ends_region(cur) || starts_read_region(cur)) {
+
+                    if !region.is_empty()
+                        && (ends_region(cur) || starts_pinned_region(cur))
+                    {
                         break;
                     }
+
                     region.push_str(cur);
                     region.push('\n');
                     i += 1;
@@ -708,27 +739,76 @@ impl EpistemicEngine {
     /// fresh one (observed echo: a veto about "no defect found" issued
     /// against a proposal that DID report a defect).
     pub(crate) fn critic_visible_history(evidence_history: &str) -> String {
-    // Strip stale auto-halt rejection hints. These hints are guidance
-    // for the strategist to fix its next HALT proposal; carrying them
-    // into a write_file or read_file review contaminates the LLM
-    // critic's judgment (mission-01 re-run, turn 66).
-    let evidence_history: &str = &evidence_history
-        .lines()
-        .filter(|l| !l.trim_start().starts_with("[AUTO_HALT_REJECT]"))
-        .collect::<Vec<_>>()
-        .join("\n");
-        evidence_history
-            .split("\n\n")
-            .filter(|c| {
-                !c.trim().is_empty()
-                    && !c.lines().any(|l| {
-                        // NEXUS_FIX_VISIBLE_HISTORY: only real feedback markers (line start) drop a chunk
-                        let t = l.trim_start();
-                        t.starts_with("[CRITIC_VETO]") || t.starts_with("[HALT_REJECTED]")
-                    })
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n")
+        // Strip stale auto-halt rejection hints and veto feedback up to the
+        // next recognized evidence marker, preserving glued reads and
+        // blank lines / marker-like text inside read content.
+        let is_evidence_marker = |t: &str| {
+            const MARKERS: &[&str] = &[
+                "[READ_OK]",
+                "[READ_CHUNK_OK]",
+                "[READ_FUNCTION_OK]",
+                "[WRITE_OK]",
+                "[WRITE_NOOP]",
+                "[WRITE_ACCEPTED]",
+                "[CMD_OK]",
+                "[SEARCH_CODE_OK]",
+                "[SEARCH_CHECKED_OK]",
+                "[SEARCH_MEMORY_OK]",
+                "[PATCH_FUNCTION_OK]",
+                "[PATCH_IDEMPOTENT_OK]",
+                "[DIFF_PATCH_OK]",
+                "[REPLACE_LINES_OK]",
+                "[RUN_TESTS_OK]",
+                "[COMPILE_OK]",
+                "[PROPOSITION]",
+                "[HALT",
+                "[CRITIC_FACT_OVERRIDE]",
+                "[PHYSICAL SESSION EVIDENCE]",
+                "[MIRROR_DELEGATION_",
+                "[VERIFY_READ_PENDING]",
+                "[NODE PHASE]",
+                "[CITATION PREFLIGHT]",
+                "[CONTRACT_FIRST_FORCED]",
+                "[RECON_REQUESTED]",
+                "[ACTION FAILED]",
+                "[DAG LINEAGE",
+                "[CONTENT TRUNCATED",
+            ];
+
+            MARKERS.iter().any(|m| t.starts_with(m))
+        };
+
+        let mut out: Vec<&str> = Vec::new();
+        let mut skipping_feedback = false;
+
+        for line in evidence_history.lines() {
+            let t = line.trim_start();
+
+            if t.starts_with("[AUTO_HALT_REJECT]") {
+                continue;
+            }
+
+            if t.starts_with("[CRITIC_VETO]") || t.starts_with("[HALT_REJECTED]") {
+                skipping_feedback = true;
+                continue;
+            }
+
+            if skipping_feedback {
+                if !is_evidence_marker(t) {
+                    continue;
+                }
+
+                skipping_feedback = false;
+            }
+
+            out.push(line);
+        }
+
+        while out.last().is_some_and(|line| line.trim().is_empty()) {
+            out.pop();
+        }
+
+        out.join("\n")
     }
 
     pub async fn generate_hypotheses(
@@ -1909,6 +1989,78 @@ NODE COMPLETION RULE: Every mandatory criterion must be physically evidenced."#;
         assert!(
             out.contains("fn after() {}"),
             "unknown bracketed lines must not terminate the pinned read"
+        );
+    }
+
+    #[test]
+    fn critic_visible_history_preserves_glued_read_blank_lines_and_marker_text() {
+        let ev = concat!(
+            "[CRITIC_VETO] Missing reads.\n",
+            "[MIRROR_DELEGATION_CONSUMED] audit.md\n",
+            "[READ_OK] anti_loop.rs\n",
+            "FULL FILE CONTENT:\n",
+            "\n",
+            "pub fn keep_me() {}\n",
+            "[CMD_OK] this_is_source_text_not_a_command_marker\n",
+            "\n",
+            "[PROPOSITION] anti_loop.rs -> inspected\n",
+            "[CMD_OK] Command: grep -n foo bar.rs\n",
+            "Status: exit status: 0\n",
+            "STDOUT:\n",
+            "42: pub fn foo() {}\n",
+        );
+
+        let visible = EpistemicEngine::critic_visible_history(ev);
+
+        assert!(!visible.contains("Missing reads."));
+        assert!(visible.contains("[READ_OK] anti_loop.rs"));
+        assert!(visible.contains("pub fn keep_me() {}"));
+        assert!(visible.contains(
+            "[CMD_OK] this_is_source_text_not_a_command_marker"
+        ));
+        assert!(visible.contains("42: pub fn foo() {}"));
+
+        let veto_gap = concat!(
+            "[CRITIC_VETO] Missing reads.\n",
+            "This is explanatory critic feedback.\n",
+            "More feedback that must not reach the critic.\n",
+            "[READ_OK] required.rs\n",
+            "FULL FILE CONTENT:\n",
+            "pub fn required() {}\n",
+        );
+
+        let filtered = EpistemicEngine::critic_visible_history(veto_gap);
+
+        assert!(!filtered.contains("This is explanatory critic feedback."));
+        assert!(!filtered.contains("More feedback that must not reach the critic."));
+        assert!(filtered.contains("[READ_OK] required.rs"));
+        assert!(filtered.contains("pub fn required() {}"));
+    }
+
+    #[test]
+    fn compress_preserving_reads_pins_compound_grep_cmd_ok() {
+        let cmd = concat!(
+            "[CMD_OK] Command: cd /root/AthenaFusionX && grep -rn foo crates | head -n 5\n",
+            "Status: exit status: 0\n",
+            "STDOUT:\n",
+            "crates/a.rs:17: pub fn foo() {}\n",
+            "[READ_OK] other.rs\n",
+            "FULL FILE CONTENT:\n",
+            "fn other() {}\n",
+        );
+
+        let noise = (0..120)
+            .map(|i| format!("noise {}", i))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let big = format!("head\n{cmd}{noise}\ntail");
+        let windowed =
+            EpistemicEngine::compress_preserving_reads(&big, 32, 32);
+
+        assert!(
+            windowed.contains("crates/a.rs:17: pub fn foo() {}"),
+            "compound grep -rn stdout must stay pinned"
         );
     }
 

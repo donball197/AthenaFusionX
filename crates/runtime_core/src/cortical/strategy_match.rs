@@ -270,10 +270,43 @@ pub fn allow_mandatory_pivot(
 
 #[cfg(test)]
 mod mandatory_unread_path_tests {
-    use super::is_mandatory_unread_path;
+    use super::{allow_mandatory_pivot, is_mandatory_unread_path};
 
     fn m(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn mandatory_pivot_accepts_a_declared_unread_path() {
+        let mandatory = m(&["src/thermal.rs"]);
+
+        assert!(allow_mandatory_pivot(
+            "src/telemetry.rs",
+            "src/thermal.rs",
+            &mandatory
+        ));
+    }
+
+    #[test]
+    fn mandatory_pivot_rejects_an_unrelated_path() {
+        let mandatory = m(&["src/thermal.rs"]);
+
+        assert!(!allow_mandatory_pivot(
+            "src/telemetry.rs",
+            "src/unrelated.rs",
+            &mandatory
+        ));
+    }
+
+    #[test]
+    fn mandatory_pivot_accepts_absolute_spelling_of_unread_path() {
+        let mandatory = m(&["src/thermal.rs"]);
+
+        assert!(allow_mandatory_pivot(
+            "src/telemetry.rs",
+            "/root/AthenaFusionX/src/thermal.rs",
+            &mandatory,
+        ));
     }
 
     #[test]
