@@ -119,9 +119,11 @@ pub struct SubgoalCompletionEngine;
 
 mod artifact_extractor;
 mod command_parser;
+mod mission_scopes;
 mod objective_classifier;
 pub(crate) use artifact_extractor::extract_required_artifact_paths;
 pub(crate) use command_parser::extract_required_command;
+pub(crate) use mission_scopes::MissionScopes;
 pub(crate) use objective_classifier::{
     any_word_unnegated, is_host_observation_objective, is_lineage_inherit_only_objective,
     math_command_satisfied, requires_semantic_verification, structural_analysis_target,
@@ -147,84 +149,6 @@ pub(crate) fn extract_all_named_targets(objective: &str, marker: &str) -> Vec<St
         search_from = pos + marker.len();
     }
     out
-}
-
-/// Structural scopes of a composed DAG-node mission.
-pub(crate) struct MissionScopes<'a> {
-    pub objective: &'a str,
-    pub criteria: &'a str,
-    pub root_directive: &'a str,
-    #[allow(dead_code)]
-    pub lineage: &'a str,
-}
-
-impl<'a> MissionScopes<'a> {
-    pub fn parse(raw: &'a str) -> Self {
-        // Accept planner/human aliases. Live missions often emit "CRITERIA:"
-        // instead of the long mandatory header; without this alias,
-        // declared_criteria_contract never sees READ_OK:/WRITE_OK: and the
-        // node collapses to bare CommandMarkerAcquired.
-        const CRITERIA_HEADERS: &[&str] = &[
-            "MANDATORY NODE SUCCESS CRITERIA:",
-            "CRITERIA:",
-            "SUCCESS CRITERIA:",
-            "NODE SUCCESS CRITERIA:",
-        ];
-        const ROOT_HEADER: &str = "ROOT DIRECTIVE CONTEXT:";
-        const LINEAGE_HEADER: &str = "LINEAGE CONTEXT:";
-
-        let (criteria_start, criteria_header_len) = {
-            let mut best: Option<(usize, usize)> = None;
-            for h in CRITERIA_HEADERS {
-                if let Some(pos) = raw.find(h) {
-                    if best.map(|(p, _)| pos < p).unwrap_or(true) {
-                        best = Some((pos, h.len()));
-                    }
-                }
-            }
-            match best {
-                Some((p, n)) => (Some(p), n),
-                None => (None, 0),
-            }
-        };
-        let root_start = raw.find(ROOT_HEADER);
-        let lineage_start = raw.find(LINEAGE_HEADER);
-
-        if criteria_start.is_none() && root_start.is_none() {
-            return Self { objective: raw, criteria: raw, root_directive: "", lineage: "" };
-        }
-
-        let objective_end = criteria_start.or(root_start).unwrap_or(raw.len());
-        let objective = &raw[..objective_end];
-
-        let criteria_end = root_start.or(lineage_start).unwrap_or(raw.len());
-        let mut criteria = match criteria_start {
-            Some(s) => &raw[s + criteria_header_len..criteria_end],
-            None => "",
-        };
-        if let Some(rule_start) = criteria.find("NODE COMPLETION RULE") {
-            criteria = &criteria[..rule_start];
-        }
-
-        let root_directive = match (root_start, lineage_start) {
-            (Some(rs), Some(ls)) if ls > rs => &raw[rs + ROOT_HEADER.len()..ls],
-            (Some(rs), _) => &raw[rs + ROOT_HEADER.len()..],
-            _ => "",
-        };
-        let lineage = match lineage_start {
-            Some(ls) => &raw[ls + LINEAGE_HEADER.len()..],
-            None => "",
-        };
-
-        Self { objective, criteria, root_directive, lineage }
-    }
-
-    pub fn inference_text(&self) -> String {
-        if std::ptr::eq(self.objective, self.criteria) {
-            return self.objective.to_string();
-        }
-        format!("{}\n{}", self.objective, self.criteria)
-    }
 }
 
 fn detect_read_only(text: &str) -> bool {
