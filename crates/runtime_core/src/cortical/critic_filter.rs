@@ -34,6 +34,10 @@ impl CorticalLoop {
             // the gate would refuse again.
             if session.contract.read_only
                 && crate::cortical::read_only_gate::violates_read_only(&action)
+                && !crate::cortical::read_only_gate::is_required_report_write(
+                    &action,
+                    &session.contract.required_artifact_paths,
+                )
                 && session.local_evidence.contains("[READ_ONLY_VIOLATION]")
             {
                 self.log(format!(

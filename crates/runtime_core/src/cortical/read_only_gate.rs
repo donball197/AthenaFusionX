@@ -846,3 +846,42 @@ mod shell_control_flow_tests {
         assert!(!safe("for f in a; do echo $(id); done"));
     }
 }
+
+
+/// A non-.rs write to a path the contract itself requires is the audit
+/// deliverable, not a read-only violation.
+pub(crate) fn is_required_report_write(
+    action: &AgentAction,
+    required: &[crate::completion_engine::ArtifactSpec],
+) -> bool {
+    let path = match action {
+        AgentAction::WriteFile { path, .. } => path,
+        AgentAction::SynthesizeReport { output_path, .. } => output_path,
+        _ => return false,
+    };
+    let p = path.trim();
+    !p.ends_with(".rs")
+        && required.iter().any(|a| crate::evidence_paths::paths_equivalent(&a.path, p))
+}
+
+#[cfg(test)]
+mod report_write_exemption_tests {
+    use super::*;
+    use crate::completion_engine::ArtifactSpec;
+
+    fn w(p: &str) -> AgentAction {
+        serde_json::from_value(serde_json::json!({
+            "type": "write_file", "path": p, "content": "x", "reasoning": "r"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn required_report_is_exempt_but_other_paths_and_source_are_not() {
+        let req = vec![ArtifactSpec { path: "report.md".into(), reason: "x".into() }];
+        assert!(is_required_report_write(&w("report.md"), &req));
+        assert!(!is_required_report_write(&w("other.md"), &req));
+        let rs = vec![ArtifactSpec { path: "report.rs".into(), reason: "x".into() }];
+        assert!(!is_required_report_write(&w("report.rs"), &rs));
+    }
+}
