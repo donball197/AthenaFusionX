@@ -147,24 +147,6 @@ impl SubgoalCompletionEngine {
             .unwrap_or(&obj_lower)
             .trim();
 
-        // READ-ONLY INTENT DETECTION.
-        //
-        // When the mission declares read-only intent, set this flag on the
-        // contract. The cortical loop's handle_execute refuses every write,
-        // patch, and synthesize action when this flag is set, before the
-        // ActionGate is consulted. This is an absolute block: it does not
-        // depend on the strategist's proposal, the critic's approval, or
-        // the planner's DAG shape.
-        //
-        // The heuristic matches the declaration forms used by real
-        // missions. Matching is on the already-lowercased objective text,
-        // so case is irrelevant. See also cortical_loop::handle_execute.
-        // Marker-string authority lives in the criteria block, not in
-        // the whole mission text. A mission that merely *discusses* a
-        // marker (e.g. an audit documenting the executor) must not be
-        // treated as declaring that marker as a requirement.
-        // FOREVER FIX: only *source* mutation criteria force read_only=false.
-        // A report WRITE_OK of a non-.rs path must not disarm read-only intent.
         let read_only = early_contracts::compute_read_only(&scopes, objective);
 
         if let Some(contract) =
