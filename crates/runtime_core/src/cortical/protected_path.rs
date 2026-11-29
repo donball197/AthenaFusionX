@@ -168,7 +168,7 @@ fn removal_targets(segment: &str) -> Vec<String> {
             }
         }
         "find" => {
-            let destructive = args.iter().any(|t| *t == "-delete")
+            let destructive = args.contains(&"-delete")
                 || args
                     .windows(2)
                     .any(|w| w[0] == "-exec" && (w[1] == "rm" || w[1].ends_with("/rm")));
@@ -203,7 +203,7 @@ pub fn removal_violation_target(command: &str) -> Option<String> {
     let flat = command
         .replace("&&", "\n")
         .replace("||", "\n")
-        .replace(|c: char| c == '|' || c == ';', "\n");
+        .replace(['|', ';'], "\n");
     flat.lines().flat_map(removal_targets).find(|t| is_removal_root(t))
 }
 

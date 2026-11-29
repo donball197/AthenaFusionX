@@ -85,7 +85,7 @@ impl GovernanceLog {
 
         self.history.push_back(leaf);
 
-        if self.history.len() % 10 == 0 {
+        if self.history.len().is_multiple_of(10) {
             info!(
                 "[GOVERNANCE] Checkpoint: Root={} (Size: {})",
                 self.root_hash,

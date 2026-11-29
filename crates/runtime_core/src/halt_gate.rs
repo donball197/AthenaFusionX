@@ -89,7 +89,7 @@ fn preceded_by_line_word(chars: &[char], s0: usize) -> bool {
     } else {
         return false;
     };
-    head[..head.len() - w].chars().next_back().map_or(true, |c| !c.is_alphanumeric() && c != '_')
+    head[..head.len() - w].chars().next_back().is_none_or(|c| !c.is_alphanumeric() && c != '_')
 }
 
 /// None when the halt is acceptable; Some(reason) when it must be rejected.

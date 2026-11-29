@@ -150,10 +150,10 @@ impl ApiClient {
                 ));
             }
             let msg = &resp["choices"][0]["message"];
-            let content_empty = msg["content"].as_str().map_or(true, |x| x.trim().is_empty());
+            let content_empty = msg["content"].as_str().is_none_or(|x| x.trim().is_empty());
             let rc_ok = msg["reasoning_content"]
                 .as_str()
-                .map_or(false, |x| x.contains("<payload>") && x.contains("</payload>"));
+                .is_some_and(|x| x.contains("<payload>") && x.contains("</payload>"));
             if content_empty && !rc_ok {
                 return Err(anyhow!("Model returned no usable content (reasoning-only output)"));
             }
@@ -280,7 +280,7 @@ impl ApiClient {
         }
         let sanitized = Self::sanitize_json(candidate);
         let v: serde_json::Value = serde_json::from_str(&sanitized).ok()?;
-        v["payload"].as_str().map(|p| Self::strip_code_fences(p))
+        v["payload"].as_str().map(Self::strip_code_fences)
     }
 
     fn extract_payload(text: &str) -> Result<String> {

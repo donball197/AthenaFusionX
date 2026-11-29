@@ -124,7 +124,7 @@ pub fn classify_duplicate(
         let last_read = evidence.rfind(&format!("[READ_OK] {}", path));
         let last_write = evidence.rfind(&format!("[WRITE_OK] {}", path));
         if let Some(w) = last_write {
-            if last_read.map_or(true, |r| w > r) {
+            if last_read.is_none_or(|r| w > r) {
                 return FilterOutcome::AllowRetry;
             }
         }

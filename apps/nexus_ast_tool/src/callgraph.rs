@@ -242,7 +242,7 @@ fn extract_callee_name(call_node: Node, source: &str) -> Option<String> {
         .child_by_field_name("function")
         .or_else(|| call_node.child_by_field_name("name"))?;
     let raw = source.get(func_part.byte_range())?.trim();
-    let last = raw.rsplit(|c: char| c == '.' || c == ':' || c == '>').next()?.trim();
+    let last = raw.rsplit(['.', ':', '>']).next()?.trim();
     if last.is_empty() || !last.chars().all(|c| c.is_alphanumeric() || c == '_') {
         None
     } else {

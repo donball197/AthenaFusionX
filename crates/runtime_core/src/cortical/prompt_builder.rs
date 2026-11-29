@@ -119,7 +119,7 @@ pub fn conformance_feedback(evidence: &str) -> String {
     let noop = lines
         .iter()
         .rposition(|l| l.starts_with("[WRITE_NOOP]"))
-        .filter(|&i| last_ok.map_or(true, |o| i > o))
+        .filter(|&i| last_ok.is_none_or(|o| i > o))
         .map(|i| lines[i]);
 
     if failures.is_empty() && noop.is_none() {

@@ -522,7 +522,7 @@ pub fn patch_path_satisfied(
                     if norm_path(rec_path) != target {
                         return false;
                     }
-                    function_name.map_or(true, |f| rec_fn.trim() == f)
+                    function_name.is_none_or(|f| rec_fn.trim() == f)
                 }
                 None => false,
             }

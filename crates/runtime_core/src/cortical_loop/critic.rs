@@ -578,7 +578,7 @@ impl CorticalLoop {
         // a physical tool execution marker arrives in local_evidence. Using a
         // raw byte floor breaks when [CRITIC_VETO] + [NODE PHASE] chatter
         // exceeds 500 bytes.
-        let evidence_unchanged = session.last_critic_rejected_at_evidence_len.map_or(true, |len| {
+        let evidence_unchanged = session.last_critic_rejected_at_evidence_len.is_none_or(|len| {
             let start = len.min(session.local_evidence.len());
             let tail = &session.local_evidence[start..];
             !tail.lines().any(|l| {
@@ -953,7 +953,7 @@ impl CorticalLoop {
                                 format!("{:?}", crate::cortical::action_identity::action_key(a))
                             })
                             .unwrap_or_default(),
-                        critic.confidence_modifier as f32,
+                        critic.confidence_modifier,
                         &critic.critique,
                     );
                     session.last_critic_rejected_actions = None;
@@ -979,7 +979,7 @@ impl CorticalLoop {
                                 format!("{:?}", crate::cortical::action_identity::action_key(a))
                             })
                             .unwrap_or_default(),
-                        critic.confidence_modifier as f32,
+                        critic.confidence_modifier,
                         &critic.critique,
                     );
                     session.last_critic_rejected_actions = None;
@@ -1004,7 +1004,7 @@ impl CorticalLoop {
                                 format!("{:?}", crate::cortical::action_identity::action_key(a))
                             })
                             .unwrap_or_default(),
-                        critic.confidence_modifier as f32,
+                        critic.confidence_modifier,
                         &critic.critique,
                     );
                     session.last_critic_rejected_actions = None;
@@ -1077,9 +1077,9 @@ impl CorticalLoop {
     }
 }
 
-/// Text a patch_function `new_body` must contain for the file's language: the
-/// COMPLETE function item including its signature (per-language keyword; bare
-/// function name for unknown languages).
+// Text a patch_function `new_body` must contain for the file's language: the
+// COMPLETE function item including its signature (per-language keyword; bare
+// function name for unknown languages).
 
 fn sanitize_ungrounded_citation_veto(verdict: &str, evidence: &str) -> String {
     let spans = regex_lite_spans(verdict);
@@ -1247,7 +1247,7 @@ fn critic_marker_line(line: &str) -> bool {
         return false;
     };
     let tag = &rest[..end];
-    tag.chars().next().map_or(false, |c| c.is_ascii_uppercase())
+    tag.chars().next().is_some_and(|c| c.is_ascii_uppercase())
         && tag.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_' || c == ' ')
 }
 
@@ -1256,6 +1256,7 @@ fn critic_marker_line(line: &str) -> bool {
 ///    again later or written later (the newest read is kept);
 ///  * every `[CRITIC_VETO]` block except the newest is cut to one line;
 ///  * every adversarial-rejection `[NODE PHASE]` notice except the newest is cut.
+///
 /// Evidence the critic needs about other files is untouched.
 pub(crate) fn condense_critic_evidence(evidence: &str) -> String {
     struct Span {
@@ -1306,7 +1307,7 @@ pub(crate) fn condense_critic_evidence(evidence: &str) -> String {
 
     for (idx, span) in reads.iter().enumerate() {
         let re_read = reads[idx + 1..].iter().any(|later| later.key == span.key);
-        let rewritten = last_write.get(&span.key).map_or(false, |w| *w > span.start);
+        let rewritten = last_write.get(&span.key).is_some_and(|w| *w > span.start);
         if re_read || rewritten {
             elide.insert(
                 span.start,

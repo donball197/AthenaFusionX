@@ -761,7 +761,7 @@ fn inherit_physical_evidence(evidence: &str) -> (String, InheritStats) {
     // Uppercase-only bracket tags are harness markers; "[dependencies]" etc. are file content.
     fn is_marker(t: &str) -> bool {
         t.starts_with('[')
-            && t.find(']').map_or(false, |i| {
+            && t.find(']').is_some_and(|i| {
                 i >= 4
                     && t[1..i].chars().all(|c| {
                         c.is_ascii_uppercase()
