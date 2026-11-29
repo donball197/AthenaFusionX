@@ -434,11 +434,7 @@ impl CorticalLoop {
                         .trim_end_matches("</think>")
                         .trim_end();
                     // A trailing criterion token the report must carry is not prose.
-                    let tail = tail
-                        .strip_suffix("ANALYSIS_OK")
-                        .map(str::trim_end)
-                        .filter(|t| !t.is_empty())
-                        .unwrap_or(tail);
+                    let tail = strip_report_terminators(tail);
                     let unclosed_backtick = cleaned_reasoning.matches('`').count() % 2 != 0;
                     if unclosed_backtick || !tail.ends_with(['.', ')', '!', '`', '"']) {
                         defects.push(format!(
@@ -1680,5 +1676,41 @@ mod critic_condense_tests {
         assert!(out.contains("body a"), "{out}");
         assert!(out.contains("[workspace]"), "{out}");
         assert!(out.contains("members = []"), "{out}");
+    }
+}
+
+
+/// Mission-mandated terminator lines are not prose; strip them so the
+/// punctuation check sees the last real sentence.
+fn strip_report_terminators(mut s: &str) -> &str {
+    loop {
+        let t = s.trim_end();
+        let next = ["END OF REPORT", "ANALYSIS_OK"].iter().find_map(|m| {
+            t.strip_suffix(m).map(str::trim_end).filter(|r| !r.is_empty())
+        });
+        match next {
+            Some(n) => s = n,
+            None => return t,
+        }
+    }
+}
+
+#[cfg(test)]
+mod terminator_tests {
+    use super::strip_report_terminators as strip;
+
+    #[test]
+    fn strips_end_of_report() {
+        assert_eq!(strip("Findings.\nEND OF REPORT\n"), "Findings.");
+    }
+    #[test]
+    fn strips_both_in_either_order() {
+        assert_eq!(strip("Findings.\nANALYSIS_OK\nEND OF REPORT"), "Findings.");
+        assert_eq!(strip("Findings.\nEND OF REPORT\nANALYSIS_OK"), "Findings.");
+    }
+    #[test]
+    fn truncated_report_is_left_alone_so_punctuation_check_fails_it() {
+        assert_eq!(strip("cut off mid"), "cut off mid");
+        assert_eq!(strip("cut off mid\nEND OF REPORT"), "cut off mid");
     }
 }
