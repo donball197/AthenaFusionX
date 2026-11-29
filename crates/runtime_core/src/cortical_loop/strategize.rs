@@ -858,12 +858,43 @@ impl CorticalLoop {
         // not yet produced any physical evidence (success or clear error).
         // This prevents the strategist’s proposed read from being overwritten
         // after a single command succeeds on multi-action read-only missions.
-        let still_needs_read = session.contract.objective.to_lowercase().contains("read_file")
-            && !session.local_evidence.contains("[READ_OK]")
-            && !session.local_evidence.contains("[READ_CHUNK_OK]")
-            && !session.local_evidence.contains("No such file or directory")
-            && !session.local_evidence.contains("READ_ERROR")
-            && !session.local_evidence.contains("[READ_");
+        // Never auto-halt while any mission-required file has not yet been
+        // read. The old check went false after the FIRST [READ_OK], letting
+        // auto-halt overwrite the strategist's correct read_file/write_file
+        // proposals with 1 of 8 files read. Extract required paths and
+        // require evidence for each before allowing auto-halt.
+        let still_needs_read = {
+            let obj = session.contract.objective.to_lowercase();
+            if !obj.contains("read_file") {
+                false
+            } else {
+                let required: Vec<&str> = session
+                    .contract
+                    .objective
+                    .lines()
+                    .filter_map(|line| {
+                        let t = line.trim().trim_start_matches(['-', '*', '`'])
+                            .trim_end_matches('`').trim();
+                        if t.contains('/')
+                            && t.contains('.')
+                            && !t.contains(' ')
+                            && !t.contains('(')
+                            && (t.ends_with(".rs") || t.ends_with(".toml")
+                                || t.ends_with(".md") || t.ends_with(".json")
+                                || t.ends_with(".yaml") || t.ends_with(".yml"))
+                        { Some(t) } else { None }
+                    })
+                    .collect();
+                if required.is_empty() {
+                    !session.local_evidence.contains("[READ_")
+                } else {
+                    required.iter().any(|path| {
+                        !session.local_evidence.contains(&format!("[READ_OK] {}", path))
+                            && !session.local_evidence.contains(&format!("File: {}", path))
+                    })
+                }
+            }
+        };
 
         // Auto-halt is suppressed when the proposal failed to parse: parse-fault recovery must run so the model's intent (e.g. a leaked execute_command) is recovered on the next turn.
         if !extract_failed
@@ -2711,5 +2742,53 @@ mod write_truncation_gate_tests {
             deliverable_truncation_flags("done.", false),
             (false, false, false)
         );
+    }
+}
+
+
+#[cfg(test)]
+mod still_needs_read_tests {
+    fn needs_read(objective: &str, evidence: &str) -> bool {
+        let obj = objective.to_lowercase();
+        if !obj.contains("read_file") { return false; }
+        let required: Vec<&str> = objective.lines()
+            .filter_map(|line| {
+                let t = line.trim().trim_start_matches(['-', '*', '`'])
+                    .trim_end_matches('`').trim();
+                if t.contains('/') && t.contains('.') && !t.contains(' ')
+                    && !t.contains('(') && (t.ends_with(".rs") || t.ends_with(".md"))
+                { Some(t) } else { None }
+            })
+            .collect();
+        if required.is_empty() {
+            !evidence.contains("[READ_")
+        } else {
+            required.iter().any(|p| {
+                !evidence.contains(&format!("[READ_OK] {}", p))
+                    && !evidence.contains(&format!("File: {}", p))
+            })
+        }
+    }
+
+    const OBJ: &str = "Read each file with `read_file`:\n- crates/a.rs\n- crates/b.rs\n- crates/c.rs (only if present)";
+
+    #[test]
+    fn blocks_after_first_read_when_files_remain() {
+        assert!(needs_read(OBJ, "[READ_OK] crates/a.rs"));
+    }
+    #[test]
+    fn allows_when_all_required_read() {
+        assert!(!needs_read(OBJ,
+            "[READ_OK] crates/a.rs\n[READ_OK] crates/b.rs"));
+    }
+    #[test]
+    fn optional_files_dont_block() {
+        assert!(!needs_read(OBJ,
+            "[READ_OK] crates/a.rs\n[READ_OK] crates/b.rs"));
+    }
+    #[test]
+    fn no_file_list_falls_back_to_any_read() {
+        assert!(needs_read("read_file things", ""));
+        assert!(!needs_read("read_file things", "[READ_OK] x"));
     }
 }
