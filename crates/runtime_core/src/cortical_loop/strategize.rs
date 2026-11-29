@@ -1010,17 +1010,36 @@ impl CorticalLoop {
                     })
             }).unwrap_or_default();
 
+            let declared_paths: Vec<String> = session
+                .contract
+                .required_artifact_paths
+                .iter()
+                .map(|a| a.path.clone())
+                .collect();
             let item_hint = failing
                 .as_ref()
                 .map(|(i, t, e)| format!(
-                    "\n[PARSE_FAULT_ITEM] Item {} (`{}`) is the invalid one: {}. The other items were not the problem.",
-                    i, t, e))
+                    "\n[PARSE_FAULT_ITEM] Item {} (`{}`) is the invalid one: {}. The other items were not the problem.{}",
+                    i,
+                    t,
+                    e,
+                    if declared_paths.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            " For `write_file`, the `path` field is required; use the declared artifact path: {}.",
+                            declared_paths.join(", ")
+                        )
+                    }
+                ))
                 .unwrap_or_default();
             let parse_fault_obs = format!(
                 "[PARSE_FAULT] Proposal could not be deserialized as a valid AgentAction. \
 Raw proposal (truncated to 2000 chars): {}\n\
 [PARSE_FAULT_ACTION] Re-propose using a valid AgentAction type with its required \
-fields. Do NOT repeat the rejected proposal verbatim. Use the key \"type\" for the action name and put ALL fields at the top level of the object (never nested under action_input or args).{}",
+fields. After a transport-level rejection (parse fault or truncation) you MAY re-emit \
+identical content -- fix only the envelope and fields; do not rewrite substantive content. \
+Use the key \"type\" for the action name and put ALL fields at the top level of the object (never nested under action_input or args).{}",
                 raw_proposal.chars().take(2000).collect::<String>(),
                 schema_hint
             );
@@ -1093,14 +1112,9 @@ fields. Do NOT repeat the rejected proposal verbatim. Use the key \"type\" for t
                 let semantic = crate::completion_engine::requires_semantic_verification(
                     &session.contract.objective,
                 );
-                let unclosed_fence = content.matches("```").count() % 2 == 1;
-                let tail = content.trim_end();
-                let truncated_ending = semantic
-                    && !tail.is_empty()
-                    && (!tail.ends_with(['.', ')', '!', '?', '`', '"'])
-                        || content.matches('`').count() % 2 == 1);
+                let (unclosed_fence, truncated_ending, tiny) =
+                    deliverable_truncation_flags(content, semantic);
                 let incomplete = unclosed_fence || truncated_ending;
-                let tiny = content.trim().len() < 500 && semantic;
 
                 // Strip read-file bodies so the gate's own source text
                 // (which contains the literal "[WRITE_TRUNCATION]" marker)
@@ -1118,14 +1132,14 @@ fields. Do NOT repeat the rejected proposal verbatim. Use the key \"type\" for t
                     let reason = if unclosed_fence {
                         " and ends inside an unclosed ``` code fence"
                     } else if truncated_ending {
-                        " and appears cut off mid-sentence (never use double quotes \" inside content; use single quotes or backticks)"
+                        " and ends mid-structure (dangling punctuation or unbalanced backticks)"
                     } else {
                         " (too short to be a complete report)"
                     };
                     let obs = format!(
                         "[WRITE_TRUNCATION] write_file `{}` rejected: content is {} bytes{}.\n\
-                         The deliverable must be complete and finish its final sentence cleanly.\n\
-                         Re-emit the entire file in one call (concise prose, no double quotes inside content).\n",
+                         The deliverable must be complete and end cleanly; a mission-mandated terminator such as END OF REPORT is fine.\n\
+                         Re-emit the entire file in one call; you may re-emit the identical content unchanged.\n",
                         path, content.len(), reason
                     );
                     self.log(format!(
@@ -2612,5 +2626,90 @@ mod parse_fault_tests {
     fn first_failing_item_none_when_all_valid() {
         let raw = r#"[{"type":"read_file","path":"Cargo.toml","reasoning":"r"}]"#;
         assert!(first_failing_item(raw).is_none());
+    }
+}
+
+/// Classify a deliverable body for the WRITE_TRUNCATION gate. Returns
+/// (unclosed_fence, dangling_tail, tiny). `semantic` gates the tail/tiny
+/// checks on the mission class.
+///
+/// NOTE (incident plan a6aa2926, 2026-11-29): the previous heuristic
+/// required content to END with one of '.', ')', '!', '?', '`', '"'. A
+/// mission that mandates its own terminator (e.g. the exact final line
+/// `END OF REPORT`) can never satisfy that list, so two complete
+/// deliverables were rejected as "cut off mid-sentence". The test is now
+/// positive: only tails that dangle mid-structure are flagged.
+fn deliverable_truncation_flags(content: &str, semantic: bool) -> (bool, bool, bool) {
+    let unclosed_fence = content.matches("```").count() % 2 == 1;
+    let tail = content.trim_end();
+    let dangling_tail = tail.ends_with(['(', '[', '{', ',', ';', ':', '=', '\\'])
+        || tail.ends_with("...")
+        || content.matches('`').count() % 2 == 1;
+    let truncated_ending = semantic && !tail.is_empty() && dangling_tail;
+    let tiny = content.trim().len() < 500 && semantic;
+    (unclosed_fence, truncated_ending, tiny)
+}
+
+#[cfg(test)]
+mod write_truncation_gate_tests {
+    use super::deliverable_truncation_flags;
+
+    fn long_report(terminator: &str) -> String {
+        format!(
+            "# Audit\n\n{}\n\n{}\n",
+            "All required files were read in full and every claim was verified against the source text. "
+                .repeat(8),
+            terminator
+        )
+    }
+
+    #[test]
+    fn mandated_end_of_report_terminator_is_complete() {
+        let content = long_report("END OF REPORT");
+        assert_eq!(
+            deliverable_truncation_flags(&content, true),
+            (false, false, false)
+        );
+    }
+
+    #[test]
+    fn sentence_terminated_report_is_complete() {
+        let content = long_report("All checks passed.");
+        assert_eq!(
+            deliverable_truncation_flags(&content, true),
+            (false, false, false)
+        );
+    }
+
+    #[test]
+    fn dangling_punctuation_is_truncated() {
+        let content = long_report("let x =");
+        let (fence, ending, tiny) = deliverable_truncation_flags(&content, true);
+        assert!(!fence && ending && !tiny);
+    }
+
+    #[test]
+    fn unclosed_fence_is_flagged() {
+        let content = format!("{}\n```rust\nfn main() {{}}", long_report("END OF REPORT").trim_end());
+        assert!(deliverable_truncation_flags(&content, true).0);
+    }
+
+    #[test]
+    fn unbalanced_backticks_flag_tail() {
+        let content = long_report("Uses `symbol oddly");
+        assert!(deliverable_truncation_flags(&content, true).1);
+    }
+
+    #[test]
+    fn tiny_semantic_report_is_flagged() {
+        assert!(deliverable_truncation_flags("done.", true).2);
+    }
+
+    #[test]
+    fn tiny_non_semantic_is_allowed() {
+        assert_eq!(
+            deliverable_truncation_flags("done.", false),
+            (false, false, false)
+        );
     }
 }
