@@ -2152,6 +2152,33 @@ fn auto_halt_report_aggregated(evidence: &str) -> String {
             "Each command above was recorded with a clean exit status in [CMD_OK] evidence.",
         );
     }
+
+    // HALT PRE-GATE requires backticked verified symbols. Extract symbol
+    // definitions from READ_OK / READ_CHUNK_OK evidence bodies so the
+    // auto-halt report carries grounded citations.
+    let mut symbols: Vec<String> = Vec::new();
+    for line in evidence.lines() {
+        let t = line.trim_start();
+        for prefix in ["pub fn ", "pub struct ", "pub enum ", "pub trait ",
+                        "pub(crate) fn ", "fn ", "struct ", "enum "] {
+            if let Some(rest) = t.strip_prefix(prefix) {
+                let name: String = rest.chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':')
+                    .collect();
+                if name.len() >= 3 && !symbols.contains(&name) {
+                    symbols.push(name);
+                }
+            }
+        }
+        if symbols.len() >= 8 { break; }
+    }
+    if !symbols.is_empty() {
+        report.push_str("\nKey symbols observed in the read evidence:\n");
+        for s in &symbols {
+            report.push_str(&format!("- `{}`\n", s));
+        }
+    }
+    report.push_str("\nEND OF REPORT");
     report
 }
 
@@ -2790,5 +2817,38 @@ mod still_needs_read_tests {
     fn no_file_list_falls_back_to_any_read() {
         assert!(needs_read("read_file things", ""));
         assert!(!needs_read("read_file things", "[READ_OK] x"));
+    }
+}
+
+
+#[cfg(test)]
+mod auto_halt_symbol_tests {
+    use super::auto_halt_report_aggregated;
+
+    #[test]
+    fn report_carries_backticked_symbols_and_terminator() {
+        let ev = concat!(
+            "[READ_OK] crates/runtime_core/src/completion_engine.rs\n",
+            "FULL FILE CONTENT:\n",
+            "pub struct ArtifactSpec { pub path: String, pub reason: String }\n",
+            "pub fn evaluate(contract: &SubgoalContract) -> bool { true }\n",
+            "fn infer_contract_raw(node_id: &str) -> SubgoalContract { todo!() }\n",
+            "[CMD_OK] Command: grep -n fn completion_engine.rs\n",
+            "Status: exit status: 0\n",
+            "STDOUT:\n",
+            "1843:pub fn evaluate\n",
+        );
+        let r = auto_halt_report_aggregated(ev);
+        assert!(r.contains('`'), "report must contain backticked symbols");
+        assert!(r.contains("ArtifactSpec") || r.contains("evaluate"),
+            "report must cite symbols from evidence");
+        assert!(r.ends_with("END OF REPORT"), "report must end with terminator");
+    }
+
+    #[test]
+    fn report_with_no_read_evidence_has_no_symbols() {
+        let ev = "[CMD_OK] Command: echo hi\nStatus: exit status: 0\nSTDOUT:\nhi\n";
+        let r = auto_halt_report_aggregated(ev);
+        assert!(!r.contains("Key symbols"), "no reads = no symbols section");
     }
 }
