@@ -2852,3 +2852,4 @@ mod auto_halt_symbol_tests {
         assert!(!r.contains("Key symbols"), "no reads = no symbols section");
     }
 }
+
