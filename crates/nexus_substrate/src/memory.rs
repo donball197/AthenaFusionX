@@ -829,9 +829,10 @@ impl MemoryPalace {
     ///
     /// For each Active/Suspended row:
     ///   * owner_pid /proc entry exists -> preserve the row, regardless
-    ///       of heartbeat age; report stale heartbeat separately.
+    ///     of heartbeat age; report stale heartbeat separately.
     ///   * otherwise -> treat the owner as absent, record a non-empty
-    ///       parseable graph as recoverable, and mark the row Aborted.
+    ///     parseable graph as recoverable, and mark the row Aborted.
+    ///
     /// No auto-resume path exists yet.
     pub async fn recover_or_abort_orphaned_plans(&self) -> Result<RecoveryReport, sqlx::Error> {
         let mut tx = self.pool.begin().await?;

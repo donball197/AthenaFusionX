@@ -134,6 +134,7 @@ fn acquire_daemon_lock() -> anyhow::Result<std::fs::File> {
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .open(".nexus_daemon.lock")?;
 
     let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
