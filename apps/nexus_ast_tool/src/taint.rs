@@ -290,7 +290,7 @@ impl<'a> TaintAnalyzer<'a> {
         }
 
         // 2. Direct taint source on right side
-        if let Some(source) = self.detect_source(&right_text) {
+        if let Some(source) = self.detect_source(right_text) {
             self.tainted.insert(
                 left_text.clone(),
                 TaintFact {
@@ -438,7 +438,7 @@ impl<'a> TaintAnalyzer<'a> {
         let paren_pos = trimmed.find('(')?;
         let call_part = trimmed[..paren_pos].trim();
         // Handle member calls: obj.method, ns.func.method
-        let name = call_part.split('.').last()?.trim().trim_start_matches('$');
+        let name = call_part.split('.').next_back()?.trim().trim_start_matches('$');
         if name.is_empty() {
             None
         } else {

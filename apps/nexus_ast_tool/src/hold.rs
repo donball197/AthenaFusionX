@@ -570,7 +570,7 @@ mod tests {
             patch: "- vulnerable\n+ safe".into(),
         }];
 
-        let h = create(&hold_dir, &work, vec![(orig, patched, findings)]).expect("create");
+        let _h = create(&hold_dir, &work, vec![(orig, patched, findings)]).expect("create");
 
         let result = load(&hold_dir, "wrong_id_999");
         assert!(result.is_err(), "load must reject wrong ID");

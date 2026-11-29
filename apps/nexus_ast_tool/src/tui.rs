@@ -377,7 +377,7 @@ fn draw_findings(frame: &mut Frame, app: &mut App, area: Rect) {
                 } else {
                     CYAN
                 };
-                let fname = f.rel.split('/').last().unwrap_or("").to_string();
+                let fname = f.rel.split('/').next_back().unwrap_or("").to_string();
                 items.push(ListItem::new(Line::from(vec![
                     Span::styled(format!(" {} ", icon), Style::default().fg(GREEN)),
                     Span::styled(format!("{:<28}", x.pattern), Style::default().fg(sev)),
@@ -688,19 +688,18 @@ fn handle_keys(app: &mut App) -> Result<()> {
                 app.status_msg = format!("Tap at ({}, {})", x, y);
                 app.status_color = CYAN;
             }
-            return Ok(());
+            Ok(())
         }
         Event::Key(key) => {
             handle_key_event(app, key)?;
-            return Ok(());
+            Ok(())
         }
-        _ => return Ok(()),
+        _ => Ok(()),
     }
 }
 
 fn handle_key_event(app: &mut App, key: crossterm::event::KeyEvent) -> Result<()> {
     {
-        let key = key;
         if key.kind != KeyEventKind::Press {
             return Ok(());
         }
