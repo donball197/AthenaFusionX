@@ -363,7 +363,9 @@ pub(crate) fn is_host_observation_objective(objective: &str) -> bool {
     has_uptime && has_filesystem && has_memory && has_load && !explicit_search_memory
 }
 
+mod artifact_extractor;
 mod command_parser;
+pub(crate) use artifact_extractor::extract_required_artifact_paths;
 pub(crate) use command_parser::extract_required_command;
 
 /// Collect every target named on a `<marker><target>` line of a mission.
@@ -1336,96 +1338,6 @@ impl SubgoalCompletionEngine {
             &recon_conditions,
         )
     }
-}
-
-fn extract_required_artifact_paths(objective: &str) -> Vec<ArtifactSpec> {
-    let mut out: Vec<ArtifactSpec> = Vec::new();
-    let exts = ["md", "json", "rs", "toml", "yaml", "yml", "txt", "py"];
-    let tokens: Vec<&str> = objective.split_whitespace().collect();
-    let write_words =
-        ["write", "save", "export", "synthesize", "create", "implement", "integrate", "add"];
-    let read_words = ["read", "reading", "inspect", "inspecting"];
-
-    for (i, tok) in tokens.iter().enumerate() {
-        // Completion criteria such as `WRITE_OK:host_report.md` are
-        // evidence tokens, not artifact paths. Never allow a marker prefix
-        // to contaminate ArtifactSpec.path.
-        let trimmed = tok
-            .trim_matches(|c: char| {
-                !c.is_alphanumeric() && c != '.' && c != '/' && c != '_' && c != '-'
-            })
-            .trim_end_matches('.');
-        // A token that carried a WRITE_OK: / DIFF_PATCH_OK: prefix is
-        // itself a write declaration. The prefix is authoritative; the
-        // scan-back for a write verb is only needed for unmarked file
-        // mentions. Without this, a `WRITE_OK:<path>` under a
-        // "MANDATORY NODE SUCCESS CRITERIA:" header had no adjacent
-        // write verb, was silently ignored, and left the mission
-        // contract with no required artifacts -- so write_phase_ready
-        // never became true and every write proposal was rejected as a
-        // STRATEGY VIOLATION against the reconnaissance strategy.
-        let was_criterion_marked =
-            trimmed.starts_with("WRITE_OK:") || trimmed.starts_with("DIFF_PATCH_OK:");
-
-        let clean = trimmed
-            .strip_prefix("WRITE_OK:")
-            .or_else(|| trimmed.strip_prefix("DIFF_PATCH_OK:"))
-            .unwrap_or(trimmed);
-
-        if exts.iter().any(|ext| clean.ends_with(&format!(".{}", ext)))
-            && (clean.contains('/') || clean.contains('.'))
-        {
-            // Scan back to the start of this file mention's clause (comma boundary,
-            // capped at 30 tokens) and resolve the nearest verb in the clause so read-only
-            // or test-runner clauses do not inherit write targets from earlier clauses.
-            let min_start = i.saturating_sub(30);
-            let mut start = i;
-            while start > min_start && !tokens[start - 1].ends_with(',') {
-                start -= 1;
-            }
-            let clause_tokens = &tokens[start..=i];
-            let nearest_is_read = clause_tokens.iter().rev().any(|t| {
-                let norm = t.trim_matches(|c: char| !c.is_ascii_alphanumeric()).to_ascii_lowercase();
-                read_words.contains(&norm.as_str())
-            });
-            let has_write_verb = clause_tokens.iter().any(|t| {
-                let norm = t.trim_matches(|c: char| !c.is_ascii_alphanumeric()).to_ascii_lowercase();
-                write_words.contains(&norm.as_str())
-            });
-            let _ = (nearest_is_read, has_write_verb, was_criterion_marked);
-
-            // Match write-verbs as whole words, not substrings: a bare "to" is too
-            // generic (it's the infinitive/preposition in "read ... to understand"),
-            // and naive substring matching lets words like "tools" falsely match "to".
-            let is_write_tgt = was_criterion_marked
-                || tokens[start..i]
-                    .iter()
-                    .rev()
-                    .find_map(|w| {
-                        let wl = w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-                        if write_words.contains(&wl.as_str()) {
-                            Some(true)
-                        } else if read_words.contains(&wl.as_str()) {
-                            Some(false)
-                        } else {
-                            None
-                        }
-                    })
-                    .unwrap_or(false);
-
-            // Only register a required write target on an explicit write-verb match in
-            // this clause. An ambiguous mention with no write signal must NOT default to
-            // "write" -- that risks overwriting a file that was meant to be read only.
-            if is_write_tgt && !out.iter().any(|a| a.path == clean) {
-                out.push(ArtifactSpec {
-                    path: clean.to_string(),
-                    reason: "output_deliverable".into(),
-                });
-            }
-        }
-    }
-
-    out
 }
 
 #[cfg(test)]
@@ -2796,16 +2708,50 @@ mod deliverable_merge_v2_tests {
     }
 
     #[test]
+    fn only_declared_report_file_survives_readonly_prose() {
+        let mission = "READ-ONLY audit. Do not modify any source files. The only file you may write is mission_01_completion_audit.md.";
+        let contract = SubgoalCompletionEngine::infer_contract("task_1", mission);
+
+        assert!(contract.read_only, "read-only protection must remain active");
+        assert!(!contract.is_mutation_task, "report authorization must not arm source mutation");
+        assert!(
+            contract.conditions.iter().any(|c| matches!(
+                c,
+                CompletionCondition::WritePathAcquired { path }
+                    if path == "mission_01_completion_audit.md"
+            )),
+            "the explicitly authorized report must have a path-bound condition: {:?}",
+            contract.conditions
+        );
+        assert!(
+            contract
+                .required_artifact_paths
+                .iter()
+                .any(|a| a.path == "mission_01_completion_audit.md"),
+            "the report must remain a required artifact: {:?}",
+            contract.required_artifact_paths
+        );
+        assert!(
+            !contract.conditions.iter().any(|c| matches!(
+                c,
+                CompletionCondition::WritePathAcquired { path }
+                    if path.ends_with(".rs")
+            )),
+            "read-only must continue blocking source-file writes"
+        );
+    }
+
+    #[test]
     fn no_prose_deliverable_is_noop() {
         let mission = "READ-ONLY audit. Do not modify any files. Inspect the router.";
         let contract = SubgoalCompletionEngine::infer_contract("task_1", mission);
 
         assert!(contract.read_only);
         assert!(
-            !contract.conditions.iter().any(|c| matches!(
-                c,
-                CompletionCondition::WritePathAcquired { .. }
-            )),
+            !contract
+                .conditions
+                .iter()
+                .any(|c| matches!(c, CompletionCondition::WritePathAcquired { .. })),
             "merge must not invent write conditions without prose deliverable"
         );
     }
