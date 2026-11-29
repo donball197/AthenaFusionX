@@ -2,7 +2,7 @@
 // Run: cargo test -p nexus_runtime_core forever_fix_dryrun -- --nocapture
 
 #[cfg(test)]
-mod forever_fix_dryrun {
+mod tests {
     fn current_is_mutation(criteria: &str, objective: &str) -> (bool, bool) {
         let declared_mutation = criteria.contains("WRITE_OK:")
             || criteria.contains("PATCH_FUNCTION_OK:")

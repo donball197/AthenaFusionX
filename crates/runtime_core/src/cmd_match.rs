@@ -26,7 +26,7 @@ pub fn normalize_cmd(raw: &str) -> String {
 /// the bare command recorded in `[CMD_OK]` evidence. Strip the trailing
 /// report-style phrase before normalizing so both sides converge.
 fn strip_directive_suffix(s: &str) -> &str {
-    let s = s.trim_end_matches(|c: char| c == '.' || c == '!' || c == '?');
+    let s = s.trim_end_matches(['.', '!', '?']);
     for suffix in [
         " and report command and full stdout",
         " and report full stdout",
@@ -162,7 +162,7 @@ fn command_segment_met(want_cmd: &str, evidence: &str) -> bool {
 }
 
 fn segment_match_line(line: &str, want_norm: &str) -> bool {
-    for seg in line.split(|c| matches!(c, '&' | ';' | '|')) {
+    for seg in line.split(['&', ';', '|']) {
         let s = seg.trim();
         if s.is_empty() {
             continue;

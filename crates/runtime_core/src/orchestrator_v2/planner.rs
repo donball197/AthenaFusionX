@@ -346,7 +346,7 @@ pub(crate) fn extract_write_targets_from_directive(directive: &str) -> Vec<Strin
     ];
 
     let lower = directive.to_lowercase();
-    let mut sorted: Vec<&str> = VERBS.iter().copied().collect();
+    let mut sorted: Vec<&str> = VERBS.to_vec();
     sorted.sort_by_key(|v| std::cmp::Reverse(v.len()));
 
     let mut out: Vec<String> = Vec::new();
@@ -368,7 +368,7 @@ pub(crate) fn extract_write_targets_from_directive(directive: &str) -> Vec<Strin
                         '.' | '!' | '?' | ',' | ';' | ')' | ':' | '"' | '\'' | '`'
                     )
                 })
-                .trim_start_matches(|c: char| matches!(c, '(' | '"' | '\'' | '`'));
+                .trim_start_matches(['(', '"', '\'', '`']);
 
             let is_report = t.ends_with(".md")
                 || t.ends_with(".txt")
@@ -676,7 +676,9 @@ OUTPUT ONLY VALID JSON with this exact structure:
         // rewrite helpers are applied here so a future early-return
         // branch that bypasses this match is the only way to skip
         // normalization.
-        let result = result.map(|mut graph| {
+        
+
+        result.map(|mut graph| {
             apply_read_only_search_rewrite(&mut graph, directive);
             apply_audit_search_rewrite(&mut graph, directive);
             drop_abstract_checked_criteria(&mut graph);
@@ -684,9 +686,7 @@ OUTPUT ONLY VALID JSON with this exact structure:
             apply_write_deliverable_criterion(&mut graph, directive);
             apply_report_deliverable_criterion(&mut graph, directive);
             graph
-        });
-
-        result
+        })
     }
 
     fn parse_task_graph(text: &str, directive: &str) -> Result<TaskGraph> {

@@ -2,7 +2,7 @@
 // cargo test -p nexus_runtime_core report_readonly_dryrun -- --nocapture
 
 #[cfg(test)]
-mod report_readonly_dryrun {
+mod tests {
     /// Approximate pre-fix: read_only clears all artifacts / write conditions.
     fn current_allows_report(read_only_intent: bool, write_path: &str) -> (bool /*ro*/, bool /*mutation*/, bool /*can_write_report*/) {
         let is_rs = write_path.trim().ends_with(".rs");

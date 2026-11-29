@@ -52,6 +52,7 @@ fn norm(tok: &str) -> String {
 ///     (no -readonly required; these cannot mutate)
 ///   * SQL starting with SELECT / PRAGMA / WITH, gated by `-readonly` AND
 ///     free of write or side-effect keywords
+///
 /// Refuses:
 ///   * unknown flags
 ///   * dot commands outside the allow-list (`.shell`, `.read`, `.output`,
@@ -574,8 +575,8 @@ pub(crate) fn mission_declares_read_only(text: &str) -> bool {
         while let Some(i) = t[from..].find(phrase) {
             let start = from + i;
             let end = start + phrase.len();
-            let before_ok = t[..start].chars().next_back().map_or(true, |c| !c.is_alphanumeric());
-            let after_ok = t[end..].chars().next().map_or(true, |c| !c.is_alphanumeric());
+            let before_ok = t[..start].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+            let after_ok = t[end..].chars().next().is_none_or(|c| !c.is_alphanumeric());
             if before_ok && after_ok {
                 v.push(end);
             }
@@ -602,7 +603,7 @@ pub(crate) fn contains_word_start(text: &str, word: &str) -> bool {
     let mut from = 0;
     while let Some(i) = text[from..].find(word) {
         let start = from + i;
-        if text[..start].chars().next_back().map_or(true, |c| !c.is_alphanumeric()) {
+        if text[..start].chars().next_back().is_none_or(|c| !c.is_alphanumeric()) {
             return true;
         }
         from = start + word.len();
@@ -698,7 +699,7 @@ pub(crate) fn negated_mutation_sentence(text: &str) -> bool {
     if t.contains("write_file") || t.contains("write_ok:") {
         return false;
     }
-    t.split(|c: char| matches!(c, '.' | '\n' | ';' | '!' | '?')).any(|sentence| {
+    t.split(['.', '\n', ';', '!', '?']).any(|sentence| {
         let start = CUES.iter().filter_map(|c| sentence.find(c).map(|i| i + c.len())).min();
         start.is_some_and(|s| {
             let tail = &sentence[s..];

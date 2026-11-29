@@ -89,8 +89,7 @@ pub(crate) fn action_advances_unmet_contract_condition(
                                         .contains(
                                             &expected_term.to_lowercase()
                                         )
-                                    && expected_path.map_or(
-                                        true,
+                                    && expected_path.is_none_or(
                                         |target| {
                                             let effective_path =
                                                 if path.trim().is_empty() {
@@ -270,7 +269,7 @@ pub(crate) fn search_action_matches_target(action: &AgentAction, target: &str) -
                 && query.trim().to_lowercase().contains(
                     &expected_term.to_lowercase()
                 )
-                && expected_path.map_or(true, |target| {
+                && expected_path.is_none_or(|target| {
                     let effective_path = if path.trim().is_empty() {
                         "crates"
                     } else {

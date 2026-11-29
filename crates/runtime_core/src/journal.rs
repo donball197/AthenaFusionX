@@ -108,7 +108,7 @@ impl Journal {
             f,
             "{}",
             serde_json::to_string(&rec)
-                .map_err(|e| { std::io::Error::new(std::io::ErrorKind::Other, e) })?
+                .map_err(|e| { std::io::Error::other(e) })?
         )?;
         self.prev_hash = rec.record_hash.clone();
         Ok(())

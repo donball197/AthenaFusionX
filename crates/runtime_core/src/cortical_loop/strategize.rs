@@ -1583,7 +1583,7 @@ fn grep_evidence_present(evidence: &str) -> bool {
         };
         // The executor logs `cd <workspace> && <cmd>`; judge each pipeline
         // segment on its own so the cd prefix and pipes cannot hide the grep.
-        cmd.split(|c: char| matches!(c, '|' | '&' | ';')).any(|segment| {
+        cmd.split(['|', '&', ';']).any(|segment| {
             let mut tokens = segment.split_whitespace();
             matches!(tokens.next(), Some("grep") | Some("rg"))
                 && tokens.any(|t| {
@@ -1594,10 +1594,10 @@ fn grep_evidence_present(evidence: &str) -> bool {
     })
 }
 
-/// True when the most recent [CRITIC_VETO] block mentions line numbers,
-/// citations, or grep -n. Used by the citation pre-flight gate: after this
-/// veto, a fourth draft without authoritative line numbers will fail the
-/// same way, so the cortex forces grep before re-strategizing.
+// True when the most recent [CRITIC_VETO] block mentions line numbers,
+// citations, or grep -n. Used by the citation pre-flight gate: after this
+// veto, a fourth draft without authoritative line numbers will fail the
+// same way, so the cortex forces grep before re-strategizing.
 
 fn artifact_denied_by_policy(evidence: &str, path: &str) -> bool {
     let target = path.trim();
@@ -1821,6 +1821,7 @@ mod dir_child_tests {
 ///   * `[HALT_REJECTED]` -- the mission verifier rejected the halt
 ///     (after dispatch). This is the marker that actually appeared in
 ///     the run where the loop relied on LLM variance to break out.
+///
 /// Distinct from `halt_rejected_since_last_evidence`, which only tracks
 /// `[HALT_REJECTED_REPORT]` (report-shape rejections) and is used by the
 /// mutation-halt branch to defer to the strategist after a thin report.
