@@ -708,6 +708,15 @@ impl EpistemicEngine {
     /// fresh one (observed echo: a veto about "no defect found" issued
     /// against a proposal that DID report a defect).
     pub(crate) fn critic_visible_history(evidence_history: &str) -> String {
+    // Strip stale auto-halt rejection hints. These hints are guidance
+    // for the strategist to fix its next HALT proposal; carrying them
+    // into a write_file or read_file review contaminates the LLM
+    // critic's judgment (mission-01 re-run, turn 66).
+    let evidence_history: &str = &evidence_history
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("[AUTO_HALT_REJECT]"))
+        .collect::<Vec<_>>()
+        .join("\n");
         evidence_history
             .split("\n\n")
             .filter(|c| {

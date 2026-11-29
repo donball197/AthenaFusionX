@@ -858,12 +858,43 @@ impl CorticalLoop {
         // not yet produced any physical evidence (success or clear error).
         // This prevents the strategist’s proposed read from being overwritten
         // after a single command succeeds on multi-action read-only missions.
-        let still_needs_read = session.contract.objective.to_lowercase().contains("read_file")
-            && !session.local_evidence.contains("[READ_OK]")
-            && !session.local_evidence.contains("[READ_CHUNK_OK]")
-            && !session.local_evidence.contains("No such file or directory")
-            && !session.local_evidence.contains("READ_ERROR")
-            && !session.local_evidence.contains("[READ_");
+        // Never auto-halt while any mission-required file has not yet been
+        // read. The old check went false after the FIRST [READ_OK], letting
+        // auto-halt overwrite the strategist's correct read_file/write_file
+        // proposals with 1 of 8 files read. Extract required paths and
+        // require evidence for each before allowing auto-halt.
+        let still_needs_read = {
+            let obj = session.contract.objective.to_lowercase();
+            if !obj.contains("read_file") {
+                false
+            } else {
+                let required: Vec<&str> = session
+                    .contract
+                    .objective
+                    .lines()
+                    .filter_map(|line| {
+                        let t = line.trim().trim_start_matches(['-', '*', '`'])
+                            .trim_end_matches('`').trim();
+                        if t.contains('/')
+                            && t.contains('.')
+                            && !t.contains(' ')
+                            && !t.contains('(')
+                            && (t.ends_with(".rs") || t.ends_with(".toml")
+                                || t.ends_with(".md") || t.ends_with(".json")
+                                || t.ends_with(".yaml") || t.ends_with(".yml"))
+                        { Some(t) } else { None }
+                    })
+                    .collect();
+                if required.is_empty() {
+                    !session.local_evidence.contains("[READ_")
+                } else {
+                    required.iter().any(|path| {
+                        !session.local_evidence.contains(&format!("[READ_OK] {}", path))
+                            && !session.local_evidence.contains(&format!("File: {}", path))
+                    })
+                }
+            }
+        };
 
         // Auto-halt is suppressed when the proposal failed to parse: parse-fault recovery must run so the model's intent (e.g. a leaked execute_command) is recovered on the next turn.
         if !extract_failed
@@ -1010,17 +1041,36 @@ impl CorticalLoop {
                     })
             }).unwrap_or_default();
 
+            let declared_paths: Vec<String> = session
+                .contract
+                .required_artifact_paths
+                .iter()
+                .map(|a| a.path.clone())
+                .collect();
             let item_hint = failing
                 .as_ref()
                 .map(|(i, t, e)| format!(
-                    "\n[PARSE_FAULT_ITEM] Item {} (`{}`) is the invalid one: {}. The other items were not the problem.",
-                    i, t, e))
+                    "\n[PARSE_FAULT_ITEM] Item {} (`{}`) is the invalid one: {}. The other items were not the problem.{}",
+                    i,
+                    t,
+                    e,
+                    if declared_paths.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            " For `write_file`, the `path` field is required; use the declared artifact path: {}.",
+                            declared_paths.join(", ")
+                        )
+                    }
+                ))
                 .unwrap_or_default();
             let parse_fault_obs = format!(
                 "[PARSE_FAULT] Proposal could not be deserialized as a valid AgentAction. \
 Raw proposal (truncated to 2000 chars): {}\n\
 [PARSE_FAULT_ACTION] Re-propose using a valid AgentAction type with its required \
-fields. Do NOT repeat the rejected proposal verbatim. Use the key \"type\" for the action name and put ALL fields at the top level of the object (never nested under action_input or args).{}",
+fields. After a transport-level rejection (parse fault or truncation) you MAY re-emit \
+identical content -- fix only the envelope and fields; do not rewrite substantive content. \
+Use the key \"type\" for the action name and put ALL fields at the top level of the object (never nested under action_input or args).{}",
                 raw_proposal.chars().take(2000).collect::<String>(),
                 schema_hint
             );
@@ -1093,14 +1143,9 @@ fields. Do NOT repeat the rejected proposal verbatim. Use the key \"type\" for t
                 let semantic = crate::completion_engine::requires_semantic_verification(
                     &session.contract.objective,
                 );
-                let unclosed_fence = content.matches("```").count() % 2 == 1;
-                let tail = content.trim_end();
-                let truncated_ending = semantic
-                    && !tail.is_empty()
-                    && (!tail.ends_with(['.', ')', '!', '?', '`', '"'])
-                        || content.matches('`').count() % 2 == 1);
+                let (unclosed_fence, truncated_ending, tiny) =
+                    deliverable_truncation_flags(content, semantic);
                 let incomplete = unclosed_fence || truncated_ending;
-                let tiny = content.trim().len() < 500 && semantic;
 
                 // Strip read-file bodies so the gate's own source text
                 // (which contains the literal "[WRITE_TRUNCATION]" marker)
@@ -1118,14 +1163,14 @@ fields. Do NOT repeat the rejected proposal verbatim. Use the key \"type\" for t
                     let reason = if unclosed_fence {
                         " and ends inside an unclosed ``` code fence"
                     } else if truncated_ending {
-                        " and appears cut off mid-sentence (never use double quotes \" inside content; use single quotes or backticks)"
+                        " and ends mid-structure (dangling punctuation or unbalanced backticks)"
                     } else {
                         " (too short to be a complete report)"
                     };
                     let obs = format!(
                         "[WRITE_TRUNCATION] write_file `{}` rejected: content is {} bytes{}.\n\
-                         The deliverable must be complete and finish its final sentence cleanly.\n\
-                         Re-emit the entire file in one call (concise prose, no double quotes inside content).\n",
+                         The deliverable must be complete and end cleanly; a mission-mandated terminator such as END OF REPORT is fine.\n\
+                         Re-emit the entire file in one call; you may re-emit the identical content unchanged.\n",
                         path, content.len(), reason
                     );
                     self.log(format!(
@@ -2107,6 +2152,33 @@ fn auto_halt_report_aggregated(evidence: &str) -> String {
             "Each command above was recorded with a clean exit status in [CMD_OK] evidence.",
         );
     }
+
+    // HALT PRE-GATE requires backticked verified symbols. Extract symbol
+    // definitions from READ_OK / READ_CHUNK_OK evidence bodies so the
+    // auto-halt report carries grounded citations.
+    let mut symbols: Vec<String> = Vec::new();
+    for line in evidence.lines() {
+        let t = line.trim_start();
+        for prefix in ["pub fn ", "pub struct ", "pub enum ", "pub trait ",
+                        "pub(crate) fn ", "fn ", "struct ", "enum "] {
+            if let Some(rest) = t.strip_prefix(prefix) {
+                let name: String = rest.chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':')
+                    .collect();
+                if name.len() >= 3 && !symbols.contains(&name) {
+                    symbols.push(name);
+                }
+            }
+        }
+        if symbols.len() >= 8 { break; }
+    }
+    if !symbols.is_empty() {
+        report.push_str("\nKey symbols observed in the read evidence:\n");
+        for s in &symbols {
+            report.push_str(&format!("- `{}`\n", s));
+        }
+    }
+    report.push_str("\nEND OF REPORT");
     report
 }
 
@@ -2614,3 +2686,170 @@ mod parse_fault_tests {
         assert!(first_failing_item(raw).is_none());
     }
 }
+
+/// Classify a deliverable body for the WRITE_TRUNCATION gate. Returns
+/// (unclosed_fence, dangling_tail, tiny). `semantic` gates the tail/tiny
+/// checks on the mission class.
+///
+/// NOTE (incident plan a6aa2926, 2026-11-29): the previous heuristic
+/// required content to END with one of '.', ')', '!', '?', '`', '"'. A
+/// mission that mandates its own terminator (e.g. the exact final line
+/// `END OF REPORT`) can never satisfy that list, so two complete
+/// deliverables were rejected as "cut off mid-sentence". The test is now
+/// positive: only tails that dangle mid-structure are flagged.
+fn deliverable_truncation_flags(content: &str, semantic: bool) -> (bool, bool, bool) {
+    let unclosed_fence = content.matches("```").count() % 2 == 1;
+    let tail = content.trim_end();
+    let dangling_tail = tail.ends_with(['(', '[', '{', ',', ';', ':', '=', '\\'])
+        || tail.ends_with("...")
+        || content.matches('`').count() % 2 == 1;
+    let truncated_ending = semantic && !tail.is_empty() && dangling_tail;
+    let tiny = content.trim().len() < 500 && semantic;
+    (unclosed_fence, truncated_ending, tiny)
+}
+
+#[cfg(test)]
+mod write_truncation_gate_tests {
+    use super::deliverable_truncation_flags;
+
+    fn long_report(terminator: &str) -> String {
+        format!(
+            "# Audit\n\n{}\n\n{}\n",
+            "All required files were read in full and every claim was verified against the source text. "
+                .repeat(8),
+            terminator
+        )
+    }
+
+    #[test]
+    fn mandated_end_of_report_terminator_is_complete() {
+        let content = long_report("END OF REPORT");
+        assert_eq!(
+            deliverable_truncation_flags(&content, true),
+            (false, false, false)
+        );
+    }
+
+    #[test]
+    fn sentence_terminated_report_is_complete() {
+        let content = long_report("All checks passed.");
+        assert_eq!(
+            deliverable_truncation_flags(&content, true),
+            (false, false, false)
+        );
+    }
+
+    #[test]
+    fn dangling_punctuation_is_truncated() {
+        let content = long_report("let x =");
+        let (fence, ending, tiny) = deliverable_truncation_flags(&content, true);
+        assert!(!fence && ending && !tiny);
+    }
+
+    #[test]
+    fn unclosed_fence_is_flagged() {
+        let content = format!("{}\n```rust\nfn main() {{}}", long_report("END OF REPORT").trim_end());
+        assert!(deliverable_truncation_flags(&content, true).0);
+    }
+
+    #[test]
+    fn unbalanced_backticks_flag_tail() {
+        let content = long_report("Uses `symbol oddly");
+        assert!(deliverable_truncation_flags(&content, true).1);
+    }
+
+    #[test]
+    fn tiny_semantic_report_is_flagged() {
+        assert!(deliverable_truncation_flags("done.", true).2);
+    }
+
+    #[test]
+    fn tiny_non_semantic_is_allowed() {
+        assert_eq!(
+            deliverable_truncation_flags("done.", false),
+            (false, false, false)
+        );
+    }
+}
+
+
+#[cfg(test)]
+mod still_needs_read_tests {
+    fn needs_read(objective: &str, evidence: &str) -> bool {
+        let obj = objective.to_lowercase();
+        if !obj.contains("read_file") { return false; }
+        let required: Vec<&str> = objective.lines()
+            .filter_map(|line| {
+                let t = line.trim().trim_start_matches(['-', '*', '`'])
+                    .trim_end_matches('`').trim();
+                if t.contains('/') && t.contains('.') && !t.contains(' ')
+                    && !t.contains('(') && (t.ends_with(".rs") || t.ends_with(".md"))
+                { Some(t) } else { None }
+            })
+            .collect();
+        if required.is_empty() {
+            !evidence.contains("[READ_")
+        } else {
+            required.iter().any(|p| {
+                !evidence.contains(&format!("[READ_OK] {}", p))
+                    && !evidence.contains(&format!("File: {}", p))
+            })
+        }
+    }
+
+    const OBJ: &str = "Read each file with `read_file`:\n- crates/a.rs\n- crates/b.rs\n- crates/c.rs (only if present)";
+
+    #[test]
+    fn blocks_after_first_read_when_files_remain() {
+        assert!(needs_read(OBJ, "[READ_OK] crates/a.rs"));
+    }
+    #[test]
+    fn allows_when_all_required_read() {
+        assert!(!needs_read(OBJ,
+            "[READ_OK] crates/a.rs\n[READ_OK] crates/b.rs"));
+    }
+    #[test]
+    fn optional_files_dont_block() {
+        assert!(!needs_read(OBJ,
+            "[READ_OK] crates/a.rs\n[READ_OK] crates/b.rs"));
+    }
+    #[test]
+    fn no_file_list_falls_back_to_any_read() {
+        assert!(needs_read("read_file things", ""));
+        assert!(!needs_read("read_file things", "[READ_OK] x"));
+    }
+}
+
+
+#[cfg(test)]
+mod auto_halt_symbol_tests {
+    use super::auto_halt_report_aggregated;
+
+    #[test]
+    fn report_carries_backticked_symbols_and_terminator() {
+        let ev = concat!(
+            "[READ_OK] crates/runtime_core/src/completion_engine.rs\n",
+            "FULL FILE CONTENT:\n",
+            "pub struct ArtifactSpec { pub path: String, pub reason: String }\n",
+            "pub fn evaluate(contract: &SubgoalContract) -> bool { true }\n",
+            "fn infer_contract_raw(node_id: &str) -> SubgoalContract { todo!() }\n",
+            "[CMD_OK] Command: grep -n fn completion_engine.rs\n",
+            "Status: exit status: 0\n",
+            "STDOUT:\n",
+            "1843:pub fn evaluate\n",
+        );
+        let r = auto_halt_report_aggregated(ev);
+        assert!(r.contains('`'), "report must contain backticked symbols");
+        assert!(r.contains("ArtifactSpec") || r.contains("evaluate"),
+            "report must cite symbols from evidence");
+        assert!(r.ends_with("END OF REPORT"), "report must end with terminator");
+    }
+
+    #[test]
+    fn report_with_no_read_evidence_has_no_symbols() {
+        let ev = "[CMD_OK] Command: echo hi\nStatus: exit status: 0\nSTDOUT:\nhi\n";
+        let r = auto_halt_report_aggregated(ev);
+        assert!(!r.contains("Key symbols"), "no reads = no symbols section");
+    }
+}
+

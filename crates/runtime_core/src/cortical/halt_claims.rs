@@ -458,7 +458,8 @@ fn has_lexical_substance(report: &str) -> bool {
     // shows up in a profile, swap to hashbrown::HashMap with FxHasher — one line.
     const WINDOW: usize = 48;
     const REPEATS: u32 = 3;
-    let bytes = report.as_bytes();
+    let stripped = strip_code_spans(report);
+    let bytes = stripped.as_bytes();
     if bytes.len() >= WINDOW * REPEATS as usize {
         let mut windows: std::collections::HashMap<&[u8], u32> = std::collections::HashMap::new();
         for i in 0..=bytes.len() - WINDOW {
@@ -1476,5 +1477,58 @@ mod wants_pub_items_dry_run {
             !has_lexical_substance(report),
             "the 2026-11-14 audit report must be rejected by Tier 1"
         );
+    }
+}
+
+
+/// Backticked spans (paths, symbols) legitimately repeat in an audit report.
+fn strip_code_spans(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_code = false;
+    for c in s.chars() {
+        if c == '`' {
+            in_code = !in_code;
+            continue;
+        }
+        if !in_code {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod code_span_diversity_tests {
+    use super::*;
+
+    #[test]
+    fn repeated_path_citations_are_not_filler() {
+        let sentences = [
+            "evaluate hands the contract conditions to the outcome verifier",
+            "reconnaissance_complete drops write and patch conditions before probing",
+            "infer_contract runs raw inference then merges prose deliverables",
+            "declared criteria mining ignores prose that merely mentions markers",
+            "read only detection scans the objective and the root directive",
+            "belief thresholds apply only when reads or analysis are required",
+            "semantic classification keys off analysis verbs in the objective",
+            "required command extraction binds a contract to one exact command",
+            "scope parsing splits objective criteria root context and lineage",
+            "artifact path extraction needs an explicit write verb in the clause",
+            "negative probes receive a halt only contract instead of reads",
+            "lineage inheritance skips independent rediscovery of source state",
+        ];
+        let mut r = String::new();
+        for s in sentences {
+            r.push_str(&format!(
+                "- `crates/runtime_core/src/completion_engine.rs` {s}.\\n"
+            ));
+        }
+        assert!(has_lexical_substance(&r));
+    }
+
+    #[test]
+    fn true_filler_still_fails() {
+        let r = "the quick brown fox jumps over the lazy dog again. ".repeat(10);
+        assert!(!has_lexical_substance(&r));
     }
 }

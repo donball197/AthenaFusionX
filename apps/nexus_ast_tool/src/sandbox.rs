@@ -26,40 +26,29 @@ pub struct HealSandbox {
 impl HealSandbox {
     pub fn create(target: &Path) -> Result<Self> {
         let canonical = target.canonicalize().unwrap_or_else(|_| target.to_path_buf());
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis();
+        let ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
         let pid = std::process::id();
-        let sandbox_root =
-            std::env::temp_dir().join(format!("nexus_heal_sandbox_{}_{}", pid, ts));
+        let sandbox_root = std::env::temp_dir().join(format!("nexus_heal_sandbox_{}_{}", pid, ts));
         fs::create_dir_all(&sandbox_root)?;
 
         let single_file_mode = canonical.is_file();
         if single_file_mode {
-            let name = canonical
-                .file_name()
-                .ok_or_else(|| anyhow!("Target file has no file name"))?;
+            let name =
+                canonical.file_name().ok_or_else(|| anyhow!("Target file has no file name"))?;
             fs::copy(&canonical, sandbox_root.join(name))?;
         } else {
             copy_dir_filtered(&canonical, &sandbox_root)?;
         }
 
-        Ok(Self {
-            authoritative_root: canonical,
-            sandbox_root,
-            single_file_mode,
-        })
+        Ok(Self { authoritative_root: canonical, sandbox_root, single_file_mode })
     }
 
     pub fn sandbox_path(&self, authoritative_file: &Path) -> Result<PathBuf> {
-        let abs = authoritative_file
-            .canonicalize()
-            .unwrap_or_else(|_| authoritative_file.to_path_buf());
+        let abs =
+            authoritative_file.canonicalize().unwrap_or_else(|_| authoritative_file.to_path_buf());
         if self.single_file_mode {
-            let name = abs
-                .file_name()
-                .ok_or_else(|| anyhow!("File has no name: {}", abs.display()))?;
+            let name =
+                abs.file_name().ok_or_else(|| anyhow!("File has no name: {}", abs.display()))?;
             return Ok(self.sandbox_root.join(name));
         }
         let rel = abs.strip_prefix(&self.authoritative_root).map_err(|_| {
@@ -280,7 +269,13 @@ fn sql_idents(src: &str) -> std::collections::HashSet<String> {
             if kw == "FROM" || kw == "INTO" || kw == "UPDATE" || kw == "JOIN" {
                 let id = w[1].trim_matches(|c: char| !(c.is_alphanumeric() || c == '_'));
                 let first = w[1].chars().next().unwrap_or(' ');
-                if !id.is_empty() && first != '{' && first != ':' && first != '%' && first != '$' && first != '?' {
+                if !id.is_empty()
+                    && first != '{'
+                    && first != ':'
+                    && first != '%'
+                    && first != '$'
+                    && first != '?'
+                {
                     set.insert(id.to_ascii_lowercase());
                 }
             }
@@ -304,15 +299,15 @@ fn run_timed_script(
     script: &str,
     timeout: Duration,
 ) -> Result<(bool, String)> {
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
+    let ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
     let script_path = std::env::temp_dir().join(format!("nexus_poc_{}.{}", ts, ext));
     fs::write(&script_path, script)?;
     if runner == "python3" {
-        let chk = Command::new("python3").args(["-m", "py_compile"]).arg(&script_path)
-            .stdin(Stdio::null()).output()?;
+        let chk = Command::new("python3")
+            .args(["-m", "py_compile"])
+            .arg(&script_path)
+            .stdin(Stdio::null())
+            .output()?;
         if !chk.status.success() {
             let msg = String::from_utf8_lossy(&chk.stderr).trim().to_string();
             if std::env::var("NEXUS_KEEP_POC").is_ok() {
@@ -320,11 +315,16 @@ fn run_timed_script(
             } else {
                 let _ = fs::remove_file(&script_path);
             }
-            return Err(anyhow!("PoC script failed py_compile: {}", msg.lines().last().unwrap_or("")));
+            return Err(anyhow!(
+                "PoC script failed py_compile: {}",
+                msg.lines().last().unwrap_or("")
+            ));
         }
     }
 
-    let child = Command::new(runner).env("PYTHONWARNINGS", "ignore").arg(&script_path)
+    let child = Command::new(runner)
+        .env("PYTHONWARNINGS", "ignore")
+        .arg(&script_path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -347,15 +347,15 @@ fn run_timed_script(
 
     let output = child.wait_with_output()?;
     if !output.status.success() && std::env::var("NEXUS_KEEP_POC").is_ok() {
-        eprintln!("[poc kept] {}\n[poc stderr]\n{}", script_path.display(), String::from_utf8_lossy(&output.stderr));
+        eprintln!(
+            "[poc kept] {}\n[poc stderr]\n{}",
+            script_path.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
     } else {
         let _ = fs::remove_file(&script_path);
     }
-    let err_tail = String::from_utf8_lossy(&output.stderr)
-        .lines()
-        .last()
-        .unwrap_or("")
-        .to_string();
+    let err_tail = String::from_utf8_lossy(&output.stderr).lines().last().unwrap_or("").to_string();
     Ok((output.status.success(), err_tail))
 }
 
@@ -365,10 +365,7 @@ mod tests {
 
     #[test]
     fn sandbox_isolates_and_promotes_only_verified_files() {
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
+        let ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
         let auth = std::env::temp_dir().join(format!("nexus_sb_test_{}", ts));
         fs::create_dir_all(&auth).unwrap();
         let target = auth.join("app.py");

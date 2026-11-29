@@ -75,18 +75,15 @@ impl CallGraphIndex {
                     continue;
                 };
                 let (ref path, ref source, lang) = files[f.file_idx];
-                let Some(func_node) = tree
-                    .root_node()
-                    .descendant_for_byte_range(f.start_byte, f.end_byte)
+                let Some(func_node) =
+                    tree.root_node().descendant_for_byte_range(f.start_byte, f.end_byte)
                 else {
                     continue;
                 };
 
                 let (has_callers, raw_seeds) = index.seeds_for(&f.name);
-                let simple_seeds: Vec<(usize, TaintSource, Vec<String>)> = raw_seeds
-                    .iter()
-                    .map(|s| (s.param_index, s.source, s.trace.clone()))
-                    .collect();
+                let simple_seeds: Vec<(usize, TaintSource, Vec<String>)> =
+                    raw_seeds.iter().map(|s| (s.param_index, s.source, s.trace.clone())).collect();
 
                 let mut analyzer = TaintAnalyzer::new(source, lang);
                 analyzer.analyze_function_with_callers(
@@ -118,8 +115,7 @@ impl CallGraphIndex {
                         if !report.tainted {
                             continue;
                         }
-                        let edge_key =
-                            (callee_name.clone(), arg_idx, path.clone(), call_line);
+                        let edge_key = (callee_name.clone(), arg_idx, path.clone(), call_line);
                         if !seen_edges.insert(edge_key) {
                             continue;
                         }
@@ -147,16 +143,14 @@ impl CallGraphIndex {
                             ),
                         };
 
-                        index
-                            .caller_seeds
-                            .entry(callee_name.clone())
-                            .or_default()
-                            .push(CallerSeed {
+                        index.caller_seeds.entry(callee_name.clone()).or_default().push(
+                            CallerSeed {
                                 param_index: arg_idx,
                                 source: report.source.unwrap_or(TaintSource::Unknown),
                                 trace,
                                 caller_step,
-                            });
+                            },
+                        );
                         changed = true;
                     }
                 }
@@ -183,12 +177,7 @@ pub fn enclosing_function_name(func_node: Node, source: &str) -> Option<String> 
     extract_function_name(func_node, source)
 }
 
-fn collect_functions(
-    node: Node,
-    source: &str,
-    file_idx: usize,
-    out: &mut Vec<FunctionEntry>,
-) {
+fn collect_functions(node: Node, source: &str, file_idx: usize, out: &mut Vec<FunctionEntry>) {
     if is_function_node(node.kind()) {
         if let Some(name) = extract_function_name(node, source) {
             out.push(FunctionEntry {
@@ -253,10 +242,7 @@ fn extract_callee_name(call_node: Node, source: &str) -> Option<String> {
         .child_by_field_name("function")
         .or_else(|| call_node.child_by_field_name("name"))?;
     let raw = source.get(func_part.byte_range())?.trim();
-    let last = raw
-        .rsplit(|c: char| c == '.' || c == ':' || c == '>')
-        .next()?
-        .trim();
+    let last = raw.rsplit(|c: char| c == '.' || c == ':' || c == '>').next()?.trim();
     if last.is_empty() || !last.chars().all(|c| c.is_alphanumeric() || c == '_') {
         None
     } else {
@@ -269,10 +255,7 @@ fn extract_call_arguments<'a>(call_node: Node<'a>) -> Vec<Node<'a>> {
         return Vec::new();
     };
     let mut cursor = args_node.walk();
-    args_node
-        .named_children(&mut cursor)
-        .filter(|n| n.kind() != "comment")
-        .collect()
+    args_node.named_children(&mut cursor).filter(|n| n.kind() != "comment").collect()
 }
 
 #[cfg(test)]

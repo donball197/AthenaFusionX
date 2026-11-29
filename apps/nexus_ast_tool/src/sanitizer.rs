@@ -65,9 +65,7 @@ pub fn sanitize_model_patch(raw_response: &str, is_php: bool) -> String {
     // If the patch ends with an `if (...) {` header on its final line, trim trailing `{` so it splices cleanly before an existing `{`
     let trimmed_end = result.trim_end();
     let last_line = trimmed_end.lines().last().unwrap_or("");
-    if (last_line.contains("if (")
-        || last_line.contains("if(!")
-        || last_line.contains("if (!"))
+    if (last_line.contains("if (") || last_line.contains("if(!") || last_line.contains("if (!"))
         && trimmed_end.ends_with('{')
     {
         result = trimmed_end.trim_end_matches('{').trim_end().to_string();
