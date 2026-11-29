@@ -150,7 +150,7 @@ pub(crate) fn extract_required_command(objective: &str) -> Option<String> {
             }
         }
         let first = body.split_whitespace().next().unwrap_or("");
-        if RAW_LEADERS.iter().any(|b| first == *b) {
+        if RAW_LEADERS.contains(&first) {
             let line = take_balanced_lines(body);
             // Trailing prose ("cargo check --workspace, and record ...") is an
             // instruction about the report, not part of the command. The cut is

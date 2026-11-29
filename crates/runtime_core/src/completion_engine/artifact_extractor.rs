@@ -62,7 +62,7 @@ fn is_negated_action(tokens: &[&str], clause_start: usize, action_index: usize) 
 }
 
 fn ends_clause(token: &str) -> bool {
-    let token = token.trim_end_matches(|c: char| matches!(c, '"' | '\'' | ')' | ']' | '}'));
+    let token = token.trim_end_matches(['"', '\'', ')', ']', '}']);
 
     token.ends_with(';') || token.ends_with('.') || token.ends_with('!') || token.ends_with('?')
 }
