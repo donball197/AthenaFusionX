@@ -256,7 +256,23 @@ pub(crate) fn is_read_only_safe_command(cmd: &str) -> bool {
     }
 
     for seg in &segments {
-        let toks: Vec<String> = seg.split_whitespace().map(norm).collect();
+        let mut toks: Vec<String> = seg.split_whitespace().map(norm).collect();
+        // Header-only segments carry no command.
+        match toks.first().map(String::as_str) {
+            Some("for") | Some("case") | Some("[") | Some("[[") => continue,
+            Some("fi") | Some("done") | Some("esac") | Some("}") if toks.len() == 1 => continue,
+            _ => {}
+        }
+        // Prefix keywords: strip them, then validate the command that follows.
+        while matches!(
+            toks.first().map(String::as_str),
+            Some("if" | "then" | "else" | "elif" | "do" | "while" | "until" | "!" | "{")
+        ) {
+            toks.remove(0);
+        }
+        if toks.is_empty() || matches!(toks[0].as_str(), "[" | "[[") {
+            continue;
+        }
         let Some(first) = toks.first() else {
             return false;
         };
@@ -793,5 +809,40 @@ mod cargo_gate_tests {
         assert!(!ok("cargo install foo"));
         assert!(!ok("cargo check --config build.rustc-wrapper=\"x\""));
         assert!(!ok("cargo check --target-dir /tmp/x"));
+    }
+}
+
+
+#[cfg(test)]
+mod shell_control_flow_tests {
+    use super::is_read_only_safe_command as safe;
+
+    #[test]
+    fn for_loop_with_readonly_body_is_safe() {
+        assert!(safe(
+            r#"for f in a.rs b.rs; do echo "=== $f ==="; if [ -f "$f" ]; then wc -l "$f"; else echo ABSENT; fi; done"#
+        ));
+    }
+    #[test]
+    fn if_else_with_readonly_bodies_is_safe() {
+        assert!(safe("if [ -f x ]; then cat x; else echo missing; fi"));
+    }
+    #[test]
+    fn nested_control_flow_is_safe() {
+        assert!(safe("for f in a b; do if [ -f $f ]; then head -5 $f; fi; done"));
+    }
+    #[test]
+    fn mutation_in_loop_body_is_rejected() {
+        assert!(!safe("for f in *.rs; do rm $f; done"));
+        assert!(!safe("if [ -f x ]; then rm x; fi"));
+        assert!(!safe("if [ -f x ]; then cat x; else rm x; fi"));
+        assert!(!safe("while true; do rm x; done"));
+        assert!(!safe("! rm x"));
+        assert!(!safe("{ rm x; }"));
+    }
+    #[test]
+    fn redirects_and_substitution_inside_loops_are_rejected() {
+        assert!(!safe("for f in a; do echo x > $f; done"));
+        assert!(!safe("for f in a; do echo $(id); done"));
     }
 }
