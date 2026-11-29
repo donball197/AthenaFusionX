@@ -39,13 +39,6 @@ pub(crate) fn any_word_unnegated(text: &str, words: &[&str]) -> bool {
     words.iter().any(|w| has_word_unnegated(text, w))
 }
 
-/// Return true when completion requires a semantic conclusion rather than
-/// merely proving that a physical/tool action occurred.
-///
-/// This is intentionally centralized because the same classification must
-/// govern every terminal-completion shortcut in the cortical loop. Physical
-/// evidence such as READ_OK, SEARCH_CODE_OK, or HALT is not itself proof that
-/// an analysis objective was satisfied.
 /// Return the single Rust source path named by a structural-analysis
 /// objective. Structural classification is intentionally narrow: this is
 /// only an acquisition-shape helper and does not authorize completion.
@@ -88,6 +81,13 @@ pub(crate) fn structural_analysis_target(objective: &str) -> Option<String> {
     }
 }
 
+/// Return true when completion requires a semantic conclusion rather than
+/// merely proving that a physical/tool action occurred.
+///
+/// This is intentionally centralized because the same classification must
+/// govern every terminal-completion shortcut in the cortical loop. Physical
+/// evidence such as READ_OK, SEARCH_CODE_OK, or HALT is not itself proof that
+/// an analysis objective was satisfied.
 pub(crate) fn requires_semantic_verification(objective: &str) -> bool {
     /// Replaces file-name tokens ("report.py", "data.json", "src/lib.rs")
     /// with spaces. `any_word_unnegated` splits on punctuation, so a file
@@ -202,11 +202,6 @@ pub(crate) fn requires_semantic_verification(objective: &str) -> bool {
     )
 }
 
-/// Recognize a read-only request for actual host metrics.
-///
-/// These observations are physical runtime state, not source-code analysis.
-/// Keep this intentionally conjunctive so ordinary mentions of one metric
-/// do not force shell execution.
 /// Recognize a node whose objective explicitly requires inherited DAG
 /// evidence instead of independently re-querying the source state.
 pub(crate) fn is_lineage_inherit_only_objective(objective: &str) -> bool {
@@ -230,6 +225,11 @@ pub(crate) fn is_lineage_inherit_only_objective(objective: &str) -> bool {
     has_dependency && has_inherited_result && forbids_rediscovery
 }
 
+/// Recognize a read-only request for actual host metrics.
+///
+/// These observations are physical runtime state, not source-code analysis.
+/// Keep this intentionally conjunctive so ordinary mentions of one metric
+/// do not force shell execution.
 pub(crate) fn is_host_observation_objective(objective: &str) -> bool {
     let text = objective.to_lowercase();
 
