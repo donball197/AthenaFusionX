@@ -1312,7 +1312,7 @@ pub(crate) fn condense_critic_evidence(evidence: &str) -> String {
         std::collections::HashMap::new();
 
     for (idx, span) in reads.iter().enumerate() {
-        let re_read = reads[idx + 1..].iter().any(|later| later.key == span.key);
+        let re_read = reads[idx + 1..].iter().any(|later| later.key == span.key && later.end > later.start + 1);
         let rewritten = last_write.get(&span.key).is_some_and(|w| *w > span.start);
         if re_read || rewritten {
             elide.insert(
