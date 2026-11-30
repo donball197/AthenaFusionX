@@ -397,7 +397,8 @@ impl CorticalLoop {
                 cmd
             ));
             format!("execute_command:{}", cmd)
-        } else if session.contract.is_mutation_task
+        } else if (session.contract.is_mutation_task
+            || !session.contract.required_artifact_paths.is_empty())
             && unwritten_targets.is_empty()
             && crate::evidence_markers::has_mutation_marker(&session.local_evidence)
             && !session.contract.required_artifact_paths.is_empty()
@@ -416,7 +417,8 @@ impl CorticalLoop {
                 "\n[NODE PHASE] All required reads and writes are already evidenced. The required next action is `halt` with a complete summary of THIS node's findings.\n",
             );
             "halt".to_string()
-        } else if session.contract.is_mutation_task
+        } else if (session.contract.is_mutation_task
+            || !session.contract.required_artifact_paths.is_empty())
             && unwritten_targets.is_empty()
             && crate::evidence_markers::has_mutation_marker(&session.local_evidence)
             && !session.contract.required_artifact_paths.is_empty()
@@ -489,7 +491,8 @@ impl CorticalLoop {
                 ));
             }
             format!("write_file:{}", target)
-        } else if session.contract.is_mutation_task
+        } else if (session.contract.is_mutation_task
+            || !session.contract.required_artifact_paths.is_empty())
             && unwritten_targets.is_empty()
             && crate::evidence_markers::has_mutation_marker(&session.local_evidence)
             && !halt_rejected_since_last_write(&session.local_evidence)
@@ -541,7 +544,7 @@ impl CorticalLoop {
             );
             strategy
         } else if session.coverage.coverage_pct() >= 99.9
-            && (session.contract.read_only
+            && ((session.contract.read_only && unwritten_targets.is_empty())
                 || (unwritten_targets.is_empty()
                     && (!session.contract.is_mutation_task
                         || !session.contract.required_artifact_paths.is_empty())))
@@ -674,8 +677,11 @@ impl CorticalLoop {
         // parser to terminate the field at a source-derived delimiter
         // (e.g. `","reasoning":`) — a 2700-byte stub that was structurally
         // broken every time.
+        let requires_structured_deliverable =
+            crate::completion_engine::requires_semantic_verification(&session.contract.objective)
+                || !deliverable_contract_defects(&session.contract.objective, "").is_empty();
         let enhanced_mission = if (write_phase_ready || active_strategy.starts_with("write_file:"))
-            && crate::completion_engine::requires_semantic_verification(&session.contract.objective)
+            && requires_structured_deliverable
         {
             let deliverable = session
                 .contract
@@ -684,7 +690,7 @@ impl CorticalLoop {
                 .map(|a| a.path.as_str())
                 .unwrap_or("the deliverable");
             format!(
-                "{}\n\n[WRITE PHASE REQUIREMENTS]\nWrite the report to `{}` in ONE write_file call.\nRULES:\n- Follow any length the mission specifies; otherwise stay concise (300-450 words).\n- Finish every sentence and close every section; never end mid-expression.\n- Prose and bullets only. NO code blocks and NO multi-line code excerpts.\n- NEVER put double quotes (\") inside the report content (use backticks or single quotes instead; unescaped double quotes truncate the tool call).\n- Reference functions by name in backticks only; do NOT quote function bodies.\n- Do NOT include evidence markers like [READ_OK] in the report body.\n- Cite only symbols and line numbers that appear in the evidence you have read.\n",
+                "{}\n\n[WRITE PHASE REQUIREMENTS]\nWrite the report to `{}` in ONE write_file call.\nRULES:\n- TARGET LENGTH: Keep the entire report dense and concise (2,500-5,500 bytes, strictly under 6,500 bytes total). Tool arguments above ~8,000 bytes are truncated by the substrate; use compact bullets instead of wide tables or narrative padding so all sections and END OF REPORT fit in one call.\n- Format as readable multi-line Markdown using \\n newlines between headings, numbered sections, and bullet points (do NOT collapse the report onto a single line).\n- Include every numbered section and exact ending line (such as END OF REPORT) required by the mission.\n- Finish every sentence and close every section; never end mid-expression.\n- Prose and bullets only. NO code blocks and NO multi-line code excerpts.\n- Use backticks (`) for symbols, file paths, markers, and literal phrases (for example: phrases like `anti-redundant-read`); NEVER emit double quotes (\") inside the report prose, as unescaped double quotes truncate JSON tool arguments.\n- Reference functions by name in backticks only; do NOT quote function bodies.\n- Do NOT include evidence markers like [READ_OK] in the report body.\n- Cite only symbols and line numbers that appear in the evidence you have read.\n",
                 enhanced_mission, deliverable,
             )
         } else {
@@ -1131,12 +1137,15 @@ Use the key \"type\" for the action name and put ALL fields at the top level of 
         if let Some(AgentAction::WriteFile { path, content, .. }) = actions.first() {
             let deliverable = path.ends_with(".md") || path.ends_with(".txt");
             if deliverable {
+                let contract_defects =
+                    deliverable_contract_defects(&session.contract.objective, content);
                 let semantic = crate::completion_engine::requires_semantic_verification(
                     &session.contract.objective,
-                );
+                ) || !deliverable_contract_defects(&session.contract.objective, "").is_empty();
                 let (unclosed_fence, truncated_ending, tiny) =
                     deliverable_truncation_flags(content, semantic);
                 let incomplete = unclosed_fence || truncated_ending;
+                let missing_contract = !contract_defects.is_empty();
 
                 // Strip read-file bodies so the gate's own source text
                 // (which contains the literal "[WRITE_TRUNCATION]" marker)
@@ -1150,30 +1159,48 @@ Use the key \"type\" for the action name and put ALL fields at the top level of 
                     .unwrap_or(0);
                 let prior = stripped[since..].matches("[WRITE_TRUNCATION]").count();
 
-                if (incomplete || tiny) && prior < 2 {
-                    let reason = if unclosed_fence {
-                        " and ends inside an unclosed ``` code fence"
-                    } else if truncated_ending {
-                        " and ends mid-structure (dangling punctuation or unbalanced backticks)"
+                if (incomplete || tiny || missing_contract) && prior < 3 {
+                    let mut reasons: Vec<String> = Vec::new();
+                    if unclosed_fence {
+                        reasons.push("ends inside an unclosed ``` code fence".to_string());
+                    }
+                    if truncated_ending {
+                        reasons.push(
+                            "ends mid-structure (dangling word/punctuation or unbalanced backticks)"
+                                .to_string(),
+                        );
+                    }
+                    if tiny {
+                        reasons.push("too short to be a complete report".to_string());
+                    }
+                    reasons.extend(contract_defects.clone());
+                    let reason = format!(" ({})", reasons.join("; "));
+                    let size_hint = if content.len() >= 7000 {
+                        format!(
+                            "CRITICAL: Your draft ({} bytes) hit the ~8,000-byte single tool-call ceiling and was cut off before completing. Trim redundant prose and giant tables by ~40% so the ENTIRE report including END OF REPORT is 3,000-5,500 bytes.\n",
+                            content.len()
+                        )
                     } else {
-                        " (too short to be a complete report)"
+                        String::new()
                     };
                     let obs = format!(
                         "[WRITE_TRUNCATION] write_file `{}` rejected: content is {} bytes{}.\n\
-                         The deliverable must be complete and end cleanly; a mission-mandated terminator such as END OF REPORT is fine.\n\
-                         Re-emit the entire file in one call; you may re-emit the identical content unchanged.\n",
-                        path, content.len(), reason
+                         {}\
+                         The deliverable must include every required section and end cleanly with any mission-mandated terminator (such as END OF REPORT).\n\
+                         Format with Markdown \\n newlines, and use backticks (`) instead of double quotes (\") for literal phrases inside prose so JSON tool arguments do not truncate.\n\
+                         Re-emit the entire file in one call.\n",
+                        path, content.len(), reason, size_hint
                     );
                     self.log(format!(
-                        "\x1b[1;31m>> [WRITE_TRUNCATION]\x1b[0m Rejecting truncated deliverable `{}` ({} bytes, unclosed_fence={}, truncated_ending={}, prior_rejects={})",
-                        path, content.len(), unclosed_fence, truncated_ending, prior
+                        "\x1b[1;31m>> [WRITE_TRUNCATION]\x1b[0m Rejecting incomplete deliverable `{}` ({} bytes, unclosed_fence={}, truncated_ending={}, missing_contract={}, prior_rejects={})",
+                        path, content.len(), unclosed_fence, truncated_ending, missing_contract, prior
                     ));
                     session.local_evidence.push_str(&obs);
                     if let Some(h_id) = session.best_hypothesis_id {
                         Self::decay_hypothesis_belief(session, h_id, 0.05);
                     }
                     return Ok(CortexState::Strategize);
-                } else if incomplete || tiny {
+                } else if incomplete || tiny || missing_contract {
                     // Repeated truncation/stub: try MirrorBridge sidecar if enabled before failing.
                     self.log(format!(
                         "\x1b[1;31m>> [WRITE_TRUNCATION]\x1b[0m Deliverable `{}` still incomplete after {} attempts ({} bytes); attempting mirror delegation.",
@@ -1535,7 +1562,7 @@ fn unconsumed_mirror_delegation_target(evidence: &str) -> Option<String> {
     pending.filter(|path| !path.is_empty())
 }
 
-fn strip_read_bodies_for_markers(evidence: &str) -> String {
+pub(crate) fn strip_read_bodies_for_markers(evidence: &str) -> String {
     let mut out = String::with_capacity(evidence.len());
     let mut in_read_body = false;
     for line in evidence.lines() {
@@ -1667,6 +1694,24 @@ fn active_critic_veto_text(session: &EpistemicSession) -> Option<String> {
 }
 
 pub(crate) fn veto_pivot_strategy(active_strategy: &str, session: &EpistemicSession) -> String {
+    // Once all reconnaissance is complete and a required deliverable is active,
+    // keep `write_file:<target>` forced even after a critic/content veto so
+    // the strategist rewrites the deliverable with defect feedback rather than
+    // pivoting into stale recon loops that never clear `last_critic_rejected_actions`.
+    if let Some(target) = active_strategy.strip_prefix("write_file:") {
+        let is_required_artifact = session.contract.required_artifact_paths.iter().any(|a| {
+            crate::evidence_paths::paths_equivalent(&a.path, target.trim())
+        });
+        if is_required_artifact
+            && crate::completion_engine::SubgoalCompletionEngine::reconnaissance_complete(
+                &session.contract,
+                &session.local_evidence,
+                1.0,
+            )
+        {
+            return active_strategy.to_string();
+        }
+    }
     if session.last_critic_rejected_actions.is_some()
         && crate::tools::schema::native_tool_name_for_strategy(active_strategy).is_some()
     {
@@ -1886,7 +1931,7 @@ fn artifact_rewrite_available(evidence: &str, target: &str) -> bool {
     if target.is_empty() {
         return false;
     }
-    evidence
+    strip_read_bodies_for_markers(evidence)
         .lines()
         .filter(|l| l.trim_start().starts_with("[WRITE_OK]") && l.contains(target))
         .count()
@@ -2533,6 +2578,48 @@ mod veto_pivot_tests {
 }
 
 #[cfg(test)]
+mod batch5_regression_tests {
+    use super::{deliverable_truncation_flags, veto_pivot_strategy};
+    use crate::agent_protocol::AgentAction;
+    use crate::cognition::epistemic_session::EpistemicSession;
+
+    #[test]
+    fn keeps_required_write_file_pinned_after_critic_veto_when_recon_complete() {
+        let mut session = EpistemicSession::new("Read src/lib.rs and write audit.md");
+        session.local_evidence.push_str("[READ_OK] src/lib.rs\nFULL FILE CONTENT:\nfn ok() {}\n");
+        let rejected = AgentAction::WriteFile {
+            _thought_process: None,
+            path: "audit.md".into(),
+            content: "Draft citing `ghost`".into(),
+            reasoning: "draft".into(),
+            confidence: 0.9,
+        };
+        session.last_critic_rejected_actions =
+            Some(vec![crate::cortical::action_identity::action_key(&rejected)]);
+        session.local_evidence.push_str(
+            "\n[CRITIC_VETO] CONTENT CONSISTENCY GATE: report `audit.md` cites unverified symbol `ghost`.\n",
+        );
+
+        assert_eq!(
+            veto_pivot_strategy("write_file:audit.md", &session),
+            "write_file:audit.md"
+        );
+    }
+
+    #[test]
+    fn mid_parenthetical_eg_cutoff_is_flagged_as_truncated() {
+        let content = format!(
+            "# Audit\n\n{}\n3.2 `merge_prose_deliverables` (line 210) adds write targets found in prose (e.g. ",
+            "All required files were read in full and verified against source code. ".repeat(10),
+        );
+        let (fence, ending, tiny) = deliverable_truncation_flags(&content, true);
+        assert!(!fence);
+        assert!(ending, "expected `(e.g. ` cutoff to be flagged as truncated_ending");
+        assert!(!tiny);
+    }
+}
+
+#[cfg(test)]
 mod proposal_sanity_tests {
     use super::proposal_was_malformed;
 
@@ -2764,15 +2851,184 @@ mod parse_fault_tests {
 /// `END OF REPORT`) can never satisfy that list, so two complete
 /// deliverables were rejected as "cut off mid-sentence". The test is now
 /// positive: only tails that dangle mid-structure are flagged.
+fn ends_with_dangling_phrase(tail_lower: &str) -> bool {
+    const DANGLING_PHRASES: &[&str] = &[
+        "like",
+        "such as",
+        "including",
+        "for example",
+        "for instance",
+        "e.g",
+        "i.e",
+        "via",
+        "contains",
+        "cites",
+        "equals",
+    ];
+    DANGLING_PHRASES.iter().any(|p| {
+        if tail_lower == *p {
+            return true;
+        }
+        if let Some(prefix) = tail_lower.strip_suffix(p) {
+            prefix.chars().next_back().is_some_and(|c| c.is_whitespace() || c == '(')
+        } else {
+            false
+        }
+    })
+}
+
 fn deliverable_truncation_flags(content: &str, semantic: bool) -> (bool, bool, bool) {
     let unclosed_fence = content.matches("```").count() % 2 == 1;
     let tail = content.trim_end();
+    let tail_lower = tail.to_ascii_lowercase();
+    let last_line = tail.lines().last().unwrap_or("");
+    let unclosed_last_line_paren = last_line.matches('(').count() > last_line.matches(')').count();
     let dangling_tail = tail.ends_with(['(', '[', '{', ',', ';', ':', '=', '\\'])
         || tail.ends_with("...")
+        || tail_lower.ends_with("e.g.")
+        || tail_lower.ends_with("i.e.")
+        || ends_with_dangling_phrase(&tail_lower)
+        || unclosed_last_line_paren
         || content.matches('`').count() % 2 == 1;
     let truncated_ending = semantic && !tail.is_empty() && dangling_tail;
     let tiny = content.trim().len() < 500 && semantic;
     (unclosed_fence, truncated_ending, tiny)
+}
+
+fn expected_numbered_sections(scoped_objective: &str) -> Vec<(usize, String)> {
+    let lower = scoped_objective.to_ascii_lowercase();
+    if !lower.contains("section") && !lower.contains("exact order") {
+        return Vec::new();
+    }
+    let lines: Vec<&str> = scoped_objective.lines().map(str::trim).collect();
+    let start_idx = lines
+        .iter()
+        .position(|l| {
+            let ll = l.to_ascii_lowercase();
+            ll.contains("section") || ll.contains("exact order")
+        })
+        .unwrap_or(0);
+    let mut best_run: Vec<(usize, String)> = Vec::new();
+    let mut cur_run: Vec<(usize, String)> = Vec::new();
+    let mut expected_num = 1usize;
+
+    for line in &lines[start_idx..] {
+        let prefix = format!("{}. ", expected_num);
+        if let Some(rest) = line.strip_prefix(&prefix) {
+            let label = rest
+                .split([':', '(', ';'])
+                .next()
+                .unwrap_or(rest)
+                .trim()
+                .trim_matches(['*', '`', ' '])
+                .to_string();
+            cur_run.push((expected_num, label));
+            expected_num += 1;
+        } else if !cur_run.is_empty() {
+            if cur_run.len() > best_run.len() {
+                best_run = std::mem::take(&mut cur_run);
+            } else {
+                cur_run.clear();
+            }
+            expected_num = 1;
+            if let Some(rest) = line.strip_prefix("1. ") {
+                let label = rest
+                    .split([':', '(', ';'])
+                    .next()
+                    .unwrap_or(rest)
+                    .trim()
+                    .trim_matches(['*', '`', ' '])
+                    .to_string();
+                cur_run.push((1, label));
+                expected_num = 2;
+            }
+        }
+    }
+    if cur_run.len() > best_run.len() {
+        best_run = cur_run;
+    }
+    if best_run.len() >= 3 {
+        best_run
+    } else {
+        Vec::new()
+    }
+}
+
+fn contains_numbered_section_marker(content_lower: &str, num: usize, label: &str) -> bool {
+    let label_lower = label.trim().to_ascii_lowercase();
+    if label_lower.len() >= 4 && content_lower.contains(&label_lower) {
+        return true;
+    }
+    let needle = format!("{}. ", num);
+    content_lower.match_indices(&needle).any(|(idx, _)| {
+        idx == 0
+            || content_lower[..idx]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_whitespace() || c == '#' || c == '*')
+    })
+}
+
+fn deliverable_contract_defects(objective: &str, content: &str) -> Vec<String> {
+    let mut defects = Vec::new();
+    let scoped = objective
+        .split("\nROOT DIRECTIVE CONTEXT:")
+        .next()
+        .unwrap_or(objective)
+        .split("\nLINEAGE CONTEXT:")
+        .next()
+        .unwrap_or(objective);
+    let scoped_lower = scoped.to_ascii_lowercase();
+    let content_trimmed = content.trim_end();
+
+    for terminator in ["END OF REPORT", "ANALYSIS_OK"] {
+        let mandated = scoped.lines().any(|l| l.trim() == terminator)
+            || (scoped.contains(terminator)
+                && (scoped_lower.contains("exact line")
+                    || scoped_lower.contains("end the file")
+                    || scoped_lower.contains("end with")));
+        if mandated && !content_trimmed.ends_with(terminator) {
+            defects.push(format!(
+                "missing mandated terminator `{}` at end of file",
+                terminator
+            ));
+        }
+    }
+
+    let mut sections = expected_numbered_sections(scoped);
+    if sections.is_empty() {
+        if let Some(root_start) = objective.find("\nROOT DIRECTIVE CONTEXT:") {
+            let root_tail = &objective[root_start + "\nROOT DIRECTIVE CONTEXT:".len()..];
+            let root_part = root_tail.split("\nLINEAGE CONTEXT:").next().unwrap_or(root_tail);
+            let root_sections = expected_numbered_sections(root_part);
+            let root_lower = root_part.to_ascii_lowercase();
+            let shares_deliverable = scoped_lower
+                .split_whitespace()
+                .map(|w| w.trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | ',' | '.' | ';' | ':')))
+                .any(|w| (w.ends_with(".md") || w.ends_with(".txt")) && root_lower.contains(w));
+            if !root_sections.is_empty()
+                && (shares_deliverable
+                    || scoped_lower.contains("synthesize")
+                    || scoped_lower.contains("deliverable")
+                    || scoped_lower.contains("audit report"))
+            {
+                sections = root_sections;
+            }
+        }
+    }
+    if !sections.is_empty() {
+        let content_lower = content.to_ascii_lowercase();
+        let missing: Vec<String> = sections
+            .iter()
+            .filter(|(num, label)| !contains_numbered_section_marker(&content_lower, *num, label))
+            .map(|(num, label)| format!("{}. {}", num, label))
+            .collect();
+        if !missing.is_empty() {
+            defects.push(format!("missing required section(s): {}", missing.join(", ")));
+        }
+    }
+
+    defects
 }
 
 #[cfg(test)]
@@ -2836,6 +3092,35 @@ mod write_truncation_gate_tests {
             deliverable_truncation_flags("done.", false),
             (false, false, false)
         );
+    }
+
+    #[test]
+    fn dangling_phrases_like_cutoff_is_flagged() {
+        let content = long_report("forces a halt when [CRITIC_VETO] contains phrases like ");
+        let (fence, ending, tiny) = deliverable_truncation_flags(&content, true);
+        assert!(!fence);
+        assert!(ending, "expected `phrases like ` cutoff to be flagged");
+        assert!(!tiny);
+    }
+
+    #[test]
+    fn deliverable_contract_defects_catches_missing_sections_and_terminator() {
+        let obj = "Write report to out.md.\nRequired report sections in exact order:\n1. Completion decision functions: details\n2. Evidence flow: details\n3. Bypass paths: details\n4. Verified defects: details\nEnd the file with the exact line:\nEND OF REPORT";
+        let truncated = "1. Completion decision functions: ok\n2. Evidence flow: ok\n3. Bypass paths: stopped at phrases like ";
+        let defects = super::deliverable_contract_defects(obj, truncated);
+        assert!(defects.iter().any(|d| d.contains("END OF REPORT")), "{defects:?}");
+        assert!(defects.iter().any(|d| d.contains("4. Verified defects")), "{defects:?}");
+
+        let complete = "1. Completion decision functions: ok\n2. Evidence flow: ok\n3. Bypass paths: ok\n4. Verified defects: ok\nEND OF REPORT";
+        assert!(super::deliverable_contract_defects(obj, complete).is_empty());
+    }
+
+    #[test]
+    fn deliverable_contract_defects_inherits_numbered_sections_from_root_for_synthesis() {
+        let synth_obj = "Synthesize gathered evidence into mission_01_completion_audit.md. End the file with 'END OF REPORT'.\n\nROOT DIRECTIVE CONTEXT:\nWrite mission_01_completion_audit.md.\nRequired report sections in exact order:\n1. Completion decision functions: details\n2. Evidence flow: details\n3. Bypass paths: details\n4. Verified defects: details\nLINEAGE CONTEXT:\n[READ_OK] x.rs";
+        let missing_sec4 = "1. Completion decision functions: ok\n2. Evidence flow: ok\n3. Bypass paths: ok\nEND OF REPORT";
+        let defects = super::deliverable_contract_defects(synth_obj, missing_sec4);
+        assert!(defects.iter().any(|d| d.contains("4. Verified defects")), "{defects:?}");
     }
 }
 

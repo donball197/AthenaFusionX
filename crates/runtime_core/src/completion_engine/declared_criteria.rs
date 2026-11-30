@@ -13,16 +13,60 @@ pub(crate) fn extract_all_named_targets(objective: &str, marker: &str) -> Vec<St
     let mut search_from = 0usize;
     while let Some(rel) = objective[search_from..].find(marker) {
         let pos = search_from + rel;
+        let valid_prefix = pos == 0
+            || objective[..pos]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_alphanumeric() && c != '_' && c != '`');
         let remainder = &objective[pos + marker.len()..];
-        if let Some(line) = remainder.lines().next() {
-            let target = line.trim().trim_matches('`').trim_matches('"');
-            if !target.is_empty() && !out.iter().any(|t| t == target) {
-                out.push(target.to_string());
+        if valid_prefix {
+            if let Some(raw_line) = remainder.lines().next() {
+                // Stop before another `_OK:` marker sharing the same line.
+                let mut end = raw_line.len();
+                let mut offset = 0usize;
+                for tok in raw_line.split_whitespace() {
+                    if let Some(found) = raw_line[offset..].find(tok) {
+                        let tok_start = offset + found;
+                        if tok_start > 0 && tok.contains("_OK:") {
+                            end = tok_start;
+                            break;
+                        }
+                        offset = tok_start + tok.len();
+                    }
+                }
+                let target = raw_line[..end].trim().trim_matches('`').trim_matches('"');
+                if !target.is_empty() && !out.iter().any(|t| t == target) {
+                    out.push(target.to_string());
+                }
             }
         }
         search_from = pos + marker.len();
     }
     out
+}
+
+pub(super) fn has_declared_bare_marker(
+    criteria_text: &str,
+    marker: &str,
+    has_criteria_header: bool,
+) -> bool {
+    if has_criteria_header {
+        return criteria_text.contains(marker);
+    }
+
+    // Without a criteria header, `criteria_text` is the full prompt prose.
+    // Only treat a bare marker (CMD_OK, ANALYSIS_OK, etc.) as a declared
+    // condition when it appears on its own marker line, not backticked or
+    // discussed inside a prose sentence.
+    criteria_text.lines().any(|line| {
+        let trimmed = line.trim();
+        let item = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .unwrap_or(trimmed)
+            .trim();
+        item == marker || item.strip_prefix(marker).is_some_and(|rest| rest.starts_with(':'))
+    })
 }
 
 pub(super) fn detect_read_only(text: &str) -> bool {
@@ -58,6 +102,7 @@ pub(super) fn declared_criteria_contract(
     criteria_text: &str,
     full_text: &str,
     read_only: bool,
+    has_criteria_header: bool,
 ) -> Option<SubgoalContract> {
     let mut conditions: Vec<CompletionCondition> = Vec::new();
     let mut required_artifact_paths: Vec<ArtifactSpec> = Vec::new();
@@ -141,20 +186,17 @@ pub(super) fn declared_criteria_contract(
         conditions.push(CompletionCondition::SearchCheckedAcquired { target });
     }
 
-    if criteria_text.contains("SEARCH_MEMORY_OK") {
+    if has_declared_bare_marker(criteria_text, "SEARCH_MEMORY_OK", has_criteria_header) {
         conditions.push(CompletionCondition::SearchMemoryMarkerAcquired);
     }
 
-    if criteria_text.contains("DAG_LINEAGE_OK")
+    if has_declared_bare_marker(criteria_text, "DAG_LINEAGE_OK", has_criteria_header)
         || criteria_text.contains("LINEAGE MODE: INHERIT_ONLY")
     {
         conditions.push(CompletionCondition::LineageEvidenceAcquired);
     }
 
-    if let Some(pos) = criteria_text.find("READ_FUNCTION_OK:") {
-        let remainder = &criteria_text[pos + "READ_FUNCTION_OK:".len()..];
-        let target =
-            remainder.lines().next().unwrap_or("").trim().trim_matches('`').trim_matches('"');
+    for target in extract_all_named_targets(criteria_text, "READ_FUNCTION_OK:") {
         let mut parts = target.splitn(2, ':');
         let path = parts.next().unwrap_or("").trim().to_string();
         let function_name = parts.next().unwrap_or("").trim().to_string();
@@ -164,7 +206,7 @@ pub(super) fn declared_criteria_contract(
         }
     }
 
-    if criteria_text.contains("CMD_OK") {
+    if has_declared_bare_marker(criteria_text, "CMD_OK", has_criteria_header) {
         if let Some(command) = extract_required_command(full_text) {
             conditions.push(CompletionCondition::CommandExecutionVerified { command });
         } else {
@@ -230,7 +272,8 @@ pub(super) fn declared_criteria_contract(
     // code exists at the target. Only the checked form needs the
     // additional constraint.
     let has_analysis_signal =
-        criteria_text.contains("ANALYSIS_OK") || requires_semantic_verification(full_text);
+        has_declared_bare_marker(criteria_text, "ANALYSIS_OK", has_criteria_header)
+            || requires_semantic_verification(full_text);
     let has_checked_search = criteria_text.contains("SEARCH_CHECKED_OK:");
     let has_explicit_read_or_positive_search = conditions.iter().any(|c| {
         matches!(
@@ -258,7 +301,7 @@ pub(super) fn declared_criteria_contract(
     // other criteria it carries. Without this, a SEARCH_CHECKED_OK +
     // ANALYSIS_OK node can satisfy its physical criteria and terminate
     // without emitting the report its objective asked for.
-    if criteria_text.contains("ANALYSIS_OK")
+    if has_declared_bare_marker(criteria_text, "ANALYSIS_OK", has_criteria_header)
         && !conditions.iter().any(|c| matches!(c, CompletionCondition::HaltDelivered))
     {
         conditions.push(CompletionCondition::HaltDelivered);

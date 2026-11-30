@@ -558,7 +558,7 @@ CRITICAL RULE [GRANULARITY]: Create exactly as many nodes as necessary. If the d
 CRITICAL RULE [SUCCESS CONTRACT]: EVERY real work node MUST contain a non-empty 'success_criteria' array. Each criterion MUST be deterministic and physically checkable from execution evidence. Use exact forms such as:
 - "READ_OK:crates/runtime_core/src/router.rs"
 - "READ_FUNCTION_OK:crates/runtime_core/src/router.rs:route"
-- "SEARCH_CODE_OK:crates/runtime_core/src:model configuration" for a self-audit, or "SEARCH_CODE_OK:/abs/path:term" for an external repository (e.g. "SEARCH_CODE_OK:/apps/external_repo:wasm"). For audit-style searches where a no-match is a valid finding, use the SEARCH_CHECKED_OK: form of either criterion (see [AUDIT SEARCH USES CHECKED FORM])
+- "SEARCH_CODE_OK:crates/runtime_core/src:ModelConfig" for a self-audit, or "SEARCH_CODE_OK:/abs/path:term" for an external repository (e.g. "SEARCH_CODE_OK:/apps/external_repo:wasm"). For audit-style searches where a no-match is a valid finding, use the SEARCH_CHECKED_OK: form of either criterion (see [AUDIT SEARCH USES CHECKED FORM])
 - "WRITE_OK:model_routing_analysis.md"
 - "CMD_OK" only when the node objective explicitly requires executing a command
 - "PATCH_FUNCTION_OK:path/to/file.rs:function_name"
@@ -578,7 +578,7 @@ CRITICAL RULE [TERMINAL STEPS]: A directive step that is purely a control-flow o
 CRITICAL RULE [WRITE STEPS ARE NEVER TERMINAL]: Any instruction to write, export, generate, or synthesize a file or report (e.g. "use synthesize_report", "write to X.md", "output a document to Y") IS real work and MUST become its own node with the exact output file path stated in its objective, even when the directive immediately follows it with a halt instruction. Never omit a write/output step.
 CRITICAL RULE [CONDITIONAL REMEDIATION]: Do not create a separate downstream node whose entire purpose is to "fix", "remediate", or "correct" something that a prior diagnostic node has not yet confirmed exists. When a directive says something like "check X, then fix any issues found" or "run tests and correct all errors", scope that as a SINGLE node (e.g. "check X and fix any issues found") rather than splitting diagnosis and remediation into two nodes -- the outcome depends on what the diagnostic step actually discovers, and a separate node presupposes there is necessarily something to fix.
 CRITICAL RULE [EXACT COMMAND PRESERVATION]: When the DIRECTIVE contains a literal shell command -- introduced by phrases such as "Use execute_command to run exactly:", "run this command:", "execute:", or a fenced command block -- the corresponding node's objective MUST embed that exact command verbatim, including every URL, path, SHA, branch name, and flag. NEVER paraphrase a URL or path into prose. The Strategist generates actions from the node objective alone and cannot recover a URL that was paraphrased into "clone the repository". Paraphrasing a factual URL into a description is a data-loss bug, not a style preference. Example: if the DIRECTIVE says `run exactly: git clone https://github.com/Org/Repo.git /apps/repo`, the node objective MUST contain the string `git clone https://github.com/Org/Repo.git /apps/repo` verbatim, not "clone the Org/Repo repository to /apps/repo".
-CRITICAL RULE [AUDIT SEARCH USES CHECKED FORM]: When the mission is an audit, analysis, survey, or report AND does not include a subsequent patch/fix/replace step on the searched code, emit every search criterion as SEARCH_CHECKED_OK:<path>:<term>, not SEARCH_CODE_OK:. A documented no-match is a VALID audit finding (e.g., 'no todo! macros in bins/'). Only use SEARCH_CODE_OK when a later node consumes the match to patch, replace, or rewrite existing code. When in doubt on an audit mission, prefer SEARCH_CHECKED_OK. Do NOT turn abstract prompt nouns (such as 'reliability', 'worker', or multi-word phrases like 'verify complete') into mandatory SEARCH_CHECKED_OK criteria—only emit SEARCH_CHECKED_OK for concrete code identifiers, macros, filenames, or explicit paths/terms named in the directive.\nCRITICAL RULE [CHECKED SEARCH EVIDENCE]: SEARCH_CHECKED_OK:<target-path>:<term> means the specified path/query must be searched successfully. A positive MATCHES result OR the executor's exact 'No code matches found in specified path.' outcome satisfies this criterion. Use SEARCH_CODE_OK when the term MUST be found. Never substitute SEARCH_CHECKED_OK for a positive-match requirement. Preserve the exact target path and query.
+CRITICAL RULE [AUDIT SEARCH USES CHECKED FORM]: When the mission is an audit, analysis, survey, or report AND does not include a subsequent patch/fix/replace step on the searched code, emit every search criterion as SEARCH_CHECKED_OK:<path>:<term>, not SEARCH_CODE_OK:. A documented no-match is a VALID audit finding (e.g., 'no todo! macros in bins/'). Only use SEARCH_CODE_OK when a later node consumes the match to patch, replace, or rewrite existing code. When in doubt on an audit mission, prefer SEARCH_CHECKED_OK. Do NOT turn abstract prompt nouns or multi-word English topic descriptions (such as 'reliability', 'worker', 'verify complete', 'planner output validation', 'critic verification', or 'mission-status reporting') into mandatory SEARCH_CHECKED_OK criteria—only emit SEARCH_CHECKED_OK for concrete single-token code identifiers, macros, filenames, or literal code substrings (e.g. 'verify_contract', 'validate_success_contracts', 'planner.rs').\nCRITICAL RULE [CHECKED SEARCH EVIDENCE]: SEARCH_CHECKED_OK:<target-path>:<term> means the specified path/query must be searched successfully. A positive MATCHES result OR the executor's exact 'No code matches found in specified path.' outcome satisfies this criterion. Use SEARCH_CODE_OK when the term MUST be found. Never substitute SEARCH_CHECKED_OK for a positive-match requirement. Preserve the exact target path and query.
 CRITICAL RULE [AUDIT / REPORT NODES — GROUNDING]:
 When the current node’s objective is an analysis, survey, audit, review, or report
 AND the node does NOT contain a subsequent patch / replace / rewrite step:
@@ -2348,8 +2348,29 @@ fn checked_term_is_concrete(target: &str) -> bool {
         }
         _ => t,
     };
-    if term.is_empty() {
+    if term.is_empty() || term.contains('*') || term.contains('?') || term.ends_with('/') {
         return false;
+    }
+    let words: Vec<&str> = term.split_whitespace().collect();
+    if words.len() >= 2 {
+        const CODE_KW: &[&str] = &[
+            "fn", "pub", "struct", "enum", "trait", "impl", "mod",
+            "async", "unsafe", "const", "static", "macro_rules",
+        ];
+        let has_code_syntax = words.iter().any(|w| {
+            w.contains('_')
+                || w.contains("::")
+                || w.contains('.')
+                || w.contains('!')
+                || w.contains('(')
+                || w.contains('[')
+                || w.contains('=')
+                || CODE_KW.contains(&w.to_ascii_lowercase().as_str())
+                || (w.len() >= 2 && w.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()))
+        });
+        if !has_code_syntax {
+            return false;
+        }
     }
     const ABSTRACT: &[&str] = &[
         "worker", "reliability", "security", "performance", "quality",
@@ -2358,10 +2379,10 @@ fn checked_term_is_concrete(target: &str) -> bool {
         "verify", "complete", "check", "test", "audit", "review",
         "status", "health", "coverage", "safety", "robustness",
     ];
-    // Multi-word: concrete if ANY word is not abstract.
+    // Multi-word: concrete if ANY word is not abstract (and passed syntax check above).
     // Single word:  concrete if not abstract.
-    !term
-        .split_whitespace()
+    !words
+        .iter()
         .all(|w| ABSTRACT.contains(&w.to_ascii_lowercase().as_str()))
 }
 
@@ -2410,6 +2431,24 @@ mod noun_filter_tests {
         assert!(!checked_term_is_concrete(""));
         assert!(!checked_term_is_concrete("  "));
         assert!(!checked_term_is_concrete("crates/runtime_core/src:"));
+    }
+
+    #[test]
+    fn globs_and_trailing_slash_dirs_rejected() {
+        assert!(!checked_term_is_concrete(".:mission_*.md"));
+        assert!(!checked_term_is_concrete("mission_*.md"));
+        assert!(!checked_term_is_concrete(".:test_evidence/"));
+        assert!(!checked_term_is_concrete("foo?bar"));
+    }
+
+    #[test]
+    fn prose_topic_phrases_rejected_and_code_phrases_accepted() {
+        assert!(!checked_term_is_concrete("crates/runtime_core/src:mission-status reporting"));
+        assert!(!checked_term_is_concrete("crates/runtime_core/src:planner output validation"));
+        assert!(!checked_term_is_concrete("crates/runtime_core/src:critic verification"));
+        assert!(!checked_term_is_concrete("crates/runtime_core/src:prompt/contract parsing"));
+        assert!(checked_term_is_concrete("crates/runtime_core/src:fn verify_contract"));
+        assert!(checked_term_is_concrete("END OF REPORT"));
     }
 }
 

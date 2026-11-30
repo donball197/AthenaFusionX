@@ -276,6 +276,102 @@ mod unsupported_absence_tests {
 /// When `allow_objective_corpus` is true (zero-recon synthesis tasks with no
 /// read/search/command criteria), symbols named directly in `objective` are
 /// also permitted; fabricated symbols absent from both are still rejected.
+/// Count distinct source symbols in `text` that are verified (present) in
+/// `corpus`. Extracts both backticked names and plain-text code-like
+/// identifiers (snake_case, CamelCase, module::path). Framework markers
+/// and CLI tool names are excluded via `is_grounding_skip_token`.
+///
+/// The halt pre-gate previously counted only backticked names, so a
+/// well-reasoned halt that named `validate_success_contracts` and
+/// `TaskGraph` without backticks was rejected as "0 verified symbols".
+/// Standalone count for callers that need just the number. The inline
+/// extraction in `report_defects` is the primary fix; this helper is used
+/// by integration tests and future callers.
+#[allow(dead_code)]
+pub fn count_verified_symbols(text: &str, corpus: &str) -> usize {
+    use std::collections::HashSet;
+    let mut verified: HashSet<String> = HashSet::new();
+
+    // 1. Backticked names (existing extraction behaviour)
+    let mut segments = text.split('`');
+    while let Some(_before) = segments.next() {
+        if let Some(name) = segments.next() {
+            let name = name.trim();
+            if name.len() >= 3 && !is_grounding_skip_token(name) && corpus.contains(name) {
+                verified.insert(name.to_string());
+            }
+        }
+    }
+
+    // 2. Plain-text code-like identifiers
+    for token in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':')) {
+        let t = token.trim_matches(':');
+        if t.len() >= 4
+            && is_code_identifier(t)
+            && !is_grounding_skip_token(t)
+            && symbol_in_corpus(corpus, t)
+        {
+            verified.insert(t.to_string());
+        }
+    }
+
+    verified.len()
+}
+
+/// True for snake_case (contains `_`), `module::path`, or CamelCase
+/// (2+ uppercase, 1+ lowercase). Filters out ordinary English words.
+#[allow(dead_code)]
+fn is_code_identifier(s: &str) -> bool {
+    if s.contains('_') && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return true;
+    }
+    if s.contains("::") {
+        return true;
+    }
+    let upper = s.chars().filter(|c| c.is_ascii_uppercase()).count();
+    let lower = s.chars().filter(|c| c.is_ascii_lowercase()).count();
+    upper >= 2 && lower >= 1 && s.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+/// Check corpus for the full name; for `Type::method` also accept the
+/// type portion alone (the method may not appear verbatim in evidence).
+#[allow(dead_code)]
+fn symbol_in_corpus(corpus: &str, name: &str) -> bool {
+    if corpus.contains(name) {
+        return true;
+    }
+    if let Some(first) = name.split("::").next() {
+        return first != name && corpus.contains(first);
+    }
+    false
+}
+
+#[cfg(test)]
+mod count_verified_symbols_tests {
+    use super::count_verified_symbols;
+
+    #[test]
+    fn accepts_plain_text_identifiers() {
+        let corpus = "pub fn validate_success_contracts() {}\npub struct TaskGraph {}\n";
+        let text = "ROOT_CAUSE: The `validate_success_contracts` function in TaskGraph nodes.";
+        assert!(count_verified_symbols(text, corpus) >= 2);
+    }
+
+    #[test]
+    fn excludes_framework_markers() {
+        let corpus = "[WRITE_OK] file.md\n[CMD_OK] Command: echo\n";
+        let text = "Evidence includes WRITE_OK and CMD_OK markers.";
+        assert_eq!(count_verified_symbols(text, corpus), 0);
+    }
+
+    #[test]
+    fn counts_module_paths_via_type_name() {
+        let corpus = "pub struct SubgoalCompletionEngine {}\npub fn evaluate() {}\n";
+        let text = "The SubgoalCompletionEngine::evaluate function checks completion.";
+        assert!(count_verified_symbols(text, corpus) >= 1);
+    }
+}
+
 pub fn write_report_unverified_symbols(
     path: &str,
     content: &str,
@@ -1068,7 +1164,15 @@ fn is_grounding_skip_token(name: &str) -> bool {
             | "SEARCH_CODE_OK" | "SEARCH_CHECKED_OK" | "SEARCH_MEMORY_OK"
             | "READ_CHUNK_OK" | "READ_FUNCTION_OK" | "PATCH_FUNCTION_OK"
             | "PATCH_IDEMPOTENT_OK" | "DIFF_PATCH_OK" | "REPLACE_LINES_OK"
+            | "WRITE_NOOP" | "WRITE_ACCEPTED" | "WRITE_CONFORMANCE_FAILED"
+            | "WRITE_TRUNCATION" | "WRITE_TRUNCATION_TERMINAL"
+            | "CRITIC_VETO" | "CRITIC_BYPASS" | "HALT_PRE_GATE"
+            | "HALT_REJECTED" | "HALT_REJECTED_REPORT" | "PARSE_FAULT"
+            | "FACT_OVERRIDE" | "PROTECTED_PATH_GATE"
             | "HALT" | "DAG_LINEAGE_OK" | "ANALYSIS_OK" | "TIMEOUT"
+        // Standard CLI inspection tools legitimately cited in audit reports.
+            | "find" | "grep" | "rg" | "git" | "cargo" | "ls"
+            | "cat" | "sed" | "nl" | "wc" | "head" | "tail"
         // Report section labels.
             | "Scope" | "Summary" | "Evidence" | "Conclusion"
     ) || name.starts_with('_')
@@ -1530,5 +1634,12 @@ mod code_span_diversity_tests {
     fn true_filler_still_fails() {
         let r = "the quick brown fox jumps over the lazy dog again. ".repeat(10);
         assert!(!has_lexical_substance(&r));
+    }
+
+    #[test]
+    fn framework_markers_and_cli_tools_are_not_flagged_as_unverified() {
+        let report = "Flow covers `WRITE_NOOP`, `WRITE_CONFORMANCE_FAILED`, `CRITIC_BYPASS`, `HALT_PRE_GATE`, `PARSE_FAULT`, and `git`/`cargo`/`find` commands; no handling of `WRITE_NOOP` bypasses it.";
+        assert!(unverified_symbols(report, "").is_empty());
+        assert!(unsupported_absence_symbols(report, "", "").is_empty());
     }
 }

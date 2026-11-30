@@ -132,7 +132,17 @@ pub fn action_matches_strategy(strategy: &str, action: &AgentAction) -> bool {
 
                 let path_ok = |p: &str| -> bool {
                     let pt = p.trim();
-                    pt == expected_path
+                    (expected_path_norm == "."
+                        && (pt == "."
+                            || same_path(pt, ".")
+                            || (!pt.split('/').any(|c| c == "..")
+                                && (!pt.starts_with('/')
+                                    || std::env::current_dir().is_ok_and(|cwd| {
+                                        let c = cwd.to_string_lossy();
+                                        let c = c.trim_end_matches('/');
+                                        pt == c || pt.starts_with(&format!("{}/", c))
+                                    })))))
+                        || pt == expected_path
                         || (!expected_path_norm.is_empty()
                             && pt.trim_end_matches('/') == expected_path_norm)
                         || (pt.starts_with(&prefix) && !pt.contains(".."))
@@ -146,13 +156,19 @@ pub fn action_matches_strategy(strategy: &str, action: &AgentAction) -> bool {
                     AgentAction::ReadFile { path, .. } => path_ok(path),
                     AgentAction::ExecuteCommand { command, .. } => {
                         let cmd = command.trim();
-                        let is_inspection_cmd = ["ls ", "ls -", "stat ", "test ", "file "]
-                            .iter()
-                            .any(|verb| cmd.starts_with(verb));
+                        let is_inspection_cmd =
+                            ["ls ", "ls -", "stat ", "test ", "file ", "find "]
+                                .iter()
+                                .any(|verb| cmd.starts_with(verb));
                         let expected_query_lower = expected_query.trim().to_lowercase();
+                        let query_stem = expected_query_lower.trim_end_matches('/');
+                        let path_stem = expected_path.trim().trim_end_matches('/');
                         is_inspection_cmd
                             && (cmd.contains(expected_path)
-                                || cmd.to_lowercase().contains(&expected_query_lower))
+                                || (!path_stem.is_empty() && cmd.contains(path_stem))
+                                || cmd.to_lowercase().contains(&expected_query_lower)
+                                || (!query_stem.is_empty()
+                                    && cmd.to_lowercase().contains(query_stem)))
                     }
                     _ => false,
                 }
@@ -478,5 +494,20 @@ mod action_matches_strategy_tests {
             "execute_command:find X | wc -l and report stdout.",
             &action
         ));
+    }
+
+    #[test]
+    fn dot_search_strategy_matches_cwd_and_find_for_glob() {
+        let cwd = std::env::current_dir().unwrap().to_string_lossy().to_string();
+        let search = act(&format!(
+            r#"[{{"type":"search_code","path":"{}","query":"mission_*.md","reasoning":"t"}}]"#,
+            cwd
+        ));
+        assert!(action_matches_strategy("search_code:.:mission_*.md", &search));
+
+        let find_act = act(
+            r#"[{"type":"execute_command","command":"find /root/AthenaFusionX -maxdepth 1 -name \"mission_*.md\"","reasoning":"t"}]"#,
+        );
+        assert!(action_matches_strategy("search_code:.:mission_*.md", &find_act));
     }
 }

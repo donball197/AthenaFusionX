@@ -646,7 +646,7 @@ impl RoboticExecutor {
                 // Tiny chunks make large-file audits unfinishable, so enforce
                 // a floor and a cap.
                 let start_idx = start_line.saturating_sub(1);
-                let max_lines = max_lines.clamp(250, 400);
+                let max_lines = max_lines.clamp(250, 800);
 
                 if start_idx >= total_lines {
                     return Ok(format!(
@@ -733,6 +733,7 @@ impl RoboticExecutor {
                     "--glob=!audit_out/**",
                     "--glob=!repository_analysis/**",
                     "--glob=!.nexus_snapshots.json",
+                    "--glob=!active_workspace_signatures.txt",
                     "--glob=!*.log",
                     "--glob=!*.bak*",
                 ]);
@@ -766,6 +767,7 @@ impl RoboticExecutor {
                     "--exclude-dir=audit_out",
                     "--exclude-dir=repository_analysis",
                     "--exclude=.nexus_snapshots.json",
+                    "--exclude=active_workspace_signatures.txt",
                     "--exclude=*.log",
                     "--exclude=*.bak*",
                 ]);

@@ -68,6 +68,10 @@ impl<'a> MissionScopes<'a> {
         Self { objective, criteria, root_directive, lineage }
     }
 
+    pub(crate) fn has_criteria_header(&self) -> bool {
+        !std::ptr::eq(self.objective, self.criteria)
+    }
+
     pub(crate) fn inference_text(&self) -> String {
         if std::ptr::eq(self.objective, self.criteria) {
             return self.objective.to_string();

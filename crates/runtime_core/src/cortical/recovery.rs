@@ -1027,20 +1027,30 @@ impl crate::cortical_loop::CorticalLoop {
         // always returns the first unmet path in contract order and overrides
         // the strategist's pivot to a sibling mandated read (observed as
         // telemetry<->thermal thrash across turns 3-13 of the fc32b279 run).
-        if active_strategy.starts_with("search_code:") {
-            let has_unmet_search = session.contract.conditions.iter().any(|c| match c {
+        if let Some(in_flight) = active_strategy.strip_prefix("search_code:") {
+            let in_flight_norm = in_flight.trim();
+            let same_target = |t: &str| {
+                let t = t.trim();
+                t == in_flight_norm || (!t.contains(':') && format!(".:{}", t) == in_flight_norm)
+            };
+            let mandated_unmet = session.contract.conditions.iter().any(|c| match c {
                 CC::SearchCheckedAcquired { target } => {
-                    !crate::evidence_markers::search_checked_satisfied(
-                        &session.local_evidence,
-                        target,
-                    )
+                    same_target(target)
+                        && !crate::evidence_markers::search_checked_satisfied(
+                            &session.local_evidence,
+                            target,
+                        )
                 }
                 CC::SearchTermAcquired { term } => {
-                    !crate::evidence_markers::search_term_satisfied(&session.local_evidence, term)
+                    same_target(term)
+                        && !crate::evidence_markers::search_term_satisfied(
+                            &session.local_evidence,
+                            term,
+                        )
                 }
                 _ => false,
             });
-            if has_unmet_search {
+            if mandated_unmet {
                 return;
             }
         }
@@ -1062,30 +1072,32 @@ impl crate::cortical_loop::CorticalLoop {
         }
         let Some(path) = next_unmet_read(&session.contract.conditions, &session.local_evidence)
         else {
-            if let Some(target) = session.contract.conditions.iter().find_map(|c| match c {
-                CC::SearchCheckedAcquired { target }
-                    if !crate::evidence_markers::search_checked_satisfied(
-                        &session.local_evidence,
-                        target,
-                    ) =>
-                {
-                    Some(target.clone())
+            let stripped_markers =
+                crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence);
+            if let Some(strat) = session.contract.conditions.iter().find_map(|c| {
+                let CC::SearchCheckedAcquired { target } = c else {
+                    return None;
+                };
+                if crate::evidence_markers::search_checked_satisfied(
+                    &session.local_evidence,
+                    target,
+                ) {
+                    return None;
                 }
-                _ => None,
-            }) {
                 let strat = if target.contains(':') {
                     format!("search_code:{}", target)
                 } else {
                     format!("search_code:.:{}", target)
                 };
-                let forced = session
-                    .local_evidence
+                let forced = stripped_markers
                     .lines()
                     .filter(|l| {
                         l.starts_with("[CONTRACT_FIRST_FORCED]") && l.contains(strat.as_str())
                     })
                     .count();
-                if forced < 3 && *active_strategy != strat {
+                (forced < 3).then_some(strat)
+            }) {
+                if *active_strategy != strat {
                     self.log(format!(
                         ">> [CORTEX CONTRACT-FIRST RECON] Mandatory search outstanding; forcing `{}`.",
                         strat

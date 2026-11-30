@@ -83,7 +83,9 @@ impl CorticalLoop {
                         if (*start_line as u64) == (gap_start as u64)
                 );
                 // conformance_guard: never bypass critic after conformance failure
-                if session.local_evidence.contains("[WRITE_CONFORMANCE_FAILED]") {
+                if crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
+                    .contains("[WRITE_CONFORMANCE_FAILED]")
+                {
                     self.log("\x1b[1;33m>> [CRITIC FORCED] Previous write failed conformance; LLM critic review required.\x1b[0m".to_string());
                     // fall through to LLM critic
                 } else if is_next_chunk {
@@ -412,7 +414,10 @@ impl CorticalLoop {
             }
             _ => None,
         };
-        if session.contract.read_only && actions.len() == 1 {
+        if session.contract.read_only
+            && session.contract.required_artifact_paths.is_empty()
+            && actions.len() == 1
+        {
             if let Some(mut defects) = halt_check {
                 // Truncation guard: a report cut off mid-sentence (output token cap)
                 // must not pass on length alone, but raw reasoning-tag fragments at
@@ -523,11 +528,12 @@ impl CorticalLoop {
                         .contains("symbols not found in the file content read")
                     {
                         "[AUTO_HALT_REJECT] [HALT_PRE_GATE_HINT] Your report backticked at least one name that does \
-                         not appear as a whole word in any [READ_OK]/[READ_CHUNK_OK] block. Two \
-                         remedies: (a) if the name is real, `read_file` the file that defines it \
-                         and re-cite; (b) if the name is a tool or status marker (e.g. `read_file`, \
-                         `search_code`, `[CMD_OK]`), remove the backticks -- tool names are not \
-                         source symbols.\n"
+                         not appear as a whole word in any [READ_OK]/[READ_CHUNK_OK] block acquired by THIS node. \
+                         Three remedies: (a) if this node's scope requires that file and you have not read it yet, \
+                         `read_file` it first; (b) if another file (such as a sibling DAG node's target) was NOT read \
+                         in this node, REMOVE its claims and backticked symbols and report ONLY findings from files \
+                         actually read or searched here; (c) if the name is a tool or status marker (e.g. `read_file`, \
+                         `search_code`, `[CMD_OK]`), remove the backticks -- tool names are not source symbols.\n"
                     } else if joined.contains("no verified source identifiers cited in backticks") {
                         "[AUTO_HALT_REJECT] [HALT_PRE_GATE_HINT] Your report has no backticked symbol that appears \
                          in your evidence corpus. A single backticked identifier from any search \
@@ -1686,8 +1692,21 @@ mod critic_condense_tests {
 fn strip_report_terminators(mut s: &str) -> &str {
     loop {
         let t = s.trim_end();
+        let unwrapped = t.trim_end_matches(|c| matches!(c, '*' | '_' | '`'));
         let next = ["END OF REPORT", "ANALYSIS_OK"].iter().find_map(|m| {
-            t.strip_suffix(m).map(str::trim_end).filter(|r| !r.is_empty())
+            let rest = unwrapped.strip_suffix(m)?;
+            let mut cleaned = rest.trim_end_matches(|c| matches!(c, '*' | '_' | '`')).trim_end();
+            while let Some((head, tail_line)) = cleaned.rsplit_once('\n') {
+                if matches!(
+                    tail_line.trim(),
+                    "" | "---" | "***" | "___" | "===" | "**" | "*" | "__" | "_"
+                ) {
+                    cleaned = head.trim_end();
+                } else {
+                    break;
+                }
+            }
+            (!cleaned.is_empty()).then_some(cleaned)
         });
         match next {
             Some(n) => s = n,
@@ -1708,6 +1727,13 @@ mod terminator_tests {
     fn strips_both_in_either_order() {
         assert_eq!(strip("Findings.\nANALYSIS_OK\nEND OF REPORT"), "Findings.");
         assert_eq!(strip("Findings.\nEND OF REPORT\nANALYSIS_OK"), "Findings.");
+    }
+    #[test]
+    fn strips_markdown_wrapped_terminator_and_rule() {
+        assert_eq!(strip("Findings.\n\n---\n\n**END OF REPORT"), "Findings.");
+        assert_eq!(strip("Findings.\n\n**END OF REPORT**"), "Findings.");
+        assert_eq!(strip("cut off **"), "cut off **");
+        assert_eq!(strip("cut off\n---\n**END OF REPORT"), "cut off");
     }
     #[test]
     fn truncated_report_is_left_alone_so_punctuation_check_fails_it() {

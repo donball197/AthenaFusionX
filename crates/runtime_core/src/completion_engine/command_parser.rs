@@ -15,18 +15,24 @@ pub(crate) fn extract_required_command(objective: &str) -> Option<String> {
             .chars()
             .next()
             .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '-'));
-        if !(boundary_before && boundary_after) {
+        if !(boundary_before && boundary_after) || is_negated_before(&lower, command_pos) {
             continue;
         }
         let after = &objective[end..];
 
-        // 1. Backtick-delimited command.
+        // 1. Backtick-delimited command on the same line/clause as "command".
         if let Some(start) = after.find('`') {
-            let remainder = &after[start + 1..];
-            if let Some(close) = remainder.find('`') {
-                let command = remainder[..close].trim();
-                if !command.is_empty() {
-                    return Some(command.to_string());
+            let between = &after[..start];
+            if between.chars().count() <= 100
+                && !between.contains(". ")
+                && !between.contains('\n')
+            {
+                let remainder = &after[start + 1..];
+                if let Some(close) = remainder.find('`') {
+                    let command = remainder[..close].trim();
+                    if !command.is_empty() {
+                        return Some(command.to_string());
+                    }
                 }
             }
         }
@@ -73,14 +79,24 @@ pub(crate) fn extract_required_command(objective: &str) -> Option<String> {
     // Run `uptime; df -h /; free -m`
     // Execute `uptime`
     for marker in ["run `", "execute `"] {
-        if let Some(start) = lower.find(marker) {
-            let remainder = &objective[start + marker.len()..];
-            if let Some(end) = remainder.find('`') {
-                let command = remainder[..end].trim();
-                if !command.is_empty() {
-                    return Some(command.to_string());
+        let mut search_from = 0usize;
+        while let Some(rel) = lower[search_from..].find(marker) {
+            let start = search_from + rel;
+            let verb_end = start + marker.len();
+            let boundary_before = lower[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '-'));
+            if boundary_before && !is_negated_before(&lower, start) {
+                let remainder = &objective[verb_end..];
+                if let Some(end) = remainder.find('`') {
+                    let command = remainder[..end].trim();
+                    if !command.is_empty() {
+                        return Some(command.to_string());
+                    }
                 }
             }
+            search_from = verb_end;
         }
     }
 
@@ -99,18 +115,26 @@ pub(crate) fn extract_required_command(objective: &str) -> Option<String> {
         let mut search_from = 0usize;
 
         while let Some(rel) = lower[search_from..].find(verb) {
-            let verb_end = search_from + rel + verb.len();
-            let tail = &objective[verb_end..];
-            let line = tail.lines().next().unwrap_or("");
-            let first_word = line.split_whitespace().next().unwrap_or("");
+            let verb_start = search_from + rel;
+            let verb_end = verb_start + verb.len();
+            let boundary_before = lower[..verb_start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '-'));
 
-            if KNOWN_BINARIES.iter().any(|binary| first_word.eq_ignore_ascii_case(binary)) {
-                let command = truncate_at_unquoted_stopper(line, STOPPERS);
+            if boundary_before && !is_negated_before(&lower, verb_start) {
+                let tail = &objective[verb_end..];
+                let line = tail.lines().next().unwrap_or("");
+                let first_word = line.split_whitespace().next().unwrap_or("");
 
-                let command = command.trim().trim_end_matches('.').trim();
+                if KNOWN_BINARIES.iter().any(|binary| first_word.eq_ignore_ascii_case(binary)) {
+                    let command = truncate_at_unquoted_stopper(line, STOPPERS);
 
-                if !command.is_empty() {
-                    return Some(command.to_string());
+                    let command = command.trim().trim_end_matches('.').trim();
+
+                    if !command.is_empty() {
+                        return Some(command.to_string());
+                    }
                 }
             }
 
@@ -186,6 +210,33 @@ pub(crate) fn extract_required_command(objective: &str) -> Option<String> {
     }
 
     None
+}
+
+fn is_negated_before(lower: &str, pos: usize) -> bool {
+    let prefix = &lower[..pos];
+    let clause_start =
+        prefix.rfind(['\n', ';', '.', '!', '?', ',']).map(|idx| idx + 1).unwrap_or(0);
+    prefix[clause_start..].split_whitespace().rev().take(4).any(|tok| {
+        let word = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '\'');
+        matches!(
+            word,
+            "not"
+                | "never"
+                | "no"
+                | "don't"
+                | "dont"
+                | "cannot"
+                | "can't"
+                | "cant"
+                | "without"
+                | "avoid"
+                | "forbid"
+                | "forbids"
+                | "prohibit"
+                | "prohibits"
+                | "skip"
+        ) || word.ends_with("n't")
+    })
 }
 
 /// First line of `text`, extended across following lines while single or

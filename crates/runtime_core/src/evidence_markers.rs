@@ -297,6 +297,112 @@ pub fn search_checked_satisfied(evidence: &str, expected: &str) -> bool {
         i = j;
     }
 
+    // Verified exit-0 file-discovery [CMD_OK] blocks (`find`, `ls`, `stat`, `test`, `rg --files`)
+    // also satisfy filename/glob/directory-existence SEARCH_CHECKED_OK criteria.
+    {
+        let term_clean = term_part.trim_end_matches('/');
+        let looks_like_fs_probe = term_part.contains('*')
+            || term_part.contains('?')
+            || term_part.ends_with('/')
+            || term_clean.contains('.')
+            || term_clean.contains('_');
+        if looks_like_fs_probe && !term_clean.is_empty() {
+            let mut in_read_body = false;
+            let mut idx = 0usize;
+            while idx < lines.len() {
+                let t = lines[idx].trim_start();
+                if t.starts_with("FULL FILE CONTENT:") || t.starts_with("CONTENT:") {
+                    in_read_body = true;
+                    idx += 1;
+                    continue;
+                }
+                if in_read_body {
+                    if t.starts_with("[PROPOSITION]")
+                        || t.starts_with("[READ_OK]")
+                        || t.starts_with("[READ_CHUNK_OK]")
+                        || t.starts_with("[WRITE_OK]")
+                        || t.starts_with("[CMD_OK]")
+                        || t.starts_with("[SEARCH_CODE_OK]")
+                    {
+                        in_read_body = false;
+                    } else {
+                        idx += 1;
+                        continue;
+                    }
+                }
+                if let Some(cmd_raw) = t.strip_prefix("[CMD_OK] Command:") {
+                    let cmd_lower = cmd_raw.trim().to_lowercase();
+                    let is_discovery = cmd_lower.contains("find ")
+                        || cmd_lower.starts_with("ls ")
+                        || cmd_lower.contains(" ls ")
+                        || cmd_lower.contains("&& ls ")
+                        || cmd_lower.starts_with("stat ")
+                        || cmd_lower.contains(" stat ")
+                        || cmd_lower.starts_with("test ")
+                        || cmd_lower.contains(" test ")
+                        || cmd_lower.contains("rg --files");
+                    let mut status_ok = false;
+                    let mut body_has_term = false;
+                    let mut k = idx + 1;
+                    while k < lines.len() {
+                        let nt = lines[k].trim_start();
+                        if nt.starts_with('[') && !nt.starts_with("[CMD_HASH]") {
+                            break;
+                        }
+                        if nt.contains("Status: exit status: 0") || nt.contains("Status: 0") {
+                            status_ok = true;
+                        }
+                        if nt.to_lowercase().contains(term_clean) {
+                            body_has_term = true;
+                        }
+                        k += 1;
+                    }
+                    let path_ok = path_part.is_empty() || cmd_lower.contains(&path_part);
+                    let cmd_has_term =
+                        cmd_lower.contains(&term_part) || cmd_lower.contains(term_clean);
+                    if is_discovery && status_ok && path_ok && (cmd_has_term || body_has_term) {
+                        return true;
+                    }
+                    idx = k;
+                    continue;
+                }
+                idx += 1;
+            }
+        }
+    }
+
+    if !path_part.is_empty() {
+        let mut in_read_body = false;
+        for line in &lines {
+            let t = line.trim_start();
+            if t.starts_with("FULL FILE CONTENT:") || t.starts_with("CONTENT:") {
+                in_read_body = true;
+                continue;
+            }
+            if in_read_body {
+                if t.starts_with("[PROPOSITION]")
+                    || t.starts_with("[READ_OK]")
+                    || t.starts_with("[READ_CHUNK_OK]")
+                    || t.starts_with("[WRITE_OK]")
+                    || t.starts_with("[CMD_OK]")
+                    || t.starts_with("[SEARCH_CODE_OK]")
+                {
+                    in_read_body = false;
+                } else {
+                    continue;
+                }
+            }
+            if let Some(rest) = t.strip_prefix("[ACTION FAILED] OS rejected action: PATH_NOT_FOUND:") {
+                if let Some((missing_raw, _)) = rest.split_once(" does not exist in the workspace") {
+                    let missing = missing_raw.trim().trim_matches('/').to_lowercase();
+                    if missing == path_part || missing.ends_with(&format!("/{}", path_part)) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+
     false
 }
 

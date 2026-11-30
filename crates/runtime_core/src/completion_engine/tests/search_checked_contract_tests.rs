@@ -196,3 +196,56 @@ fn checked_search_alone_is_not_analysis_evidence() {
         contract.conditions
     );
 }
+
+#[test]
+fn headerless_audit_discussing_markers_does_not_collapse_to_cmd_ok() {
+    let mission = r#"Mission 01 (re-run): Code audit of the mission-completion decision path.
+
+Scope:
+Read each of these files in full with `read_file`:
+- crates/runtime_core/src/completion_engine.rs
+- crates/runtime_core/src/epistemic_engine.rs
+
+Required report sections in `mission_01_completion_audit.md`, in this exact order:
+2. Evidence flow: how `READ_OK`, `WRITE_OK`, `CMD_OK`, `WRITE_NOOP`, and `WRITE_CONFORMANCE_FAILED` markers reach the decision.
+
+Rules:
+- Read-only investigation. Read-only git commands (`git status`, `git diff`) are allowed.
+- Do not modify any source, config, or Cargo file.
+- The only file you may write is `mission_01_completion_audit.md`."#;
+
+    let c = SubgoalCompletionEngine::infer_contract("task_1", mission);
+
+    assert!(c.read_only);
+    assert!(!c.is_mutation_task);
+    assert!(
+        !c.conditions.iter().any(|cond| matches!(
+            cond,
+            CompletionCondition::CommandMarkerAcquired
+                | CompletionCondition::CommandExecutionVerified { .. }
+        )),
+        "backticked CMD_OK in prose must not mint a command condition: {:?}",
+        c.conditions
+    );
+    assert!(
+        c.conditions.iter().any(|cond| matches!(cond, CompletionCondition::ReadMarkerAcquired)),
+        "read intent must be preserved: {:?}",
+        c.conditions
+    );
+    assert!(
+        c.conditions
+            .iter()
+            .any(|cond| matches!(cond, CompletionCondition::SourceCodeEvidenceRequired)),
+        "audit must require source evidence: {:?}",
+        c.conditions
+    );
+    assert!(
+        c.conditions.iter().any(|cond| matches!(
+            cond,
+            CompletionCondition::WritePathAcquired { path }
+                if path == "mission_01_completion_audit.md"
+        )),
+        "report write target must be preserved: {:?}",
+        c.conditions
+    );
+}

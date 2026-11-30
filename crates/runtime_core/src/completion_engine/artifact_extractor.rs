@@ -74,11 +74,16 @@ pub(crate) fn extract_required_artifact_paths(objective: &str) -> Vec<ArtifactSp
 
     for (i, tok) in tokens.iter().enumerate() {
         // Explicit criterion markers are authoritative write declarations.
+        // Strip outer wrappers again after trailing `.` so `` `report.md`. ``
+        // does not retain a trailing backtick.
         let trimmed = tok
             .trim_matches(|c: char| {
                 !c.is_alphanumeric() && c != '.' && c != '/' && c != '_' && c != '-'
             })
-            .trim_end_matches('.');
+            .trim_end_matches('.')
+            .trim_matches(|c: char| {
+                !c.is_alphanumeric() && c != '.' && c != '/' && c != '_' && c != '-'
+            });
 
         let was_criterion_marked =
             trimmed.starts_with("WRITE_OK:") || trimmed.starts_with("DIFF_PATCH_OK:");
@@ -233,6 +238,14 @@ mod tests {
     #[test]
     fn comma_does_not_erase_write_intent_within_instruction() {
         assert_eq!(paths("Create a report, report.md"), vec!["report.md"]);
+    }
+
+    #[test]
+    fn backticked_path_before_period_is_extracted() {
+        assert_eq!(
+            paths("The only file you may write is `mission_01_completion_audit.md`."),
+            vec!["mission_01_completion_audit.md"]
+        );
     }
 
     #[test]

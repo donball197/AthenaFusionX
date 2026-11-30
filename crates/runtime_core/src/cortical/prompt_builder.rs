@@ -38,8 +38,15 @@ pub fn build_enhanced_mission(
             gap_s,
             gap_len
         )
-    } else if session.coverage.coverage_pct() >= 99.9 && session.contract.read_only {
-        format!("{}\n\n[PHASE MANDATE: RECONNAISSANCE COMPLETE]\nYou have successfully read 100% of the target files. Do NOT propose any further read actions. You MUST now synthesize your findings and propose the `halt` action.", mission)
+    } else if session.coverage.coverage_pct() >= 99.9
+        && session.contract.read_only
+        && crate::completion_engine::SubgoalCompletionEngine::reconnaissance_complete(
+            &session.contract,
+            &session.local_evidence,
+            1.0,
+        )
+    {
+        format!("{}\n\n[PHASE MANDATE: RECONNAISSANCE COMPLETE]\nYou have completed this node's required reconnaissance. Do NOT propose any further read actions unless fixing an unverified symbol defect. You MUST now synthesize ONLY findings and backticked symbols verified in THIS node's [READ_OK]/[READ_CHUNK_OK]/[SEARCH_CODE_OK] evidence (never summarize sibling nodes' unread files) and propose the `halt` action.", mission)
     } else if status == &ContractStatus::Satisfied && unwritten_targets.is_empty() {
         format!("{}\n\n[PHASE MANDATE: COMPLETION VERIFIED]\nThe deterministic contract has been satisfied. You MUST now propose the `halt` action. Do not propose any further reconnaissance.", mission)
     } else {
@@ -121,6 +128,41 @@ pub fn conformance_feedback(evidence: &str) -> String {
         .rposition(|l| l.starts_with("[WRITE_NOOP]"))
         .filter(|&i| last_ok.is_none_or(|o| i > o))
         .map(|i| lines[i]);
+
+    if failures.len() < 3 {
+        let last_progress = lines
+            .iter()
+            .rposition(|l| {
+                l.starts_with("[WRITE_OK]")
+                    || l.starts_with("[WRITE_NOOP]")
+                    || l.starts_with("[READ_OK]")
+                    || l.starts_with("[READ_CHUNK_OK]")
+                    || l.starts_with("[CMD_OK]")
+                    || l.starts_with("[SEARCH_CODE_OK]")
+                    || l.starts_with("[SEARCH_MEMORY_OK]")
+            })
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        for l in lines[last_progress..].iter().rev() {
+            if let Some(rest) = l.strip_prefix("[CRITIC_VETO]") {
+                let r = rest.trim();
+                if r.contains("CONTENT CONSISTENCY GATE:")
+                    || r.contains("GROUNDING GATE:")
+                    || r.contains("Forbidden removal")
+                    || r.contains("Path grounding")
+                    || r.contains("Semantic support")
+                {
+                    let msg = r.to_string();
+                    if !failures.contains(&msg) {
+                        failures.push(msg);
+                    }
+                    if failures.len() == 3 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
 
     if failures.is_empty() && noop.is_none() {
         return String::new();

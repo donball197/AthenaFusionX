@@ -14,3 +14,16 @@ fn unquoted_stoppers_still_apply() {
     let d = "Execute cargo check -p math_utils to verify that the AST patch compiles cleanly with zero errors.";
     assert_eq!(extract_required_command(d).as_deref(), Some("cargo check -p math_utils"));
 }
+
+#[test]
+fn negated_commands_are_not_extracted() {
+    assert!(extract_required_command("Do not run git commands.").is_none());
+    assert!(extract_required_command("Never execute `rm -rf /`.").is_none());
+    assert!(extract_required_command("Do not run any command: `git status`.").is_none());
+}
+
+#[test]
+fn negated_clause_does_not_suppress_subsequent_positive_command() {
+    let d = "Do not run git commands. Execute cargo check -p math_utils to verify.";
+    assert_eq!(extract_required_command(d).as_deref(), Some("cargo check -p math_utils"));
+}

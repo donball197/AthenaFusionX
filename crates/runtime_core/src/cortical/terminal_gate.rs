@@ -9,6 +9,7 @@ pub struct TerminalGate {
     pub compile_remediation_resolved: bool,
     pub is_command_only: bool,
     pub requires_semantic_verification: bool,
+    pub has_unread_gap: bool,
 }
 
 impl TerminalGate {
@@ -28,12 +29,18 @@ impl TerminalGate {
             );
         let requires_semantic_verification =
             crate::completion_engine::requires_semantic_verification(&session.contract.objective);
+        let has_unread_gap = session
+            .coverage
+            .largest_interior_gap()
+            .or_else(|| session.coverage.largest_gap())
+            .is_some();
 
         Self {
             contract_satisfied,
             compile_remediation_resolved,
             is_command_only,
             requires_semantic_verification,
+            has_unread_gap,
         }
     }
 
@@ -41,6 +48,7 @@ impl TerminalGate {
         self.contract_satisfied
             && self.compile_remediation_resolved
             && !self.requires_semantic_verification
+            && !self.has_unread_gap
     }
 
     #[allow(dead_code)] // sibling of is_autonomous_completion_satisfied without the remediation gate; intentionally unwired

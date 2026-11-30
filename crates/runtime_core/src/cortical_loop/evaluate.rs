@@ -402,7 +402,10 @@ impl CorticalLoop {
                 }
 
                 // HALT REPORT GATE: the report must be findings, not process or intent.
-                if is_halt_action && session.contract.read_only {
+                if is_halt_action
+                    && session.contract.read_only
+                    && session.contract.required_artifact_paths.is_empty()
+                {
                     let corpus = crate::cortical::halt_claims::verification_corpus(
                         &session.local_evidence,
                         &evidence,

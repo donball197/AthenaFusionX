@@ -103,7 +103,7 @@ pub struct CognitiveBudget {
 
 impl CognitiveBudget {
     pub fn default_for_node() -> Self {
-        Self { max_turns: 60, max_model_calls: 150, model_calls_made: 0 }
+        Self { max_turns: 100, max_model_calls: 250, model_calls_made: 0 }
     }
 
     pub fn record_call(&mut self) {
@@ -127,7 +127,9 @@ mod objective_classifier;
 pub(crate) use artifact_extractor::extract_required_artifact_paths;
 pub(crate) use command_parser::extract_required_command;
 pub(crate) use declared_criteria::extract_all_named_targets;
-use declared_criteria::{declared_criteria_contract, detect_read_only};
+use declared_criteria::{
+    declared_criteria_contract, detect_read_only, has_declared_bare_marker,
+};
 pub(crate) use mission_scopes::MissionScopes;
 pub(crate) use objective_classifier::{
     any_word_unnegated, is_host_observation_objective, is_lineage_inherit_only_objective,
@@ -149,9 +151,13 @@ impl SubgoalCompletionEngine {
 
         let read_only = early_contracts::compute_read_only(&scopes, objective);
 
-        if let Some(contract) =
-            declared_criteria_contract(node_id, scopes.criteria, objective, read_only)
-        {
+        if let Some(contract) = declared_criteria_contract(
+            node_id,
+            scopes.criteria,
+            objective,
+            read_only,
+            scopes.has_criteria_header(),
+        ) {
             return contract;
         }
 
@@ -182,17 +188,12 @@ impl SubgoalCompletionEngine {
     pub fn infer_contract(node_id: &str, objective: &str) -> SubgoalContract {
         let mut contract = Self::infer_contract_raw(node_id, objective);
         let scopes = MissionScopes::parse(objective);
-        // Merge prose deliverables from the node's objective AND the root
-        // directive (the original user prompt), but NOT from the criteria
-        // block (marker strings are handled by declared_criteria_contract).
-        // Fix B's nearest-verb rule handles read/write attribution within
-        // each clause.
-        let merge_text = if scopes.root_directive.is_empty() {
-            scopes.objective.to_string()
-        } else {
-            format!("{}\n{}", scopes.objective, scopes.root_directive)
-        };
-        Self::merge_prose_deliverables(&mut contract, &merge_text);
+        // Merge prose deliverables strictly from this node's own objective
+        // (for standalone prompts, `scopes.objective` IS the prompt; for
+        // DAG-decomposed nodes, `scopes.root_directive` describes the whole
+        // mission rather than this node's role and must not force leaf
+        // read/search nodes to overwrite the final report deliverable).
+        Self::merge_prose_deliverables(&mut contract, scopes.objective);
         contract
     }
 

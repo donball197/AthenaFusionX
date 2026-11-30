@@ -451,11 +451,21 @@ impl EpistemicEngine {
                 }
 
                 if final_text.trim().is_empty() {
+                    last_err = anyhow!(
+                        "{} returned empty content (finish_reason={})",
+                        model_endpoint,
+                        finish_reason
+                    );
                     retries += 1;
-                    if retries > 2 {
+                    eprintln!(
+                        "[RETRY] {} empty-content attempt {}/2: {}",
+                        model_endpoint, retries, last_err
+                    );
+                    if retries >= 2 {
+                        Self::note_model_overload(model_endpoint);
                         break;
                     }
-                    tokio::time::sleep(Duration::from_secs(2_u64.pow(retries as u32) * 2)).await;
+                    tokio::time::sleep(Duration::from_secs(1)).await;
                     continue;
                 }
                 let cleaned = Self::strip_thought_tags(&final_text);
@@ -1163,13 +1173,61 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(24000);
-        // Strict 2,500 character ceiling to guarantee prompt stays under 3,000 tokens total
+        // Keep a compact index of completed reads/writes/commands above the
+        // pruned tail so the Strategist does not forget earlier READ_OK files
+        // and burn turns re-proposing them into [LOOP_VETO].
         let bounded_evidence = if evidence_so_far.chars().count() > evidence_limit {
+            let mut index_lines: Vec<String> = Vec::new();
+            let mut in_read_body = false;
+            for line in evidence_so_far.lines() {
+                let t = line.trim_start();
+                if in_read_body {
+                    if t.starts_with("[PROPOSITION]")
+                        || t.starts_with("[READ_OK]")
+                        || t.starts_with("[READ_CHUNK_OK]")
+                        || t.starts_with("[WRITE_OK]")
+                        || t.starts_with("[CMD_OK]")
+                        || t.starts_with("[SEARCH_CODE_OK]")
+                        || t.starts_with("[CONTENT TRUNCATED")
+                    {
+                        in_read_body = false;
+                    } else {
+                        continue;
+                    }
+                }
+                if t.starts_with("FULL FILE CONTENT:") || t == "CONTENT:" {
+                    in_read_body = true;
+                    continue;
+                }
+                if t.starts_with("[READ_OK]")
+                    || t.starts_with("[READ_CHUNK_OK]")
+                    || t.starts_with("[WRITE_OK]")
+                    || t.starts_with("[CMD_OK] Command:")
+                    || t.starts_with("[SEARCH_CODE_OK]")
+                {
+                    let item = t.chars().take(160).collect::<String>();
+                    if !index_lines.contains(&item) {
+                        index_lines.push(item);
+                    }
+                }
+            }
+            let index_block = if index_lines.is_empty() {
+                String::new()
+            } else {
+                let start = index_lines.len().saturating_sub(60);
+                format!(
+                    "[COMPLETED EVIDENCE INDEX - DO NOT RE-READ FULL FILES ALREADY LISTED]\n{}\n\n",
+                    index_lines[start..].join("\n")
+                )
+            };
             let tail: String = evidence_so_far
                 .chars()
                 .skip(evidence_so_far.chars().count().saturating_sub(evidence_limit))
                 .collect();
-            format!("[... EARLIER HISTORY PRUNED FOR 4K CONTEXT BUDGET ...]\n\n{}", tail)
+            format!(
+                "{}[... EARLIER HISTORY PRUNED FOR CONTEXT BUDGET ...]\n\n{}",
+                index_block, tail
+            )
         } else {
             evidence_so_far.to_string()
         };
@@ -1179,7 +1237,7 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
 PHYSICAL PROFILE & ABILITIES:
 - PLATFORM: Cloud-hosted heavy model with a large context window.
 - CONTEXT LIMIT: Large. Evidence history is provided in full. Never truncate your final report.
-- TOOL ABILITY: For large files use `read_file_chunk` (up to 250 lines per call) or `search_code`.
+- TOOL ABILITY: For large files use `read_file_chunk` (up to 600 lines per call) or `search_code`.
 
 CRITICAL RULE [NODE SCOPING]: Your deliverable is exactly what OBJECTIVE
 and MANDATORY NODE SUCCESS CRITERIA describe. Steps in ROOT DIRECTIVE
@@ -1201,7 +1259,7 @@ CRITICAL MULTI-PASS RULES FOR LARGE FILES (MANDATORY):
 3. Continue requesting the next chunk until you have read ≥ 90% of the target file
    OR you can clearly prove the remaining unread portion is irrelevant.
 4. Only after the above condition is met may you emit a halt / final_answer.
-5. Use chunks of up to 250 lines. Never re-read a range already present in the evidence.
+5. Use chunks of up to 600 lines. Never re-read a file or range already present in the evidence or [COMPLETED EVIDENCE INDEX].
 
 - COMPLETION PROTOCOL: When your analysis or recon is complete, DO NOT output markdown and DO NOT attempt to rewrite the file. You MUST output a JSON `halt` action and place your complete final explanation in the "reasoning" field. If the mission specifies an output format (for example ROOT_CAUSE / TRACE / FIX), the reasoning field MUST use exactly those labeled sections, each containing concrete findings with file and line references; never write only a statement that the analysis is complete. Wrap every function, struct and symbol name you cite in backticks. Wrap every function, struct and symbol name you cite in backticks.
 
@@ -1564,7 +1622,7 @@ ACTION TAKEN: {}
 EVIDENCE GATHERED:
 {}
 Does this evidence represent meaningful partial progress? CRITICAL ANTI-HALLUCINATION RULE: Evaluate ONLY the exact ACTION TAKEN and its EVIDENCE. Do NOT award points for unexecuted steps mentioned in the STRATEGY. FAILED ACTIONS MUST NEVER RECEIVE A POSITIVE MODIFIER. An OS/command failure (non-zero exit status, PATH_NOT_FOUND) is NEGATIVE evidence even if the failure provides useful diagnostic information. Diagnostic usefulness does not constitute task progress. Apply a negative modifier (e.g. -0.15 to -0.30).
-NEGATIVE SPACE RULE: Proving non-existence via search_code is ONLY positive if the user explicitly asked to verify if something is missing. If the objective requires finding information to WRITE or UPDATE a file, a search returning 'No code matches found' is UNPRODUCTIVE and must receive a neutral (0.0) or slight negative (-0.10) modifier.
+NEGATIVE SPACE RULE: For read-only audits, surveys, or artifact checks, a clean [SEARCH_CODE_OK] returning 'No code matches found in specified path.' IS valid deterministic negative-space evidence and MUST receive a small positive modifier (0.05 to 0.15), NEVER negative. Only use 0.0 (never negative) if the objective explicitly requires finding existing target code to WRITE or UPDATE a file and came up empty.
 HALT RULE: If ACTION TAKEN is 'halt' and the EVIDENCE GATHERED (this turn or earlier in context) already shows a concrete success marker ([CMD_OK], [READ_OK], [WRITE_OK], [REPLACE_LINES_OK]) satisfying the strategy, this is a CORRECT completion, not a loss of progress -- give a positive modifier, not negative.
 MUTATION RULE: A successful mutating command (write, patch, mv, rm, mkdir, synthesize_report, etc.) with [CMD_OK] and no stdout is genuine positive progress, not neutral reconnaissance -- do not score it 0.0 solely for lacking output.
 OUTPUT ONLY VALID JSON:

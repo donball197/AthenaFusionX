@@ -514,11 +514,11 @@ impl CorticalLoop {
                 if session.budget.is_exhausted(turn) {
                     if current_belief >= 0.80
                         && session.consecutive_mutation_vetoes < 2
-                        && turn < 80
+                        && turn < 160
                     {
                         self.log(format!("\x1b[1;35m>> [COGNITIVE MOMENTUM] Call limit reached with high belief ({:.2}). Extending budget.\x1b[0m", current_belief));
-                        session.budget.max_turns += 10;
-                        session.budget.max_model_calls += 30;
+                        session.budget.max_turns += 15;
+                        session.budget.max_model_calls += 45;
                     } else {
                         self.log("\x1b[1;31m>> [SUBGOAL_BUDGET_EXHAUSTED] Cognitive call limit reached. Node finalized.\x1b[0m".to_string());
                         if session.compile_remediation.is_active() {
@@ -792,8 +792,8 @@ fn inherit_physical_evidence(evidence: &str) -> (String, InheritStats) {
         blocks.push(b);
     }
 
-    const PER_BLOCK_CAP: usize = 30_000;
-    const AGGREGATE_CAP: usize = 240_000;
+    const PER_BLOCK_CAP: usize = 160_000;
+    const AGGREGATE_CAP: usize = 1_000_000;
 
     let mut result = String::new();
     let mut stats = InheritStats { total_blocks: blocks.len(), ..Default::default() };
@@ -921,9 +921,10 @@ pub(crate) fn filter_claim_bound_lineage(
         blocks.push(b);
     }
 
-    let pure_synthesis_node = conditions
+    let has_write_deliverable = conditions
         .iter()
-        .any(|c| matches!(c, CC::WritePathAcquired { .. } | CC::WriteMarkerAcquired))
+        .any(|c| matches!(c, CC::WritePathAcquired { .. } | CC::WriteMarkerAcquired));
+    let pure_synthesis_node = has_write_deliverable
         && !conditions.iter().any(|c| {
             matches!(
                 c,
@@ -935,6 +936,11 @@ pub(crate) fn filter_claim_bound_lineage(
                     | CC::SearchCheckedAcquired { .. }
             )
         });
+    let report_synthesis_node = has_write_deliverable
+        && (pure_synthesis_node
+            || local_lower.contains("synthesize")
+            || local_lower.contains("audit")
+            || local_lower.contains("report"));
 
     let block_overlaps = |header: &str| -> bool {
         let h = header.trim_start();
@@ -1016,7 +1022,7 @@ pub(crate) fn filter_claim_bound_lineage(
                     == crate::evidence_paths::normalize_path(cp)
         }) || local_lower.contains(&block_path.to_ascii_lowercase())
             || basename_matches
-            || (pure_synthesis_node && is_read_evidence)
+            || (report_synthesis_node && is_read_evidence)
     };
 
     let mut out = String::new();
@@ -1087,6 +1093,20 @@ Read src/unrelated.rs and run cargo test";
         assert_eq!(pruned, 0);
         assert!(out.contains("podman.rs"));
         assert!(out.contains("cargo tree --duplicates"));
+    }
+
+    #[test]
+    fn report_synthesis_node_retains_optional_ancestor_reads_alongside_core_reads() {
+        let inherited = "[READ_OK] crates/runtime_core/src/completion_engine.rs\nfn a() {}\n[READ_OK] crates/runtime_core/src/epistemic_engine.rs\nfn b() {}\n";
+        let mission = "OBJECTIVE: Synthesize gathered evidence into the report mission_01_completion_audit.md.\nROOT DIRECTIVE CONTEXT:\naudit\n";
+        let conds = vec![
+            CC::ReadPathAcquired { path: "crates/runtime_core/src/completion_engine.rs".into() },
+            CC::WritePathAcquired { path: "mission_01_completion_audit.md".into() },
+        ];
+        let (out, kept, pruned) = filter_claim_bound_lineage(inherited, mission, &conds);
+        assert_eq!(kept, 2);
+        assert_eq!(pruned, 0);
+        assert!(out.contains("epistemic_engine.rs"));
     }
 }
 
@@ -1195,7 +1215,7 @@ mod inherit_evidence_tests {
         // the aggregate cap, so downstream synthesis could cite a file it
         // had no evidence for.
         let mut ev = String::from("[READ_OK] big.rs\nFULL FILE CONTENT:\n");
-        ev.push_str(&"y\n".repeat(20_000));
+        ev.push_str(&"y\n".repeat(90_000));
         let (out, stats) = inherit_physical_evidence(&ev);
         assert!(out.contains("[READ_OK] big.rs"), "header must be present");
         assert!(

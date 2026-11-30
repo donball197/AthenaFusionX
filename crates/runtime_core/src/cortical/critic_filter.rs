@@ -38,7 +38,8 @@ impl CorticalLoop {
                     &action,
                     &session.contract.required_artifact_paths,
                 )
-                && session.local_evidence.contains("[READ_ONLY_VIOLATION]")
+                && crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
+                    .contains("[READ_ONLY_VIOLATION]")
             {
                 self.log(format!(
                     "\x1b[1;31m>> [ANTI-LOOP] Action [{}] was already refused by the read-only gate; vetoing re-proposal.\x1b[0m",
@@ -138,7 +139,8 @@ impl CorticalLoop {
         // instead of spinning until belief decays.
         if filtered_actions.is_empty()
             && !refused_cmds.is_empty()
-            && !session.local_evidence.contains("[REFUSAL_HALT_EMITTED]")
+            && !crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
+                .contains("[REFUSAL_HALT_EMITTED]")
         {
             let cmds: Vec<String> = refused_cmds.iter().map(|c| c.replace('`', "")).collect();
             let report = format!(
@@ -198,7 +200,8 @@ impl CorticalLoop {
 
             if stuck_count >= MIRROR_DELEGATION_TRIGGER
                 && std::env::var("NEXUS_MIRROR_DELEGATION").as_deref() == Ok("1")
-                && !session.local_evidence.contains("[MIRROR_DELEGATION_REQUESTED]")
+                && !crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
+                    .contains("[MIRROR_DELEGATION_REQUESTED]")
             {
                 if let Some(target_art) = session.contract.required_artifact_paths.first() {
                     self.log(format!(

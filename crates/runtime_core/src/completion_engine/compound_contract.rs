@@ -288,8 +288,11 @@ pub(super) fn build_compound_contract(
         conditions.push(CompletionCondition::WriteMarkerAcquired);
     }
 
-    if scopes.criteria.contains("ANALYSIS_OK")
-        && !conditions.iter().any(|c| matches!(c, CompletionCondition::HaltDelivered))
+    if super::has_declared_bare_marker(
+        scopes.criteria,
+        "ANALYSIS_OK",
+        scopes.has_criteria_header(),
+    ) && !conditions.iter().any(|c| matches!(c, CompletionCondition::HaltDelivered))
     {
         conditions.push(CompletionCondition::HaltDelivered);
     }
