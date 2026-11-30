@@ -1639,6 +1639,13 @@ mod critic_condense_tests {
     use super::{condense_critic_evidence, verification_read_pending};
 
     #[test]
+    fn stub_header_does_not_elide_raw_read_body() {
+        let ev = "[READ_OK] r.md\nFULL FILE CONTENT:\nbody line\n[READ_OK] r.md\n[PROPOSITION] r.md -> Defined symbols: File read (1 lines)\n";
+        let out = condense_critic_evidence(ev);
+        assert!(out.contains("body line"), "{out}");
+    }
+
+    #[test]
     fn verification_read_is_pending_after_each_rewrite() {
         let p = "r.md";
         assert!(!verification_read_pending("", p));
