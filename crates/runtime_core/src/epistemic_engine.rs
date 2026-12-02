@@ -1097,12 +1097,13 @@ CRITICAL RULE: If the directive explicitly tells you to execute a specific comma
 Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS. No markdown."#
         );
         let payload = serde_json::json!({"contents": [{"role": "user", "parts": [{"text": prompt}]}], "generationConfig": { "temperature": 0.0, "maxOutputTokens": 8192 }});
-        let models = match nexus_algorithms::Router::select("reasoning") {
+        let models_default = match nexus_algorithms::Router::select("reasoning") {
             Some(nexus_algorithms::ModelTier::Heavy) => crate::model_config::get_heavy_models(),
             Some(nexus_algorithms::ModelTier::Light) => crate::model_config::get_light_models(),
             Some(nexus_algorithms::ModelTier::Planner) => crate::model_config::get_planner_models(),
             None => crate::model_config::get_heavy_models(),
         };
+        let models = Self::env_model_cascade(&["NEXUS_STRATEGIST_MODEL"], models_default);
         let text = Self::safe_api_call(client, api_key, &models, &payload).await?;
         let clean_text = sanitize_json_escapes(&text);
 
@@ -1464,11 +1465,26 @@ authoritative action representation."#,
             }
         }
 
-        let models = match nexus_algorithms::Router::select("action_planning") {
+        let models_default = match nexus_algorithms::Router::select("action_planning") {
             Some(nexus_algorithms::ModelTier::Heavy) => crate::model_config::get_heavy_models(),
             Some(nexus_algorithms::ModelTier::Light) => crate::model_config::get_light_models(),
             Some(nexus_algorithms::ModelTier::Planner) => crate::model_config::get_planner_models(),
             None => crate::model_config::get_heavy_models(),
+        };
+        let models = if strategy.starts_with("surgical_edit") {
+            eprintln!("[MODEL TRACE] propose_action strategy={} role=SURGICAL", strategy);
+            Self::env_model_cascade(&["NEXUS_SURGICAL_MODEL", "NEXUS_CODER_MODEL"], models_default)
+        } else if strategy.starts_with("write_file:")
+            || strategy.starts_with("edit_or_write:")
+            || strategy.starts_with("diff_patch:")
+            || strategy.starts_with("patch_function:")
+            || strategy.starts_with("replace_lines:")
+        {
+            eprintln!("[MODEL TRACE] propose_action strategy={} role=CODER", strategy);
+            Self::env_model_cascade(&["NEXUS_CODER_MODEL"], models_default)
+        } else {
+            eprintln!("[MODEL TRACE] propose_action strategy={} role=PLANNER", strategy);
+            Self::env_model_cascade(&["NEXUS_PLANNER_MODEL"], models_default)
         };
         Self::safe_api_call(client, api_key, &models, &payload).await
     }
@@ -1638,10 +1654,32 @@ OUTPUT ONLY VALID JSON: {{"critique": "", "confidence_modifier": <float from
         Ok(CriticResponse { critique, confidence_modifier })
     }
 
+    fn env_model_cascade(env_keys: &[&str], defaults: Vec<String>) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for key in env_keys {
+            if let Ok(v) = std::env::var(key) {
+                for part in v.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    if !out.iter().any(|e| e == part) {
+                        out.push(part.to_string());
+                    }
+                }
+                if !out.is_empty() {
+                    break;
+                }
+            }
+        }
+        for d in defaults {
+            if !out.iter().any(|e| e == &d) {
+                out.push(d);
+            }
+        }
+        out
+    }
+
     pub async fn translate_to_action(
         client: &reqwest::Client,
         api_key: &str,
-        _strategy: &str,
+        strategy: &str,
         proposed_action: &str,
     ) -> Result<String> {
         let prompt = format!(
@@ -1681,11 +1719,18 @@ OUTPUT ONLY VALID JSON: {{"critique": "", "confidence_modifier": <float from
             "generationConfig": { "temperature": 0.0, "maxOutputTokens": 8192 }
         });
 
-        let models = match nexus_algorithms::Router::select("action_translation") {
+        let models_default = match nexus_algorithms::Router::select("action_translation") {
             Some(nexus_algorithms::ModelTier::Heavy) => crate::model_config::get_heavy_models(),
             Some(nexus_algorithms::ModelTier::Light) => crate::model_config::get_light_models(),
             Some(nexus_algorithms::ModelTier::Planner) => crate::model_config::get_planner_models(),
             None => crate::model_config::get_heavy_models(),
+        };
+        let models = if strategy.starts_with("surgical_edit") {
+            eprintln!("[MODEL TRACE] translate_to_action strategy={} role=SURGICAL", strategy);
+            Self::env_model_cascade(&["NEXUS_SURGICAL_MODEL", "NEXUS_CODER_MODEL"], models_default)
+        } else {
+            eprintln!("[MODEL TRACE] translate_to_action strategy={} role=CODER", strategy);
+            Self::env_model_cascade(&["NEXUS_CODER_MODEL"], models_default)
         };
 
         Self::safe_api_call(client, api_key, &models, &payload).await
