@@ -113,8 +113,13 @@ impl CorticalLoop {
         // required artifact. A mission that names an output file is a
         // CREATE, not a mutation of the read files.
         {
-            let names_required_artifact =
-                active_strategy.strip_prefix("write_file:").map(str::trim).is_some_and(|target| {
+            let names_required_artifact = active_strategy
+                .strip_prefix("write_file:")
+                .or_else(|| active_strategy.strip_prefix("edit_or_write:"))
+                .or_else(|| active_strategy.strip_prefix("surgical_edit:"))
+                .or_else(|| active_strategy.strip_prefix("surgical_edit_or_inspect:"))
+                .map(str::trim)
+                .is_some_and(|target| {
                     session.contract.required_artifact_paths.iter().any(|a| a.path == target)
                 });
             if names_required_artifact {

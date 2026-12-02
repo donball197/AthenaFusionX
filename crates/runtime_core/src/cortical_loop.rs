@@ -31,7 +31,6 @@ use crate::world_model::WorldModel;
 mod critic;
 mod evaluate;
 mod execute;
-mod mirror_delegation;
 mod parse_recovery;
 pub(crate) mod strategize;
 mod write_gate;

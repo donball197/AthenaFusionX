@@ -123,7 +123,6 @@ marker_summary.md
 mission.log
 daemon.*.log
 journal_smoke.txt
-.mirror/
 *.bak.*
 .surgical_backup/
 glm-5.3-flash-from-scratch/

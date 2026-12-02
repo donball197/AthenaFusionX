@@ -29,7 +29,6 @@ libc = "0.2"
 async-trait = { workspace = true }
 uuid = { workspace = true, features = ["v4", "serde"] }
 once_cell = { workspace = true }
-opentelemetry = { version = "0.32", features = ["trace"] }
 
 [dev-dependencies]
 criterion = "0.5"

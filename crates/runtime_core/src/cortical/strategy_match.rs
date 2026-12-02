@@ -230,6 +230,27 @@ pub fn action_matches_strategy(strategy: &str, action: &AgentAction) -> bool {
         );
     }
 
+    if let Some(expected_path) = strategy.strip_prefix("surgical_edit:") {
+        return matches!(
+            action,
+            AgentAction::DiffPatch { path, .. }
+                | AgentAction::ReplaceLines { path, .. }
+                if same_path(path, expected_path)
+        );
+    }
+
+    if let Some(expected_path) = strategy.strip_prefix("surgical_edit_or_inspect:") {
+        return match action {
+            AgentAction::DiffPatch { path, .. } | AgentAction::ReplaceLines { path, .. } => {
+                same_path(path, expected_path)
+            }
+            AgentAction::ReadFile { .. }
+            | AgentAction::ReadFileChunk { .. }
+            | AgentAction::SearchCode { .. } => true,
+            _ => false,
+        };
+    }
+
     if let Some(rest) = strategy.strip_prefix("patch_function:") {
         let mut parts = rest.splitn(2, ':');
         let expected_path = parts.next().unwrap_or("").trim();
@@ -476,6 +497,13 @@ mod action_matches_strategy_tests {
         assert!(action_matches_strategy("edit_or_write:out.py", &repl));
         assert!(action_matches_strategy("edit_or_write:out.py", &wf));
         assert!(!action_matches_strategy("edit_or_write:out.py", &wrong));
+        assert!(action_matches_strategy("surgical_edit:out.py", &diff));
+        assert!(action_matches_strategy("surgical_edit:out.py", &repl));
+        assert!(!action_matches_strategy("surgical_edit:out.py", &wf));
+        assert!(!action_matches_strategy("surgical_edit:out.py", &wrong));
+        assert!(action_matches_strategy("surgical_edit_or_inspect:out.py", &diff));
+        assert!(action_matches_strategy("surgical_edit_or_inspect:out.py", &repl));
+        assert!(!action_matches_strategy("surgical_edit_or_inspect:out.py", &wf));
     }
 
     #[test]

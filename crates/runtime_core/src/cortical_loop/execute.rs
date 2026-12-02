@@ -487,15 +487,44 @@ impl CorticalLoop {
                 }
             }
             if !failures.is_empty() {
+                let mut slice_blocks: Vec<String> = Vec::new();
+                let mut any_existing_multiline = false;
+                for fail in &failures {
+                    let path_part = fail.split(':').next().unwrap_or("").trim().trim_matches('`');
+                    if path_part.is_empty()
+                        || path_part.ends_with(".md")
+                        || path_part.ends_with(".txt")
+                    {
+                        continue;
+                    }
+                    if let Ok(disk_content) = tokio::fs::read_to_string(path_part).await {
+                        let non_empty = disk_content.lines().filter(|l| !l.trim().is_empty()).count();
+                        if non_empty >= 10 {
+                            any_existing_multiline = true;
+                            let numbered = extract_numbered_failure_slices(&disk_content, fail, path_part);
+                            if !numbered.is_empty() {
+                                slice_blocks.push(format!(
+                                    "[CONFORMANCE_FILE_SLICE] {}\n{}\n[END_CONFORMANCE_FILE_SLICE]",
+                                    path_part, numbered
+                                ));
+                            }
+                        }
+                    }
+                }
                 let joined_failures = failures.join(" | ");
                 let inspect_hint = if joined_failures.contains("pytest check failed:") {
                     " First inspect any imported package `__init__.py` or defining source modules via `read_file` / `search_code` if pytest failed with ImportError, ModuleNotFoundError, AttributeError, TypeError, NameError, or AssertionError / shape mismatch."
                 } else {
                     ""
                 };
+                let repair_guidance = if any_existing_multiline {
+                    "The file already exists on disk (see [CONFORMANCE_FILE_SLICE]). Fix ONLY the failing lines using surgical `replace_lines` or `diff_patch` edits; do NOT rewrite the whole file with `write_file`. CRITICAL: Reference implementations MUST use the module's actual weights (e.g. module.gate_proj.weight) not torch.randn(). Only torch.manual_seed and module instantiation is allowed for setup."
+                } else {
+                    "Fix the existing file cleanly using surgical `diff_patch` or `replace_lines` edits (or `write_file` only if a full rewrite is simpler) so every requirement is met. CRITICAL: Reference implementations MUST use the module's actual weights (e.g. module.gate_proj.weight) not torch.randn(). Only torch.manual_seed and module instantiation is allowed for setup."
+                };
                 let message = format!(
-                    "[WRITE_CONFORMANCE_FAILED] The file was written but does not satisfy the mission: {}.{} Fix the existing file cleanly using surgical `diff_patch` or `replace_lines` edits (or `write_file` only if a full rewrite is simpler) so every requirement is met.",
-                    joined_failures, inspect_hint
+                    "[WRITE_CONFORMANCE_FAILED] The file was written but does not satisfy the mission: {}.{} {}",
+                    joined_failures, inspect_hint, repair_guidance
                 );
                 self.log(format!("\x1b[1;31m>> [WRITE CONFORMANCE] {}\x1b[0m", message));
                 // Invalidate the specific failed write(s) so completion
@@ -522,8 +551,43 @@ impl CorticalLoop {
                     }
                     session.local_evidence = kept;
                 }
+                if !slice_blocks.is_empty() {
+                    let mut pruned = String::new();
+                    let mut in_slice = false;
+                    for line in session.local_evidence.lines() {
+                        if line.starts_with("[CONFORMANCE_FILE_SLICE] ") {
+                            in_slice = true;
+                            continue;
+                        }
+                        if in_slice {
+                            if line.trim() == "[END_CONFORMANCE_FILE_SLICE]" {
+                                in_slice = false;
+                            }
+                            continue;
+                        }
+                        pruned.push_str(line);
+                        pruned.push('\n');
+                    }
+                    session.local_evidence = pruned;
+                    for block in &slice_blocks {
+                        session.local_evidence.push_str(block);
+                        session.local_evidence.push('\n');
+                    }
+                }
                 session.local_evidence.push_str(&message);
                 session.local_evidence.push('\n');
+                // LEARNING LOOP: record this failure once per conformance fail
+                {
+                    let strat_label = format!("write_file:conformance_failed");
+                    let _ = crate::episodic::record_outcome(
+                        &self.client,
+                        "http://127.0.0.1:9380/v1/embeddings",
+                        &session.contract.objective,
+                        &strat_label,
+                        crate::episodic::EpisodeOutcome::Stalled,
+                        "cortical_loop",
+                    ).await;
+                }
                 let conformance_fails = session
                     .local_evidence
                     .lines()
@@ -684,4 +748,87 @@ impl CorticalLoop {
             typed_evidence: turn_typed_evidence,
         })
     }
+}
+
+
+fn extract_numbered_failure_slices(content: &str, details: &str, path: &str) -> String {
+    let lines: Vec<&str> = content.lines().collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    let total = lines.len();
+    let basename = std::path::Path::new(path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(path);
+    let mut hit_lines: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+
+    for raw_line in details.lines() {
+        let mut search_from = 0;
+        while let Some(rel_idx) = raw_line[search_from..].find(basename) {
+            let after = &raw_line[search_from + rel_idx + basename.len()..];
+            if let Some(rest) = after.strip_prefix(':') {
+                let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                if let Ok(ln) = digits.parse::<usize>() {
+                    if ln >= 1 && ln <= total {
+                        hit_lines.insert(ln);
+                    }
+                }
+            }
+            search_from += rel_idx + basename.len();
+        }
+        if let Some(pos) = raw_line.find("line ") {
+            let digits: String = raw_line[pos + 5..]
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if let Ok(ln) = digits.parse::<usize>() {
+                if ln >= 1 && ln <= total {
+                    hit_lines.insert(ln);
+                }
+            }
+        }
+        if hit_lines.len() >= 5 {
+            break;
+        }
+    }
+
+    let mut windows: Vec<(usize, usize)> = if hit_lines.is_empty() {
+        vec![(1, total.min(35))]
+    } else {
+        hit_lines
+            .into_iter()
+            .take(4)
+            .map(|ln| (ln.saturating_sub(4).max(1), (ln + 4).min(total)))
+            .collect()
+    };
+
+    windows.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (s, e) in windows {
+        if let Some(last) = merged.last_mut() {
+            if s <= last.1 + 1 {
+                last.1 = last.1.max(e);
+                continue;
+            }
+        }
+        merged.push((s, e));
+    }
+
+    let mut out = Vec::new();
+    let mut emitted = 0usize;
+    for (idx, (s, e)) in merged.iter().enumerate() {
+        if idx > 0 {
+            out.push("...".to_string());
+        }
+        for ln in *s..=*e {
+            if emitted >= 55 {
+                out.push("... [truncated]".to_string());
+                return out.join("\n");
+            }
+            out.push(format!("{:>4} | {}", ln, lines[ln - 1]));
+            emitted += 1;
+        }
+    }
+    out.join("\n")
 }

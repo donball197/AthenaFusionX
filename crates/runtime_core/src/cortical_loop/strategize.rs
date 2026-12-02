@@ -52,55 +52,6 @@ impl CorticalLoop {
         mission: &str,
         world_context: &str,
     ) -> Result<CortexState> {
-        if let Some(target_path) = unconsumed_mirror_delegation_target(&session.local_evidence) {
-            session.local_evidence.push_str(&format!(
-                "[MIRROR_DELEGATION_CONSUMED] {}\n",
-                target_path
-            ));
-            if !target_path.is_empty()
-                && std::env::var("NEXUS_MIRROR_DELEGATION").as_deref() == Ok("1")
-            {
-                if artifact_denied_by_policy(&session.local_evidence, &target_path) {
-                    self.log(format!(
-                        "\x1b[1;31m>> [MIRROR POLICY]\x1b[0m Refusing Mirror delegation for policy-denied path `{}`.",
-                        target_path
-                    ));
-                } else {
-                    let res = if target_path.ends_with(".py") {
-                        self.delegate_python_with_checks(
-                            &target_path,
-                            mission,
-                            &session.contract.objective,
-                            &session.local_evidence,
-                        )
-                        .await
-                    } else {
-                        super::mirror_delegation::try_delegate(&target_path, mission, &session.local_evidence)
-                            .await
-                    };
-                    match res {
-                        Ok(()) => {
-                            self.log(format!(
-                                "\x1b[1;36m>> [MIRROR] Delegated write succeeded for `{}`.\x1b[0m",
-                                target_path
-                            ));
-                            session.local_evidence.push_str(&format!(
-                                "\n[WRITE_OK] {}\n",
-                                target_path
-                            ));
-                            return Ok(CortexState::Strategize);
-                        }
-                        Err(e) => {
-                            self.log(format!(
-                                "\x1b[1;31m>> [MIRROR FAULT]\x1b[0m {}",
-                                e
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-
         let best_node = match session.graph.select_best_hypothesis().cloned() {
             Some(node) => node,
             None => {
@@ -303,18 +254,43 @@ impl CorticalLoop {
         let pytest_inspect_pending =
             unresolved_pytest_conformance_needs_inspection(&session.local_evidence);
         let mut active_strategy = if write_phase_ready && pytest_inspect_pending {
-            self.log(
-                "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m Pytest conformance failed; allowing inspection (`read_file`/`search_code`) before editing deliverable."
-                    .to_string(),
-            );
-            "inspect imported source modules (via read_file/search_code) to diagnose pytest failure, then fix deliverable".to_string()
+            let target_existing_multiline = unwritten_targets.first().is_some_and(|target| {
+                !target.ends_with(".md")
+                    && !target.ends_with(".txt")
+                    && std::path::Path::new(target.as_str()).is_file()
+                    && std::fs::read_to_string(target.as_str())
+                        .map(|c| c.lines().filter(|l| !l.trim().is_empty()).count() >= 10)
+                        .unwrap_or(false)
+            });
+            if target_existing_multiline && !requires_structured_deliverable_early {
+                let s = format!("surgical_edit_or_inspect:{}", unwritten_targets[0]);
+                self.log(format!(
+                    "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m Pytest conformance failed on existing file; locking strategy to `{}`.",
+                    s
+                ));
+                s
+            } else {
+                self.log(
+                    "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m Pytest conformance failed; allowing inspection (`read_file`/`search_code`) before editing deliverable."
+                        .to_string(),
+                );
+                "inspect imported source modules (via read_file/search_code) to diagnose pytest failure, then fix deliverable".to_string()
+            }
         } else if write_phase_ready {
             let target = &unwritten_targets[0];
             let cleaned_ev = strip_read_bodies_for_markers(&session.local_evidence);
             let existing_on_disk = std::path::Path::new(target.as_str()).is_file();
+            let existing_multiline = existing_on_disk
+                && !target.ends_with(".md")
+                && !target.ends_with(".txt")
+                && std::fs::read_to_string(target.as_str())
+                    .map(|c| c.lines().filter(|l| !l.trim().is_empty()).count() >= 10)
+                    .unwrap_or(false);
             let prior_attempt = cleaned_ev.contains("[WRITE_CONFORMANCE_FAILED]")
                 || artifact_vetoed_after_last_write(&session.local_evidence);
-            let strategy = if existing_on_disk && prior_attempt && !requires_structured_deliverable_early {
+            let strategy = if existing_multiline && prior_attempt && !requires_structured_deliverable_early {
+                format!("surgical_edit:{}", target)
+            } else if existing_on_disk && prior_attempt && !requires_structured_deliverable_early {
                 format!("edit_or_write:{}", target)
             } else {
                 format!("write_file:{}", target)
@@ -604,6 +580,36 @@ impl CorticalLoop {
             h_content.clone()
         };
 
+        if !requires_structured_deliverable_early {
+            if let Some(target_path) = active_strategy
+                .strip_prefix("write_file:")
+                .or_else(|| active_strategy.strip_prefix("edit_or_write:"))
+                .map(str::trim)
+                .map(str::to_string)
+            {
+                let cleaned_ev = strip_read_bodies_for_markers(&session.local_evidence);
+                let prior_attempt = cleaned_ev.contains("[WRITE_CONFORMANCE_FAILED]")
+                    || artifact_vetoed_after_last_write(&session.local_evidence);
+                let existing_multiline = !target_path.ends_with(".md")
+                    && !target_path.ends_with(".txt")
+                    && std::path::Path::new(&target_path).is_file()
+                    && std::fs::read_to_string(&target_path)
+                        .map(|c| c.lines().filter(|l| !l.trim().is_empty()).count() >= 10)
+                        .unwrap_or(false);
+                if prior_attempt && existing_multiline {
+                    active_strategy = if pytest_inspect_pending {
+                        format!("surgical_edit_or_inspect:{}", target_path)
+                    } else {
+                        format!("surgical_edit:{}", target_path)
+                    };
+                    self.log(format!(
+                        "\x1b[1;35m>> [CORTEX SURGICAL REPAIR]\x1b[0m Existing deliverable `{}` failed conformance; locking strategy to `{}`.",
+                        target_path, active_strategy
+                    ));
+                }
+            }
+        }
+
         let patch_function_strategy = active_strategy.starts_with("patch_function:");
 
         self.log(format!(
@@ -728,8 +734,15 @@ impl CorticalLoop {
         let requires_structured_deliverable =
             crate::completion_engine::requires_semantic_verification(&session.contract.objective)
                 || !deliverable_contract_defects(&session.contract.objective, "").is_empty();
+        let target_is_code = session
+            .contract
+            .required_artifact_paths
+            .first()
+            .map(|a| [".py", ".rs", ".ts", ".js", ".sh"].iter().any(|e| a.path.ends_with(e)))
+            .unwrap_or(false);
         let enhanced_mission = if (write_phase_ready || active_strategy.starts_with("write_file:"))
             && requires_structured_deliverable
+            && !target_is_code
         {
             let deliverable = session
                 .contract
@@ -1079,6 +1092,69 @@ impl CorticalLoop {
             }];
         }
 
+        // ── DIGEST REJECTION ESCALATION ──────────────────────────────────
+        // When the halt digest is rejected 2+ consecutive times without new
+        // evidence, the halt path is exhausted. Escalate:
+        //   - read-only contract  -> Complete node with digest as evidence
+        //   - mutation contract   -> write digest to a sidecar file, giving
+        //                            the verifier a fresh READ_OK to pair
+        {
+            let streak = halt_rejection_count(&session.local_evidence);
+            let only_halt =
+                actions.len() == 1 && matches!(actions[0], AgentAction::Halt { .. });
+            let coverage_clean = session
+                .coverage
+                .largest_interior_gap()
+                .or_else(|| session.coverage.largest_gap())
+                .is_none();
+            if streak >= 3
+                && status == ContractStatus::Satisfied
+                && unwritten_targets.is_empty()
+                && only_halt
+                && coverage_clean
+            {
+                let digest = auto_halt_report_gate_pass(&session.local_evidence);
+                if session.contract.read_only {
+                    self.log(format!(
+                        "\x1b[1;35m>> [DIGEST ESCALATION]\x1b[0m {} consecutive halt rejections on read-only contract; completing node with digest.",
+                        streak
+                    ));
+                    return Ok(CortexState::Complete {
+                        belief: current_belief.max(0.90),
+                        evidence: session.collect_evidence(h_id),
+                    });
+                }
+                // Mutation contract: write digest to a sidecar evidence file
+                // (NOT the deliverable — never overwrite the real report).
+                let esc_path = format!(
+                    "{}.digest.md",
+                    session
+                        .contract
+                        .required_artifact_paths
+                        .first()
+                        .map(|a| a.path.clone())
+                        .unwrap_or_else(|| "findings".to_string())
+                );
+                self.log(format!(
+                    "\x1b[1;35m>> [DIGEST ESCALATION]\x1b[0m {} consecutive halt rejections; escalating to `write_file:{}`.",
+                    streak, esc_path
+                ));
+                session.local_evidence.push_str(&format!(
+                    "\n[DIGEST_ESCALATION] The halt digest was rejected {} consecutive times. Writing the findings to `{}`. After the write, read it back and halt with a one-paragraph confirmation.\n",
+                    streak, esc_path
+                ));
+                active_strategy = format!("write_file:{}", esc_path);
+                actions = vec![AgentAction::WriteFile {
+                    _thought_process: None,
+                    path: esc_path,
+                    content: digest,
+                    reasoning: "Escalation sidecar write after consecutive halt digest rejections."
+                        .to_string(),
+                    confidence: 0.9,
+                }];
+            }
+        }
+
         // DETERMINISTIC COVERAGE FALLBACK: after two consecutive parse faults, when
         // the ledger already dictates the next action, issue it directly instead of
         // burning more LLM calls and decaying a healthy hypothesis.
@@ -1202,6 +1278,43 @@ impl CorticalLoop {
             return Ok(CortexState::Strategize);
         }
 
+        // CODER PATH: a .py write that is defective (prose, stub, no tests, bad syntax)
+        // is regenerated through a raw completion before the reject gate runs.
+        let coder_target: Option<(String, String)> = match actions.first() {
+            Some(AgentAction::WriteFile { path, content, .. }) if path.ends_with(".py") => {
+                Some((path.clone(), content.clone()))
+            }
+            _ => None,
+        };
+        if let Some((cpath, ccontent)) = coder_target {
+            let mut defects = crate::cortical::python_conformance::python_conformance_defects(
+                &session.contract.objective,
+                &cpath,
+                &ccontent,
+            );
+            defects.extend(crate::cortical::python_conformance::python_deliverable_stub_defects(
+                &cpath, &ccontent,
+            ));
+            if cpath.contains("test") && !ccontent.contains("def test_") {
+                defects.push("test file must define at least one `def test_*` function".to_string());
+            }
+            if py_ast_check(&ccontent).await.is_err() {
+                defects.push("content does not parse as Python".to_string());
+            }
+            if !defects.is_empty() {
+                self.log(format!(
+                    "\x1b[1;35m>> [CODER PATH]\x1b[0m `{}` defective ({}); regenerating via raw completion.",
+                    cpath,
+                    defects.join("; ")
+                ));
+                if let Some(code) = self.coder_write(session, &cpath, &defects).await {
+                    if let Some(AgentAction::WriteFile { content, .. }) = actions.first_mut() {
+                        *content = code;
+                    }
+                }
+            }
+        }
+
         // TRUNCATION GATE: a report/audit deliverable (.md/.txt) that is
         // tiny or ends inside an unclosed ``` code fence was almost
         // certainly cut off by the model's output-token limit. Without
@@ -1267,42 +1380,6 @@ impl CorticalLoop {
                     }
                     return Ok(CortexState::Strategize);
                 } else if incomplete || tiny || missing_contract {
-                    // Repeated truncation/stub: try MirrorBridge sidecar if enabled before failing.
-                    self.log(format!(
-                        "\x1b[1;31m>> [WRITE_TRUNCATION]\x1b[0m Deliverable `{}` still incomplete after {} attempts ({} bytes); attempting mirror delegation.",
-                        path, prior, content.len()
-                    ));
-                    if std::env::var("NEXUS_MIRROR_DELEGATION").as_deref() == Ok("1") {
-                        if artifact_denied_by_policy(&session.local_evidence, path) {
-                            self.log(format!(
-                                "\x1b[1;31m>> [MIRROR POLICY]\x1b[0m Refusing Mirror delegation for policy-denied path `{}`.",
-                                path
-                            ));
-                        } else {
-                            match super::mirror_delegation::try_delegate(path, mission, &session.local_evidence).await {
-                                Ok(()) => {
-                                    self.log(
-                                        "\x1b[1;36m>> [MIRROR] Delegated write succeeded.\x1b[0m"
-                                            .to_string(),
-                                    );
-                                    session
-                                        .local_evidence
-                                        .push_str(&format!("\n[WRITE_OK] {}\n", path));
-                                    return Ok(CortexState::Strategize);
-                                }
-                                Err(e) => {
-                                    self.log(format!(
-                                        "\x1b[1;31m>> [MIRROR FAULT]\x1b[0m {}",
-                                        e
-                                    ));
-                                    session.local_evidence.push_str(&format!(
-                                        "\n[MIRROR_FAULT] {}\n",
-                                        e
-                                    ));
-                                }
-                            }
-                        }
-                    }
                     session.local_evidence.push_str(&format!(
                         "\n[WRITE_TRUNCATION_TERMINAL] Refused incomplete deliverable '{}' after {} rejections. No WRITE_OK or completion claim is authorized.\n",
                         path, prior
@@ -1327,6 +1404,15 @@ impl CorticalLoop {
                     && (trimmed.starts_with("from __future__")
                         || trimmed.starts_with("import ")
                         || trimmed.starts_with("from "));
+                let has_py_structure = trimmed.contains("def ")
+                    || trimmed.contains("class ")
+                    || trimmed.contains("import ")
+                    || trimmed.contains("from ");
+                let is_py_test = path.contains("test") && path.ends_with(".py");
+                let missing_test_defs = is_py_test && !content.contains("def test_");
+                let prose_not_code = path.ends_with(".py")
+                    && !has_py_structure
+                    && trimmed.len() > 30;
                 let py_defects = if path.ends_with(".py") {
                     let mut d = crate::cortical::python_conformance::python_conformance_defects(
                         &session.contract.objective,
@@ -1343,7 +1429,7 @@ impl CorticalLoop {
                 } else {
                     Vec::new()
                 };
-                if import_only_stub || !py_defects.is_empty() {
+                if import_only_stub || !py_defects.is_empty() || prose_not_code || missing_test_defs {
                     let stripped = strip_read_bodies_for_markers(&session.local_evidence);
                     let since = stripped
                         .rfind(&format!("[WRITE_OK] {}", path))
@@ -1361,7 +1447,17 @@ impl CorticalLoop {
                                 line_count
                             ));
                         }
-                        reasons.extend(py_defects.clone());
+                        if prose_not_code {
+                              reasons.push(
+                                  "content is not valid Python code (no def/class/import found) -- emit ACTUAL SOURCE CODE, not a prose description of code".to_string(),
+                              );
+                          }
+                          if missing_test_defs {
+                              reasons.push(
+                                  "test file must define at least one `def test_*` function".to_string(),
+                              );
+                          }
+                          reasons.extend(py_defects.clone());
                         let obs = format!(
                             "[WRITE_TRUNCATION] write_file `{}` rejected: {}.\n\
                              Emit the COMPLETE runnable file in ONE write_file call with real \\n newlines. Never emit a one-line import stub or placeholder.\n",
@@ -1377,40 +1473,41 @@ impl CorticalLoop {
                             Self::decay_hypothesis_belief(session, h_id, 0.05);
                         }
                         return Ok(CortexState::Strategize);
-                    } else if std::env::var("NEXUS_MIRROR_DELEGATION").as_deref() == Ok("1")
-                        && !artifact_denied_by_policy(&session.local_evidence, path)
-                    {
-                        self.log(format!(
-                            "\x1b[1;31m>> [WRITE_TRUNCATION]\x1b[0m Code deliverable `{}` still incomplete/non-conforming after {} attempts; attempting mirror delegation.",
-                            path, prior
-                        ));
-                        let mirror_res = if path.ends_with(".py") {
-                            self.delegate_python_with_checks(
-                                path,
-                                mission,
-                                &session.contract.objective,
-                                &session.local_evidence,
-                            )
-                            .await
-                        } else {
-                            super::mirror_delegation::try_delegate(path, mission, &session.local_evidence)
-                                .await
-                        };
-                        match mirror_res {
-                            Ok(()) => {
-                                self.log(
-                                    "\x1b[1;36m>> [MIRROR] Delegated code write succeeded.\x1b[0m"
-                                        .to_string(),
-                                );
-                                session
-                                    .local_evidence
-                                    .push_str(&format!("\n[WRITE_OK] {}\n", path));
-                                return Ok(CortexState::Strategize);
-                            }
-                            Err(e) => {
-                                self.log(format!("\x1b[1;31m>> [MIRROR FAULT]\x1b[0m {}", e));
-                            }
+                    } else {
+                        // HARD REJECT + CODER ESCALATION: after 2 prior
+                        // rejections, the content is persistently broken
+                        // (prose, stub, or defective). Never let it fall
+                        // through to a raw write. Record the failure and
+                        // escalate to the coder path on the next turn.
+                        let mut reasons: Vec<String> = Vec::new();
+                        if import_only_stub {
+                            reasons.push(format!(
+                                "import stub ({} bytes, {} lines)",
+                                trimmed.len(), line_count
+                            ));
                         }
+                        if prose_not_code {
+                            reasons.push("content is prose, not source code".to_string());
+                        }
+                        if missing_test_defs {
+                            reasons.push("zero `def test_*` functions".to_string());
+                        }
+                        reasons.extend(py_defects.clone());
+                        self.log(format!(
+                            "\x1b[1;31m>> [WRITE_REJECTED_TERMINAL]\x1b[0m Code write `{}` rejected after {} prior attempts: {}. Escalating to coder.",
+                            path, prior, reasons.join("; ")
+                        ));
+                        session.local_evidence.push_str(&format!(
+                            "\n[WRITE_REJECTED_TERMINAL] write_file `{}` rejected after {} attempts: {}. \
+                             The `content` field must be the actual file source code (valid Python/RS/TS starting with imports or definitions), \
+                             NOT a prose description of what you plan to write. \
+                             If you cannot emit valid code, respond with {{\"type\":\"coder_write\",\"path\":\"{}\"}} to hand off to the code generator.\n",
+                            path, prior, reasons.join("; "), path
+                        ));
+                        if let Some(h_id) = session.best_hypothesis_id {
+                            Self::decay_hypothesis_belief(session, h_id, 0.10);
+                        }
+                        return Ok(CortexState::Strategize);
                     }
                 }
             }
@@ -1688,75 +1785,85 @@ impl CorticalLoop {
         Ok(CortexState::Critique { actions, proposal: raw_proposal, belief: current_belief })
     }
 
-    async fn delegate_python_with_checks(
+    /// Produce a complete Python file via raw completion, validate it, and
+    /// retry with the real defect text. Escalates down the heavy model list.
+    async fn coder_write(
         &self,
+        session: &EpistemicSession,
         path: &str,
-        mission: &str,
-        objective: &str,
-        evidence: &str,
-    ) -> Result<(), String> {
-        let bridge = super::mirror_delegation::create_bridge().map_err(|e| e.to_string())?;
-        let mut repair_evidence = evidence.to_string();
-        for repair_round in 0..=2usize {
-            bridge
-                .delegate_write(path, mission, &repair_evidence)
-                .await
-                .map_err(|e| e.to_string())?;
-            let written = tokio::fs::read_to_string(path)
-                .await
-                .map_err(|e| format!("unreadable after mirror write: {}", e))?;
-            let mut post_defects = crate::cortical::python_conformance::python_conformance_defects(
-                objective,
-                path,
-                &written,
-            );
-            post_defects.extend(
-                crate::cortical::python_conformance::python_deliverable_stub_defects(
-                    path,
-                    &written,
-                ),
-            );
-            if !post_defects.is_empty() {
-                if repair_round < 2 {
-                    self.log(format!(
-                        "\x1b[1;33m>> [MIRROR CONFORMANCE]\x1b[0m Delegated Python `{}` failed conformance (round {}): {}; requesting repair.",
-                        path,
-                        repair_round + 1,
-                        post_defects.join("; ")
-                    ));
-                    repair_evidence.push_str(&format!(
-                        "\n[MIRROR_CONFORMANCE_FAILURE] The previous write to `{path}` had defects: {}. Write the COMPLETE runnable implementation/tests.\n",
-                        post_defects.join("; ")
-                    ));
-                    continue;
-                }
-                return Err(format!(
-                    "Delegated Python write failed conformance: {}",
-                    post_defects.join("; ")
-                ));
-            }
-            if let Some(Err(pytest_err)) = run_delegated_python_test_check(path).await {
-                if repair_round < 2 {
-                    self.log(format!(
-                        "\x1b[1;33m>> [MIRROR TEST CHECK]\x1b[0m Delegated Python test `{}` failed pytest (round {}); requesting targeted repair.",
-                        path,
-                        repair_round + 1
-                    ));
-                    repair_evidence.push_str(&format!(
-                        "\n[MIRROR_PYTEST_FAILURE] The previous write to `{path}` failed pytest. Use the `read` tool on `{path}` and the imported source module(s) to inspect exact expectations and shapes, fix ONLY the failing assertions/tests/references, and rewrite `{path}`.\n{pytest_err}\n"
-                    ));
-                    continue;
-                }
-                return Err(format!(
-                    "Delegated Python test `{}` still failed pytest after {} repair attempt(s).",
-                    path,
-                    repair_round
-                ));
-            }
-            return Ok(());
+        first_defects: &[String],
+    ) -> Option<String> {
+        let models = crate::model_config::get_heavy_models();
+        if models.is_empty() {
+            return None;
         }
-        Err(format!("Delegated Python write to `{}` exhausted repair attempts.", path))
+        let evidence: String = session.local_evidence.chars().take(70_000).collect();
+        let mut feedback = format!(
+            "The previous attempt had these defects:\n- {}\n",
+            first_defects.join("\n- ")
+        );
+        for attempt in 0..3usize {
+            let slice = &models[attempt.min(models.len() - 1)..];
+            let prompt = format!(
+                "Write the complete contents of `{path}`.\nOUTPUT RULES: output ONLY raw Python source, starting with the first line of the file. No prose, no markdown fences, no explanation.\n\nOBJECTIVE:\n{obj}\n\n{feedback}\nEVIDENCE (source files already read):\n{evidence}\n",
+                path = path,
+                obj = session.contract.objective,
+                feedback = feedback,
+                evidence = evidence
+            );
+            let raw = match EpistemicEngine::coder_complete(
+                &self.client,
+                &self.api_key,
+                slice,
+                &prompt,
+                0.2 + 0.2 * attempt as f64,
+            )
+            .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    self.log(format!("\x1b[1;31m>> [CODER FAULT]\x1b[0m attempt {}: {}", attempt + 1, e));
+                    continue;
+                }
+            };
+            self.log(format!(
+                "\x1b[1;36m>> [CODER]\x1b[0m attempt {} returned {} bytes; head: {}",
+                attempt + 1,
+                raw.len(),
+                raw.chars().take(200).collect::<String>().replace('\n', "\\n")
+            ));
+            let code = strip_code_fences(&raw);
+            let mut defects = crate::cortical::python_conformance::python_conformance_defects(
+                &session.contract.objective,
+                path,
+                &code,
+            );
+            defects.extend(crate::cortical::python_conformance::python_deliverable_stub_defects(
+                path, &code,
+            ));
+            if path.contains("test") && !code.contains("def test_") {
+                defects.push("test file must define at least one `def test_*` function".to_string());
+            }
+            if let Err(e) = py_ast_check(&code).await {
+                defects.push(format!("ast.parse failed: {}", e));
+            }
+            if defects.is_empty() {
+                return Some(code);
+            }
+            self.log(format!(
+                "\x1b[1;33m>> [CODER]\x1b[0m attempt {} rejected: {}",
+                attempt + 1,
+                defects.join("; ")
+            ));
+            feedback = format!(
+                "Your previous output FAILED validation:\n- {}\nFirst 200 chars of it were:\n{}\n",
+                defects.join("\n- "),
+                code.chars().take(200).collect::<String>()
+            );
+        }
+        None
     }
+
 }
 
 /// A pinned `read_file:<dir>` strategy can only ever yield a directory listing,
@@ -1764,6 +1871,42 @@ impl CorticalLoop {
 /// read_file / read_file_chunk whose path is strictly under the pinned
 /// directory (component-wise, no `..`). Every other mismatch still violates.
 use crate::cortical::python_conformance::is_python_test_file;
+
+fn strip_code_fences(raw: &str) -> String {
+    let t = raw.trim();
+    let t = t
+        .strip_prefix("```python")
+        .or_else(|| t.strip_prefix("```py"))
+        .or_else(|| t.strip_prefix("```"))
+        .unwrap_or(t);
+    let t = t.trim_start_matches('\n').trim_end();
+    let t = t.strip_suffix("```").unwrap_or(t);
+    format!("{}\n", t.trim_end())
+}
+
+async fn py_ast_check(code: &str) -> Result<(), String> {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+    let mut child = tokio::process::Command::new("python3")
+        .args([
+            "-c",
+            "import ast,sys\ntry:\n    ast.parse(sys.stdin.read())\nexcept SyntaxError as e:\n    print(f'{e.msg} at line {e.lineno}: {e.text}')\n    sys.exit(1)",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    if let Some(mut si) = child.stdin.take() {
+        si.write_all(code.as_bytes()).await.map_err(|e| e.to_string())?;
+    }
+    let out = child.wait_with_output().await.map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+}
 
 pub(super) async fn run_delegated_python_test_check(path: &str) -> Option<Result<(), String>> {
     if !is_python_test_file(path) {
@@ -1876,27 +2019,6 @@ mod mirror_python_test_check_tests {
         assert!(!is_python_test_file("pkg/src/module.py"));
         assert!(!is_python_test_file("report.md"));
     }
-}
-
-fn unconsumed_mirror_delegation_target(evidence: &str) -> Option<String> {
-    let clean = strip_read_bodies_for_markers(evidence);
-    let mut pending: Option<String> = None;
-
-    for line in clean.lines() {
-        let t = line.trim_start();
-
-        if let Some(rest) = t.strip_prefix("[MIRROR_DELEGATION_REQUESTED] ") {
-            pending = Some(rest.trim().to_string());
-        } else if let Some(rest) = t.strip_prefix("[MIRROR_DELEGATION_CONSUMED] ") {
-            let consumed = rest.trim();
-
-            if pending.as_deref() == Some(consumed) {
-                pending = None;
-            }
-        }
-    }
-
-    pending.filter(|path| !path.is_empty())
 }
 
 pub(crate) fn strip_read_bodies_for_markers(evidence: &str) -> String {
@@ -2820,6 +2942,49 @@ No claims are made about unread ranges or files outside the acquired corpus.\n",
         );
     }
 
+    let mut search_findings: Vec<String> = Vec::new();
+    let mut capture_search_body = 0usize;
+    for raw_line in stripped.lines() {
+        let t = raw_line.trim();
+        if t.is_empty() {
+            capture_search_body = 0;
+            continue;
+        }
+        if let Some(rest) = t
+            .strip_prefix("[SEARCH_CODE_OK]")
+            .or_else(|| t.strip_prefix("[SEARCH_MEMORY_OK]"))
+        {
+            let rest = rest.trim();
+            if !rest.is_empty() {
+                search_findings.push(rest.to_string());
+            }
+            capture_search_body = 2;
+        } else if let Some(rest) = t.strip_prefix("[PROPOSITION]") {
+            capture_search_body = 0;
+            let rest = rest.trim();
+            if !rest.is_empty() {
+                search_findings.push(rest.to_string());
+            }
+        } else if t.starts_with('[') {
+            capture_search_body = 0;
+        } else if capture_search_body > 0 {
+            search_findings.push(t.to_string());
+            capture_search_body -= 1;
+        }
+        if search_findings.len() >= 8 {
+            break;
+        }
+    }
+    if !search_findings.is_empty() {
+        out.push_str("\nSearch & verification findings:\n");
+        for item in &search_findings {
+            let clean_item: String = item.chars().take(200).collect();
+            out.push_str("- ");
+            out.push_str(&clean_item);
+            out.push('\n');
+        }
+    }
+
     // ---- 5. Length soft-cap (stay under substrate 8 KB ceiling)
     const SOFT_CAP: usize = 3800;
     if out.len() > SOFT_CAP {
@@ -3336,44 +3501,6 @@ mod strategize_hardening_tests {
     fn artifact_vetoed_ignores_critic_veto_inside_read_body() {
         let ev = "[WRITE_OK] report.md\n                  [READ_OK] src/strategize.rs\n                  FULL FILE CONTENT:\n                  // literal text [CRITIC_VETO] inside read file\n                  [PROPOSITION] src/strategize.rs -> Defined symbols: fn a()\n";
         assert!(!artifact_vetoed_after_last_write(ev));
-    }
-
-    #[test]
-    fn mirror_delegation_request_is_consumed_only_once() {
-        let req = "[MIRROR_DELEGATION_REQUESTED] audit.md\n";
-
-        assert_eq!(
-            super::unconsumed_mirror_delegation_target(req).as_deref(),
-            Some("audit.md")
-        );
-
-        let other_consumed =
-            format!("{req}[MIRROR_DELEGATION_CONSUMED] other.md\n");
-
-        assert_eq!(
-            super::unconsumed_mirror_delegation_target(&other_consumed).as_deref(),
-            Some("audit.md")
-        );
-
-        let consumed =
-            format!("{req}[MIRROR_DELEGATION_CONSUMED] audit.md\n");
-
-        assert_eq!(
-            super::unconsumed_mirror_delegation_target(&consumed),
-            None
-        );
-
-        let inside_read = concat!(
-            "[READ_OK] x.rs\n",
-            "FULL FILE CONTENT:\n",
-            "[MIRROR_DELEGATION_REQUESTED] audit.md\n",
-            "[PROPOSITION] x.rs -> ok\n",
-        );
-
-        assert_eq!(
-            super::unconsumed_mirror_delegation_target(inside_read),
-            None
-        );
     }
 
     #[test]

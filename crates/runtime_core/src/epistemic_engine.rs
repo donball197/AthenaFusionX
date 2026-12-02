@@ -71,6 +71,22 @@ fn extract_json_block<'a>(raw: &'a str) -> &'a str {
 }
 
 impl EpistemicEngine {
+    /// Raw-text completion: no tools, no forced tool choice, temperature > 0.
+    /// Used when a deliverable must be emitted as a whole file, not as a tool argument.
+    pub async fn coder_complete(
+        client: &Client,
+        api_key: &str,
+        models: &[String],
+        prompt: &str,
+        temperature: f64,
+    ) -> Result<String> {
+        let payload = serde_json::json!({
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": temperature, "maxOutputTokens": 12000}
+        });
+        Self::safe_api_call(client, api_key, models, &payload).await
+    }
+
     pub async fn safe_api_call(
         client: &Client,
         api_key: &str,
@@ -1017,7 +1033,7 @@ impl EpistemicEngine {
             "http://127.0.0.1:9380/v1/embeddings",
             scoped_problem,
             "",
-            &[],
+            &crate::episodic::load_corpus(),
             3,
         )
         .await
@@ -1213,10 +1229,11 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
             crate::cortical_loop::strategize::unresolved_pytest_conformance_needs_inspection(
                 evidence_so_far,
             ) || strategy.contains("read_file/search_code");
-        let phase = if needs_pytest_inspection {
+        let phase = if needs_pytest_inspection || strategy.starts_with("surgical_edit_or_inspect:") {
             crate::tools::schema::CognitivePhase::All
         } else if strategy.starts_with("write_file:")
             || strategy.starts_with("edit_or_write:")
+            || strategy.starts_with("surgical_edit:")
             || strategy.starts_with("diff_patch:")
             || strategy.starts_with("patch_function:")
             || strategy.starts_with("replace_lines:")
@@ -1360,6 +1377,9 @@ Examples:
 - read_file:<path> -> emit read_file for that exact path.
 - execute_command:<command> -> emit execute_command with that exact command.
 - write_file:<path> -> emit write_file for that exact path.
+- edit_or_write:<path> -> prefer replace_lines or diff_patch if the file exists; otherwise write_file.
+- surgical_edit:<path> -> emit replace_lines or diff_patch for that exact path (do NOT use write_file).
+- surgical_edit_or_inspect:<path> -> emit replace_lines or diff_patch for that exact path, or read_file/search_code if an ImportError/AttributeError requires inspecting imported modules (do NOT use write_file).
 - synthesize_report:<path> -> emit the required report action.
 
 Do NOT substitute a different tool merely because another tool appears more useful for the ORIGINAL DIRECTIVE.

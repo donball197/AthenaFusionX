@@ -51,6 +51,74 @@ fn l2_normalize(mut v: Vec<f32>) -> Vec<f32> {
 /// Retrieve the top-k prior strategies for this objective, preferring episodes
 /// recorded under the same contract signature and weighting successful
 /// outcomes above failed ones.
+/// Persist episodes to disk so they survive across runs.
+const EPISODE_STORE_PATH: &str = ".athena/episodes.jsonl";
+
+pub fn load_corpus() -> Vec<Episode> {
+    let path = std::path::Path::new(EPISODE_STORE_PATH);
+    if !path.exists() {
+        return Vec::new();
+    }
+    let content = std::fs::read_to_string(path).unwrap_or_default();
+    content
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| serde_json::from_str::<Episode>(l).ok())
+        .collect()
+}
+
+pub fn store_episode(episode: &Episode) {
+    if let Some(parent) = std::path::Path::new(EPISODE_STORE_PATH).parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let json = serde_json::to_string(episode).unwrap_or_default();
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(EPISODE_STORE_PATH)
+    {
+        let _ = writeln!(f, "{}", json);
+    }
+}
+
+pub async fn record_outcome(
+    client: &reqwest::Client,
+    embed_endpoint: &str,
+    objective: &str,
+    chosen_strategy: &str,
+    outcome: EpisodeOutcome,
+    node_id: &str,
+) {
+    let embedding = match client
+        .post(embed_endpoint)
+        .json(&serde_json::json!({ "input": objective, "model": "granite-311m-edge" }))
+        .send()
+        .await
+    {
+        Ok(resp) => match resp.json::<serde_json::Value>().await {
+            Ok(val) => val["data"][0]["embedding"]
+                .as_array()
+                .map(|a| {
+                    let raw: Vec<f32> = a.iter().filter_map(|v| v.as_f64().map(|f| f as f32)).collect();
+                    l2_normalize(raw)
+                })
+                .unwrap_or_default(),
+            Err(_) => Vec::new(),
+        },
+        Err(_) => Vec::new(),
+    };
+
+    let episode = Episode {
+        objective_embedding: embedding,
+        contract_signature: contract_signature(&[]),
+        chosen_strategy: chosen_strategy.to_string(),
+        outcome,
+        node_id: node_id.to_string(),
+    };
+    store_episode(&episode);
+}
+
 pub async fn suggest(
     client: &reqwest::Client,
     embed_endpoint: &str,

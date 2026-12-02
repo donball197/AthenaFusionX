@@ -93,6 +93,7 @@ pub fn resolve_provider(model_name: &str) -> ProviderResolved {
         || model.contains("deepseek")
         || model.contains("meta/")
         || model.starts_with("google/")
+        || model.starts_with("poolside/")
     {
         let api_key = env::var("NVIDIA_API_KEY").unwrap_or_default();
         return ProviderResolved {

@@ -15,11 +15,28 @@ pub fn build_enhanced_mission(
     coverage_gap: Option<(u32, u32)>,
 ) -> String {
     let enhanced = if write_phase_ready {
-        format!(
-            "{}\n\n[PHASE MANDATE: RECONNAISSANCE VERIFIED]\nThe deterministic reconnaissance contract has been satisfied. The required deliverable MUST now be produced at '{}' using the native `write_file` action.",
-            mission,
-            unwritten_targets[0]
-        )
+        let target = &unwritten_targets[0];
+        let surgical_repair = !target.ends_with(".md")
+            && !target.ends_with(".txt")
+            && std::path::Path::new(target.as_str()).is_file()
+            && crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
+                .contains("[WRITE_CONFORMANCE_FAILED]")
+            && std::fs::read_to_string(target.as_str())
+                .map(|c| c.lines().filter(|l| !l.trim().is_empty()).count() >= 10)
+                .unwrap_or(false);
+        if surgical_repair {
+            format!(
+                "{}\n\n[PHASE MANDATE: SURGICAL REPAIR]\nThe deliverable `{}` already exists on disk and failed conformance. Fix ONLY the failing lines using `replace_lines` or `diff_patch` (do NOT rewrite the whole file with `write_file`).",
+                mission,
+                target
+            )
+        } else {
+            format!(
+                "{}\n\n[PHASE MANDATE: RECONNAISSANCE VERIFIED]\nThe deterministic reconnaissance contract has been satisfied. The required deliverable MUST now be produced at '{}' using the native `write_file` action.",
+                mission,
+                target
+            )
+        }
     } else if let Some((gap_s, gap_e)) = coverage_gap {
         let gap_len = (gap_e as i64 - gap_s as i64 + 1).clamp(1, 400);
         let gap_path = session
@@ -175,7 +192,24 @@ pub fn conformance_feedback(evidence: &str) -> String {
     for (i, f) in failures.iter().enumerate() {
         out.push_str(&format!("Defect {}: {}\n", i + 1, f));
     }
-    out.push_str("\nFIX REQUIREMENTS:\n- Write the COMPLETE file in ONE write_file call\n- Address EVERY defect listed above\n");
+    let surgical_mode = failures.iter().any(|f| {
+        f.contains("pytest check failed:")
+            || f.contains("do NOT rewrite the whole file")
+            || f.contains("[CONFORMANCE_FILE_SLICE]")
+    });
+    if surgical_mode {
+        out.push_str("\nFIX REQUIREMENTS:\n- The file already exists on disk: use surgical `replace_lines` or `diff_patch` on ONLY the failing lines\n- Do NOT rewrite the whole file with `write_file`\n- Address EVERY defect listed above\n");
+    } else {
+        out.push_str("\nFIX REQUIREMENTS:\n- Write the COMPLETE file in ONE write_file call\n- Address EVERY defect listed above\n");
+    }
+    if let Some(start) = clean.rfind("[CONFORMANCE_FILE_SLICE] ") {
+        if let Some(end_rel) = clean[start..].find("[END_CONFORMANCE_FILE_SLICE]") {
+            let slice_block = &clean[start..start + end_rel + "[END_CONFORMANCE_FILE_SLICE]".len()];
+            out.push('\n');
+            out.push_str(slice_block);
+            out.push('\n');
+        }
+    }
     let python = failures
         .iter()
         .any(|f| f.contains(".py") || f.contains("SyntaxError") || f.contains("def "));
@@ -214,5 +248,14 @@ mod conformance_feedback_tests {
     fn markdown_failure_gets_no_python_rules() {
         let f = conformance_feedback("[WRITE_CONFORMANCE_FAILED] report.md: too short\n");
         assert!(!f.contains("semicolons"));
+    }
+
+    #[test]
+    fn pytest_failure_forces_surgical_edit_and_attaches_file_slice() {
+        let ev = "[CONFORMANCE_FILE_SLICE] tests/test_vision_unit.py\n  10 | from foo.foo import bar\n[END_CONFORMANCE_FILE_SLICE]\n[WRITE_CONFORMANCE_FAILED] `tests/test_vision_unit.py`: pytest check failed: ModuleNotFoundError\n";
+        let f = conformance_feedback(ev);
+        assert!(f.contains("replace_lines"));
+        assert!(!f.contains("Write the COMPLETE file in ONE write_file call"));
+        assert!(f.contains("10 | from foo.foo import bar"));
     }
 }

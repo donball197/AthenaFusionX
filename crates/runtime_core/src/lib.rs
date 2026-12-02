@@ -31,7 +31,6 @@ pub mod logger;
 pub mod logic_engine;
 pub mod memory_actor;
 pub mod metrics;
-pub mod mirror_bridge;
 pub mod model_config;
 pub mod orchestrator;
 pub mod orchestrator_v2;
