@@ -5,7 +5,7 @@
 //! the READ_* verification corpus. Only explicit "lines X-Y" claims are
 //! required to match the coverage ledger spans.
 
-const SKIP: &[&str] = &[
+pub(crate) const SKIP: &[&str] = &[
     "u8",
     "u16",
     "u32",
@@ -93,12 +93,12 @@ fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-fn is_ident(s: &str) -> bool {
+pub(crate) fn is_ident(s: &str) -> bool {
     let mut it = s.chars();
     matches!(it.next(), Some(c) if c.is_alphabetic() || c == '_') && it.all(is_word_char)
 }
 
-fn word_present(hay: &str, needle: &str) -> bool {
+pub(crate) fn word_present(hay: &str, needle: &str) -> bool {
     hay.match_indices(needle).any(|(i, _)| {
         let before = hay[..i].chars().next_back();
         let after = hay[i + needle.len()..].chars().next();
@@ -987,6 +987,129 @@ pub fn range_defects(report: &str, spans: &[FnSpan], min_len: usize) -> Vec<Stri
 }
 
 /// All deterministic defects of a read-only halt report. Empty = acceptable.
+fn path_absence_verified_in_evidence(path: &str, evidence: &str) -> (bool, bool) {
+    let clean = path.trim().trim_matches(|c: char| matches!(c, '`' | ',' | '.' | ';' | ':' | '(' | ')'));
+    let fname = std::path::Path::new(clean)
+        .file_name()
+        .and_then(|f| f.to_str())
+        .unwrap_or(clean);
+
+    let matches_target = |candidate: &str| {
+        let c = candidate.trim();
+        crate::evidence_paths::paths_equivalent(c, clean)
+            || (!clean.contains('/') && c.ends_with(&format!("/{}", clean)))
+            || (!fname.is_empty() && c.ends_with(&format!("/{}", fname)) && clean.ends_with(fname))
+    };
+
+    let mut was_read = false;
+    let mut absence_verified = false;
+
+    let ev_lines: Vec<&str> = evidence.lines().collect();
+    let mut i = 0usize;
+    while i < ev_lines.len() {
+        let t = ev_lines[i].trim_start();
+        if let Some(rest) = t.strip_prefix("[READ_OK]") {
+            if matches_target(rest) {
+                was_read = true;
+            }
+        } else if let Some(rest) = t.strip_prefix("[READ_CHUNK_OK] File:") {
+            if let Some(p) = rest.split(" | ").next() {
+                if matches_target(p) {
+                    was_read = true;
+                }
+            }
+        } else if let Some(rest) = t.strip_prefix("[ACTION FAILED]") {
+            if crate::evidence_paths::is_confirmed_absence(rest)
+                && (rest.contains(clean) || (!fname.is_empty() && rest.contains(fname)))
+            {
+                absence_verified = true;
+            }
+        } else if t.starts_with("[SEARCH_CODE_OK]") || t.starts_with("[SEARCH_CHECKED_OK]") {
+            if t.contains(clean) || (!fname.is_empty() && t.contains(fname)) {
+                absence_verified = true;
+            }
+        } else if t.starts_with("[CMD_OK]") {
+            let mut j = i + 1;
+            let mut block_mentions_target = t.contains(clean) || (!fname.is_empty() && t.contains(fname));
+            let mut block_shows_missing = false;
+            while j < ev_lines.len() && !ev_lines[j].trim_start().starts_with('[') {
+                let bl = ev_lines[j].to_ascii_lowercase();
+                if ev_lines[j].contains(clean) || (!fname.is_empty() && ev_lines[j].contains(fname)) {
+                    block_mentions_target = true;
+                }
+                if bl.contains("no such file or directory")
+                    || bl.contains("does not exist")
+                    || bl.contains("not found")
+                {
+                    block_shows_missing = true;
+                }
+                j += 1;
+            }
+            if block_mentions_target && block_shows_missing {
+                absence_verified = true;
+            }
+            i = j;
+            continue;
+        }
+        i += 1;
+    }
+
+    (was_read, absence_verified)
+}
+
+pub fn unsupported_absence_paths(report: &str, local_evidence: &str) -> Vec<String> {
+    const ABSENCE_PHRASES: &[&str] = &[
+        "not present",
+        "noted as absent",
+        "(absent)",
+        "— absent",
+        "- absent",
+        "absent at",
+        "not found at",
+        "file does not exist",
+        "path does not exist",
+        "were absent",
+        "are absent",
+        "is absent",
+    ];
+    const EXTS: &[&str] = &[".rs", ".py", ".ts", ".js", ".toml", ".md", ".json", ".yaml", ".yml", ".txt", ".sh"];
+
+    let mut issues = Vec::new();
+    for line in report.lines() {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("no absent")
+            || lower.contains("absent paths: none")
+            || lower.contains("present and read")
+            || !ABSENCE_PHRASES.iter().any(|p| lower.contains(p))
+        {
+            continue;
+        }
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        for (idx, tok) in tokens.iter().enumerate() {
+            let cleaned = tok.trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | ',' | ';' | ':' | '(' | ')'));
+            if !EXTS.iter().any(|ext| cleaned.ends_with(ext)) {
+                continue;
+            }
+            // Skip container references like "in foo.rs, `bar` is absent"
+            if idx > 0 {
+                let prev = tokens[idx - 1].to_ascii_lowercase();
+                if matches!(prev.as_str(), "in" | "from" | "inside" | "of") {
+                    continue;
+                }
+            }
+            let (was_read, absence_verified) = path_absence_verified_in_evidence(cleaned, local_evidence);
+            if was_read {
+                issues.push(format!("`{}` claimed absent but was read in evidence", cleaned));
+            } else if !absence_verified {
+                issues.push(format!("`{}` claimed absent without read/search/PATH_NOT_FOUND check", cleaned));
+            }
+        }
+    }
+    issues.sort();
+    issues.dedup();
+    issues
+}
+
 pub fn halt_defects(report: &str, local_evidence: &str) -> Vec<String> {
     // Symbol verification MUST run against the raw evidence blob, not the
     // read_lines map. read_lines exists for line-number tracking
@@ -1004,9 +1127,29 @@ pub fn halt_defects(report: &str, local_evidence: &str) -> Vec<String> {
     if !bad.is_empty() {
         out.push(format!("symbols not found in the file content read: {}", bad.join(", ")));
     }
+    out.extend(unsupported_absence_paths(report, local_evidence));
     out.extend(report_defects(report, &corpus));
     out.extend(range_defects(report, &spans, 20));
     out
+}
+
+#[cfg(test)]
+mod unsupported_absence_path_tests {
+    use super::unsupported_absence_paths;
+
+    #[test]
+    fn flags_unverified_and_contradicted_absent_paths() {
+        let report = "Optional paths halt_gate.rs and strategy_match.rs were not present at the listed paths.";
+        let none = "";
+        assert_eq!(unsupported_absence_paths(report, none).len(), 2);
+
+        let read_ev = "[READ_OK] crates/runtime_core/src/halt_gate.rs\nFULL FILE CONTENT:\nfn ok() {}\n";
+        let issues = unsupported_absence_paths("halt_gate.rs (absent)", read_ev);
+        assert!(issues.iter().any(|i| i.contains("claimed absent but was read")), "{issues:?}");
+
+        let missing_ev = "[ACTION FAILED] OS rejected action: PATH_NOT_FOUND: crates/runtime_core/src/halt_gate.rs does not exist\n";
+        assert!(unsupported_absence_paths("halt_gate.rs (absent)", missing_ev).is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -1142,7 +1285,7 @@ fn public_definitions(corpus: &str) -> std::collections::HashSet<String> {
 /// items in the project source. Requiring a project-level `pub` definition
 /// for each of them makes the grounding gate unsatisfiable for a
 /// comprehensive audit report.
-fn is_grounding_skip_token(name: &str) -> bool {
+pub(crate) fn is_grounding_skip_token(name: &str) -> bool {
     matches!(
         name,
         // Std types and traits.

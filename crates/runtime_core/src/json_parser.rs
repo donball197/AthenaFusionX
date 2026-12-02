@@ -3,24 +3,52 @@ use anyhow::Result;
 
 pub fn sanitize_json_escapes(json_str: &str) -> String {
     let mut sanitized = String::with_capacity(json_str.len() + 128);
+    let mut chars = json_str.chars().peekable();
     let mut in_string = false;
-    let mut last_char = ' ';
+    let mut escaped = false;
 
-    for c in json_str.chars() {
+    while let Some(c) = chars.next() {
+        if !in_string {
+            if c == '"' {
+                in_string = true;
+            }
+            sanitized.push(c);
+            continue;
+        }
+
+        if escaped {
+            escaped = false;
+            sanitized.push(c);
+            continue;
+        }
+
         match c {
-            '"' if last_char != '\\' => {
-                in_string = !in_string;
+            '"' => {
+                in_string = false;
                 sanitized.push('"');
             }
-            '\n' if in_string => sanitized.push_str("\\n"),
-            '\r' if in_string => sanitized.push_str("\\r"),
-            '\t' if in_string => sanitized.push_str("\\t"),
+            '\n' => sanitized.push_str("\\n"),
+            '\r' => sanitized.push_str("\\r"),
+            '\t' => sanitized.push_str("\\t"),
             '\\' => {
-                sanitized.push('\\');
+                let valid_escape = match chars.peek().copied() {
+                    Some('"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't') => true,
+                    Some('u') => {
+                        let mut look = chars.clone();
+                        let _ = look.next();
+                        (0..4).all(|_| look.next().is_some_and(|h| h.is_ascii_hexdigit()))
+                    }
+                    _ => false,
+                };
+                if valid_escape {
+                    escaped = true;
+                    sanitized.push('\\');
+                } else {
+                    sanitized.push_str("\\\\");
+                }
             }
             _ => sanitized.push(c),
         }
-        last_char = c;
     }
     sanitized
 }
@@ -44,7 +72,10 @@ fn try_unwrap_envelope(s: &str) -> Option<Vec<crate::agent_protocol::AgentAction
         if candidate.is_empty() {
             continue;
         }
-        let Ok(val) = serde_json::from_str::<serde_json::Value>(candidate) else {
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(candidate).or_else(|_| {
+            let repaired = sanitize_json_escapes(candidate);
+            serde_json::from_str::<serde_json::Value>(&repaired)
+        }) else {
             continue;
         };
         // Envelope A: {"reasoning": "...", "actions": [...]}

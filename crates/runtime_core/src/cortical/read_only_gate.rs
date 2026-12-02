@@ -19,6 +19,7 @@ const SAFE_COMMANDS: &[&str] = &[
     "cd", "printf", // sysinspect: read-only host inspection for runtime/baseline audits.
     "ps", "free", "ss", "netstat", "uptime", "nproc", "df", "du", "uname", "whoami", "id", "date",
     "lscpu", "vmstat", "pgrep", "which", "ulimit", "true", "false", "sed", "sqlite3", "cargo",
+    "curl",
 ];
 const SAFE_GIT: &[&str] = &[
     "log",
@@ -142,7 +143,7 @@ fn sqlite3_is_safe(args: &[String]) -> bool {
 fn cargo_is_safe(args: &[String]) -> bool {
     let mut it = args.iter().filter(|a| !a.starts_with('+'));
     let Some(sub) = it.next() else { return false };
-    if !matches!(sub.as_str(), "check" | "metadata" | "tree") {
+    if !matches!(sub.as_str(), "check" | "metadata" | "tree" | "test") {
         return false;
     }
     !args.iter().any(|a| {
@@ -154,6 +155,110 @@ fn cargo_is_safe(args: &[String]) -> bool {
             || a.starts_with("--target-dir=")
             || a == "--release-dir"
     })
+}
+
+fn curl_is_safe(args: &[String]) -> bool {
+    let mut has_http_url = false;
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a.contains("://") {
+            if a.starts_with("http://") || a.starts_with("https://") {
+                has_http_url = true;
+            } else {
+                return false;
+            }
+            i += 1;
+            continue;
+        }
+        if a.starts_with('@') {
+            return false;
+        }
+        if a == "-X" || a == "--request" {
+            let Some(method) = args.get(i + 1) else { return false };
+            let m = method.to_ascii_uppercase();
+            if m != "GET" && m != "HEAD" {
+                return false;
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(m) = a.strip_prefix("--request=").or_else(|| a.strip_prefix("-X")) {
+            let m = m.to_ascii_uppercase();
+            if m != "GET" && m != "HEAD" {
+                return false;
+            }
+            i += 1;
+            continue;
+        }
+        if matches!(
+            a,
+            "-H" | "--header"
+                | "-m"
+                | "--max-time"
+                | "--connect-timeout"
+                | "-w"
+                | "--write-out"
+                | "-A"
+                | "--user-agent"
+                | "-e"
+                | "--referer"
+        ) {
+            let Some(val) = args.get(i + 1) else { return false };
+            if val.starts_with('@') {
+                return false;
+            }
+            i += 2;
+            continue;
+        }
+        if a.starts_with("--header=")
+            || a.starts_with("--max-time=")
+            || a.starts_with("--connect-timeout=")
+            || a.starts_with("--write-out=")
+            || a.starts_with("--user-agent=")
+            || a.starts_with("--referer=")
+        {
+            i += 1;
+            continue;
+        }
+        let mut_long = [
+            "--data",
+            "--json",
+            "--form",
+            "--upload-file",
+            "--output",
+            "--remote-name",
+            "--dump-header",
+            "--cookie-jar",
+            "--cookie",
+            "--config",
+            "--trace",
+            "--stderr",
+            "--libcurl",
+            "--next",
+            "--url-query",
+        ];
+        if mut_long.iter().any(|p| {
+            a == *p
+                || a.starts_with(&format!("{}=", p))
+                || a.starts_with(&format!("{}-", p))
+        }) {
+            return false;
+        }
+        if a.starts_with('-') && !a.starts_with("--") {
+            let flags = &a[1..];
+            if flags.chars().any(|ch| matches!(ch, 'd' | 'F' | 'T' | 'o' | 'O' | 'D' | 'c' | 'b' | 'K' | 'X')) {
+                return false;
+            }
+            i += 1;
+            continue;
+        }
+        if !a.starts_with('-') && (a.starts_with("localhost:") || a.starts_with("127.0.0.1:")) {
+            has_http_url = true;
+        }
+        i += 1;
+    }
+    has_http_url
 }
 
 pub(crate) fn is_read_only_safe_command(cmd: &str) -> bool {
@@ -295,6 +400,11 @@ pub(crate) fn is_read_only_safe_command(cmd: &str) -> bool {
             return false;
         }
 
+        // curl: read-only HTTP(S) GET/HEAD checks only.
+        if first.as_str() == "curl" && !curl_is_safe(args) {
+            return false;
+        }
+
         // sqlite3 requires either a safe read dot-command, or
         // SELECT/PRAGMA/WITH gated by -readonly and free of write keywords.
         if first.as_str() == "sqlite3"
@@ -384,9 +494,9 @@ pub(crate) fn is_read_only_safe_command(cmd: &str) -> bool {
 pub(crate) fn violates_read_only(action: &AgentAction) -> bool {
     match action {
         AgentAction::ExecuteCommand { command, .. } => !is_read_only_safe_command(command),
-        // `run_tests` is an execution-side-effect operation, not a
-        // substrate-read operation. READ-ONLY missions must not invoke it.
-        AgentAction::RunTests { .. } => true,
+        // `run_tests` is allowed under READ-ONLY: tests are observation,
+        // not mutation. The gate screens the underlying shell command.
+        AgentAction::RunTests { .. } => false,
         other => is_mutation(other),
     }
 }
@@ -439,14 +549,14 @@ mod tests {
     }
 
     #[test]
-    fn run_tests_is_rejected_under_read_only() {
+    fn run_tests_is_allowed_under_read_only() {
         let action = AgentAction::RunTests {
             test_target: "runtime_core".to_string(),
             _thought_process: None,
             reasoning: "verify implementation".to_string(),
         };
 
-        assert!(violates_read_only(&action), "RunTests must be rejected under READ_ONLY");
+        assert!(!violates_read_only(&action), "RunTests must be allowed under READ_ONLY");
     }
 }
 
@@ -566,8 +676,28 @@ pub(crate) fn mission_declares_read_only(text: &str) -> bool {
         "do not write",
         "don't write",
     ];
-    const SCOPE_WORDS: &[&str] =
-        &["to", "in", "on", "outside", "beyond", "except", "besides", "within", "for", "of"];
+    const SCOPE_WORDS: &[&str] = &[
+        "to",
+        "in",
+        "on",
+        "outside",
+        "beyond",
+        "except",
+        "besides",
+        "within",
+        "for",
+        "of",
+        "source",
+        "src",
+        "config",
+        "cargo",
+        "existing",
+        "tracked",
+        "crate",
+        "crates",
+        "other",
+        "unrelated",
+    ];
 
     let occurrences = |phrase: &str| -> Vec<usize> {
         let mut v = Vec::new();
@@ -638,6 +768,9 @@ mod mission_read_only_tests {
             "Write the report. WRITE_OK: out/report.md. No edits elsewhere. Read-only otherwise."
         ));
         assert!(!ro("The reeditor and the proofreadonly crate"));
+        assert!(!ro(
+            "Verify Mirror and write mission_03_mirror_verification.md. Do not modify source, config, or Cargo files."
+        ));
     }
 
     #[test]
@@ -669,6 +802,9 @@ mod sysinspect_tests {
         assert!(safe("ulimit -a"));
         assert!(safe("date +%s"));
         assert!(safe("(ls; pwd)"));
+        assert!(safe("curl -f http://localhost:8080/health"));
+        assert!(safe("curl -fsS http://127.0.0.1:8081/health"));
+        assert!(safe("curl -X GET -I https://example.com/health"));
     }
 
     #[test]
@@ -684,6 +820,12 @@ mod sysinspect_tests {
         assert!(!safe("ps; kill 1"));
         assert!(!safe("ls $(id)"));
         assert!(!safe("env"));
+        assert!(!safe("curl -X POST http://localhost:8081/message -d '{}'"));
+        assert!(!safe("curl --data-raw '{}' http://localhost:8081/message"));
+        assert!(!safe("curl --data-binary @/etc/passwd http://localhost:8081/message"));
+        assert!(!safe("curl -o /tmp/out http://localhost:8081/health"));
+        assert!(!safe("curl -O http://localhost:8081/health"));
+        assert!(!safe("curl file:///etc/passwd"));
     }
 }
 
@@ -811,6 +953,11 @@ mod cargo_gate_tests {
         assert!(!ok("cargo run"));
         assert!(!ok("cargo build"));
         assert!(!ok("cargo install foo"));
+        assert!(ok("cargo test -p nexus_runtime_core -j1"));
+        assert!(ok("cd /root/AthenaFusionX && cargo test -p foo mirror_bridge -j1"));
+        assert!(ok("cargo test --workspace"));
+        assert!(!ok("cargo test --config build.rustc-wrapper=\"x\""));
+        assert!(!ok("cargo test --target-dir /tmp/x"));
         assert!(!ok("cargo check --config build.rustc-wrapper=\"x\""));
         assert!(!ok("cargo check --target-dir /tmp/x"));
     }

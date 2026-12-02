@@ -100,6 +100,7 @@ impl EpistemicEngine {
             }
             let resolved = resolve_provider(model_endpoint);
             let mut retries = 0;
+            let mut max_tokens_override: Option<u64> = None;
 
             loop {
                 eprintln!(
@@ -135,6 +136,46 @@ impl EpistemicEngine {
                         if let Some(obj) = p.as_object_mut() {
                             obj.remove("forced_tool_choice");
                         }
+                        let ep_l = model_endpoint.to_ascii_lowercase();
+                        let thinking_cfg = if ep_l.contains("2.5") {
+                            Some(serde_json::json!({ "thinkingBudget": 128 }))
+                        } else if ep_l.contains("gemini-3")
+                            || ep_l.contains("gemini-4")
+                            || ep_l.contains("flash-lite")
+                        {
+                            Some(serde_json::json!({ "thinkingLevel": "LOW" }))
+                        } else {
+                            None
+                        };
+                        if let Some(tc) = thinking_cfg {
+                            if let Some(gen) = p
+                                .pointer_mut("/generationConfig")
+                                .and_then(|v| v.as_object_mut())
+                            {
+                                gen.entry("thinkingConfig").or_insert(tc);
+                            } else if let Some(obj) = p.as_object_mut() {
+                                obj.insert(
+                                    "generationConfig".into(),
+                                    serde_json::json!({ "thinkingConfig": tc }),
+                                );
+                            }
+                        }
+                        if let Some(override_tokens) = max_tokens_override {
+                            if let Some(gen) = p
+                                .pointer_mut("/generationConfig")
+                                .and_then(|v| v.as_object_mut())
+                            {
+                                gen.insert(
+                                    "maxOutputTokens".into(),
+                                    serde_json::json!(override_tokens),
+                                );
+                            } else if let Some(obj) = p.as_object_mut() {
+                                obj.insert(
+                                    "generationConfig".into(),
+                                    serde_json::json!({ "maxOutputTokens": override_tokens }),
+                                );
+                            }
+                        }
                         (u, p)
                     }
                     "nvidia" | "nexus" | "bob" | _ => {
@@ -143,16 +184,23 @@ impl EpistemicEngine {
                             .and_then(|v| v.as_str())
                             .unwrap_or("");
 
-                        let requested_max_tokens = payload
-                            .pointer("/generationConfig/maxOutputTokens")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(4096);
-                        let effective_max_tokens =
-                            if model_endpoint.contains("Beam") && retries >= 1 {
-                                requested_max_tokens.max(8192)
+                        let requested_max_tokens = max_tokens_override.unwrap_or_else(|| {
+                            payload
+                                .pointer("/generationConfig/maxOutputTokens")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(4096)
+                        });
+                        let ep_lower = model_endpoint.to_ascii_lowercase();
+                        let effective_max_tokens = (if ep_lower.contains("nemotron-3-ultra")
+                                || ep_lower.contains("nemotron-3.5")
+                                || ep_lower.contains("laguna")
+                                || (model_endpoint.contains("Beam") && retries >= 1)
+                            {
+                                requested_max_tokens.max(16384)
                             } else {
                                 requested_max_tokens
-                            };
+                            })
+                            .saturating_mul(2u64.pow(retries.min(3) as u32));
 
                         let mut p = serde_json::json!({
                             "model": model_endpoint,
@@ -214,13 +262,14 @@ impl EpistemicEngine {
                                 p["messages"][0]["content"] = serde_json::json!(msg);
                             }
                         }
-                        // Reasoning control for NVIDIA NIM. GLM ignores
-                        // chat_template_kwargs and needs top-level
-                        // reasoning_effort; others use the template kwargs.
+                        // Reasoning control for NVIDIA NIM. GLM and Nemotron-3-Ultra
+                        // use top-level reasoning_effort="low" (without enable_thinking:false,
+                        // which strips reasoning_content to 0 tokens); others use template kwargs.
                         if resolved.provider_name == "nvidia" {
-                            if model_endpoint.to_ascii_lowercase().starts_with("z-ai/") {
+                            if ep_lower.starts_with("z-ai/") || ep_lower.contains("nemotron-3-ultra") {
                                 p["reasoning_effort"] = serde_json::json!("low");
                             } else {
+                                p["reasoning_effort"] = serde_json::json!("low");
                                 p["chat_template_kwargs"] = serde_json::json!({
                                     "enable_thinking": false,
                                     "thinking": false,
@@ -432,20 +481,29 @@ impl EpistemicEngine {
                 };
 
                 if finish_reason == "MAX_TOKENS" || finish_reason == "length" {
+                    let current_budget = max_tokens_override.unwrap_or_else(|| {
+                        payload
+                            .pointer("/generationConfig/maxOutputTokens")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(4096)
+                    });
+                    let next_budget = current_budget.saturating_mul(2).min(32768);
                     last_err = anyhow!(
-                        "{} response truncated ({}) after {} chars -- retrying",
+                        "{} response truncated ({}) after {} chars at max_tokens={} -- retrying",
                         model_endpoint,
                         finish_reason,
-                        final_text.len()
+                        final_text.len(),
+                        current_budget
                     );
                     retries += 1;
                     eprintln!(
-                        "[RETRY] {} truncated-response attempt {}/2: {}",
+                        "[RETRY] {} truncated-response attempt {}/3: {}",
                         model_endpoint, retries, last_err
                     );
-                    if retries >= 2 {
+                    if retries >= 3 || (next_budget == current_budget && retries >= 2) {
                         break;
                     }
+                    max_tokens_override = Some(next_budget);
                     tokio::time::sleep(Duration::from_secs(2)).await;
                     continue;
                 }
@@ -1151,7 +1209,14 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
         // when prior evidence has already advanced the session into the
         // verification phase. Verification must not perform mutations, and
         // therefore write_file must be selected from the Execution phase.
-        let phase = if strategy.starts_with("write_file:")
+        let needs_pytest_inspection =
+            crate::cortical_loop::strategize::unresolved_pytest_conformance_needs_inspection(
+                evidence_so_far,
+            ) || strategy.contains("read_file/search_code");
+        let phase = if needs_pytest_inspection {
+            crate::tools::schema::CognitivePhase::All
+        } else if strategy.starts_with("write_file:")
+            || strategy.starts_with("edit_or_write:")
             || strategy.starts_with("diff_patch:")
             || strategy.starts_with("patch_function:")
             || strategy.starts_with("replace_lines:")
@@ -1317,7 +1382,9 @@ write_file function supplied in the tool schema. Its arguments are exactly:
 "path", "content", and "reasoning". The "content" field MUST contain only the
 actual requested file content. Do NOT include system prompts, protocol
 instructions, planning, hidden reasoning, JSON-format instructions, or
-tool-use discussion in the content.
+tool-use discussion in the content. NEVER emit a one-line placeholder or
+partial stub (such as only an import statement or "Starting to write...");
+always write the complete target file in a single write_file call.
 
 CRITICAL RULE 5: SYNTHESIZE_REPORT USAGE. If you are instructed to generate,
 synthesize, or output a final report based on gathered evidence, use the native
@@ -1460,10 +1527,16 @@ current STRATEGY have been successfully executed and logged. A single success
 marker (like [CMD_OK] for a git clone) is NOT sufficient if the strategy
 requires multi-step synthesis (e.g., reading files AND generating a comparison
 document). If the strategy dictates creating or writing a document (e.g., a
-roadmap), you must see a [WRITE_OK] or [CMD_OK] specifically confirming that
-final file was written before approving a halt. Treat any unverified or partial
-completion claim as a reason for a negative confidence_modifier and mandate the
-missing execution step. CRITICAL RULE 2.5 [SCOPE]: Rule 2 applies ONLY when the
+roadmap), you must see a [WRITE_OK], [DIFF_PATCH_OK], [REPLACE_LINES_OK], or [CMD_OK]
+specifically confirming that final file was written before approving a halt.
+Conversely, when STRATEGY is already `halt` and PROPOSED ACTION is `halt` and
+[WRITE_OK] / [DIFF_PATCH_OK] / [REPLACE_LINES_OK] for the required deliverable(s)
+plus all required [READ_OK] / [CMD_OK] markers ALREADY appear in EVIDENCE HISTORY,
+APPROVE the halt unless a specific written deliverable or factual claim is
+physically defective or contradicted by source lines — NEVER veto `halt` solely
+to request meta-verification prose inside `halt.reasoning`. Treat any genuine
+unverified or partial completion claim as a reason for a negative
+confidence_modifier and mandate the missing execution step. CRITICAL RULE 2.5 [SCOPE]: Rule 2 applies ONLY when the
 PROPOSED ACTION is itself 'halt'. If the PROPOSED ACTION is write_file,
 patch_function, diff_patch, or replace_lines, do NOT veto it merely because the
 target file or a success marker does not exist yet.
@@ -1598,6 +1671,34 @@ OUTPUT ONLY VALID JSON: {{"critique": "", "confidence_modifier": <float from
         Self::safe_api_call(client, api_key, &models, &payload).await
     }
 
+    fn truncate_evidence_for_evaluator(action: &str, evidence: &str) -> String {
+        let is_halt = action.trim_start().eq_ignore_ascii_case("halt")
+            || evidence.trim_start().starts_with("[HALT]");
+        let (max_chars, head_chars, tail_chars) = if is_halt {
+            (12_000, 6_000, 6_000)
+        } else {
+            (2_500, 1_000, 1_500)
+        };
+        let n = evidence.chars().count();
+        if n <= max_chars {
+            evidence.to_string()
+        } else {
+            let head: String = evidence.chars().take(head_chars).collect();
+            let tail: String = evidence.chars().skip(n - tail_chars).collect();
+            format!("{}\n[... EVIDENCE ELIDED FOR EVALUATOR ...]\n{}", head, tail)
+        }
+    }
+
+    fn verifier_attempt_slices(models: &[String]) -> Vec<&[String]> {
+        if models.is_empty() {
+            vec![models]
+        } else if models.len() == 1 {
+            vec![models, models]
+        } else {
+            (0..models.len()).map(|i| &models[i..]).collect()
+        }
+    }
+
     pub async fn evaluate_evidence(
         client: &Client,
         api_key: &str,
@@ -1605,16 +1706,7 @@ OUTPUT ONLY VALID JSON: {{"critique": "", "confidence_modifier": <float from
         action: &str,
         evidence: &str,
     ) -> Result<CriticResponse> {
-        let truncated_evidence: String = {
-            let n = evidence.chars().count();
-            if n <= 2500 {
-                evidence.to_string()
-            } else {
-                let head: String = evidence.chars().take(1000).collect();
-                let tail: String = evidence.chars().skip(n - 1500).collect();
-                format!("{}\n[... EVIDENCE ELIDED FOR EVALUATOR ...]\n{}", head, tail)
-            }
-        };
+        let truncated_evidence = Self::truncate_evidence_for_evaluator(action, evidence);
         let prompt = format!(
             r#"You are the Scientific Evaluator.
 STRATEGY: {}
@@ -1623,7 +1715,7 @@ EVIDENCE GATHERED:
 {}
 Does this evidence represent meaningful partial progress? CRITICAL ANTI-HALLUCINATION RULE: Evaluate ONLY the exact ACTION TAKEN and its EVIDENCE. Do NOT award points for unexecuted steps mentioned in the STRATEGY. FAILED ACTIONS MUST NEVER RECEIVE A POSITIVE MODIFIER. An OS/command failure (non-zero exit status, PATH_NOT_FOUND) is NEGATIVE evidence even if the failure provides useful diagnostic information. Diagnostic usefulness does not constitute task progress. Apply a negative modifier (e.g. -0.15 to -0.30).
 NEGATIVE SPACE RULE: For read-only audits, surveys, or artifact checks, a clean [SEARCH_CODE_OK] returning 'No code matches found in specified path.' IS valid deterministic negative-space evidence and MUST receive a small positive modifier (0.05 to 0.15), NEVER negative. Only use 0.0 (never negative) if the objective explicitly requires finding existing target code to WRITE or UPDATE a file and came up empty.
-HALT RULE: If ACTION TAKEN is 'halt' and the EVIDENCE GATHERED (this turn or earlier in context) already shows a concrete success marker ([CMD_OK], [READ_OK], [WRITE_OK], [REPLACE_LINES_OK]) satisfying the strategy, this is a CORRECT completion, not a loss of progress -- give a positive modifier, not negative.
+HALT RULE: If ACTION TAKEN is 'halt', ONLY give a positive modifier if the halt actually fulfills ALL parts of the STRATEGY/objective and EVIDENCE GATHERED proves every required check or artifact succeeded. NEVER give a positive modifier if the halt reasoning admits an unmet criterion, a gate refusal, a missing check, inability to verify, or placeholder text (such as "No top-level declarations matched") -- score those negative (-0.15 to -0.30). Note: '[... EVIDENCE ELIDED FOR EVALUATOR ...]' is a prompt-budget ellipsis inserted by the evaluator harness, NOT truncation of the agent's halt output -- never penalize for it.
 MUTATION RULE: A successful mutating command (write, patch, mv, rm, mkdir, synthesize_report, etc.) with [CMD_OK] and no stdout is genuine positive progress, not neutral reconnaissance -- do not score it 0.0 solely for lacking output.
 OUTPUT ONLY VALID JSON:
 {{"critique": "<reason>", "confidence_modifier": <float from -0.5 to 0.5>}}"#,
@@ -1727,7 +1819,14 @@ OUTPUT ONLY VALID JSON matching this schema:
             strategy, truncated_action, truncated_evidence
         );
 
-        let payload = serde_json::json!({"contents": [{"role": "user", "parts": [{"text": prompt}]}], "generationConfig": { "temperature": 0.0, "maxOutputTokens": 8192 }});
+        let payload = serde_json::json!({
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": {
+                "temperature": 0.0,
+                "responseMimeType": "application/json",
+                "maxOutputTokens": 8192
+            }
+        });
         // Verification is the last gate before mission authorization: serve
         // it from the heavy tier. A lightweight verifier has been observed
         // rubber-stamping halt text that contradicts the source in evidence,
@@ -1742,16 +1841,23 @@ OUTPUT ONLY VALID JSON matching this schema:
             _ => crate::model_config::get_heavy_models(),
         };
         eprintln!("[VERIFIER] model cascade: {:?}", models);
-        let mut text = Self::safe_api_call(client, api_key, &models, &payload).await?;
-        let mut stripped = Self::strip_thought_tags(&text);
-        if serde_json::from_str::<serde_json::Value>(extract_json_block(&sanitize_json_escapes(
-            &stripped,
-        )))
-        .is_err()
-        {
-            eprintln!("[VERIFIER] non-JSON reply; retrying once");
-            text = Self::safe_api_call(client, api_key, &models, &payload).await?;
+        let mut text = String::new();
+        let mut stripped = String::new();
+        let attempt_slices = Self::verifier_attempt_slices(&models);
+        let total_attempts = attempt_slices.len().max(1);
+        for (attempt_idx, slice) in attempt_slices.into_iter().enumerate() {
+            text = Self::safe_api_call(client, api_key, slice, &payload).await?;
             stripped = Self::strip_thought_tags(&text);
+            if serde_json::from_str::<serde_json::Value>(extract_json_block(&sanitize_json_escapes(
+                &stripped,
+            )))
+            .is_ok()
+            {
+                break;
+            }
+            if attempt_idx + 1 < total_attempts {
+                eprintln!("[VERIFIER] non-JSON reply; advancing cascade and retrying");
+            }
         }
         let clean_text = sanitize_json_escapes(&stripped);
 
@@ -2230,6 +2336,28 @@ fn strip_empty_tools(payload: &Value) -> Option<Value> {
         o.remove("forced_tool_choice");
     }
     Some(p)
+}
+
+#[cfg(test)]
+mod verifier_cascade_tests {
+    use super::EpistemicEngine;
+
+    #[test]
+    fn halt_evidence_up_to_12k_is_not_elided_for_evaluator() {
+        let body = format!("[HALT] {}", "a".repeat(3200));
+        let out = EpistemicEngine::truncate_evidence_for_evaluator("halt", &body);
+        assert_eq!(out, body);
+        assert!(!out.contains("EVIDENCE ELIDED FOR EVALUATOR"));
+    }
+
+    #[test]
+    fn verifier_attempt_slices_advance_past_first_model_on_non_json() {
+        let models = vec!["m1".to_string(), "m2".to_string()];
+        let slices = EpistemicEngine::verifier_attempt_slices(&models);
+        assert_eq!(slices.len(), 2);
+        assert_eq!(slices[0], &["m1".to_string(), "m2".to_string()]);
+        assert_eq!(slices[1], &["m2".to_string()]);
+    }
 }
 
 #[cfg(test)]

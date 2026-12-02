@@ -89,7 +89,13 @@ fn apply_read_only_search_rewrite(graph: &mut TaskGraph, directive: &str) {
 /// imply that a search result is expected to be empty.
 fn directive_has_audit_intent(directive: &str) -> bool {
     let lower = directive.to_lowercase();
-    lower.contains("audit") || lower.contains("survey") || lower.contains("inventory")
+    lower.contains("audit")
+        || lower.contains("survey")
+        || lower.contains("inventory")
+        || crate::completion_engine::any_word_unnegated(
+            &lower,
+            &["verify", "verification", "investigate"],
+        )
 }
 
 /// True when the directive contains an explicit "must find" phrase that
@@ -199,19 +205,33 @@ fn named_workspace_files(directive: &str) -> Vec<String> {
             || t.ends_with(".md")
             || t.ends_with(".log")
             || t.ends_with(".lock")
+            || t.starts_with(".venv/")
+            || t.contains("/.venv/")
+            || t.starts_with("venv/")
+            || t.contains("/venv/")
+            || t.starts_with(".git/")
+            || t.contains("/.git/")
+            || t.starts_with("node_modules/")
+            || t.contains("/node_modules/")
+            || t.starts_with("target/")
+            || t.contains("/target/")
+            || t.contains("/__pycache__/")
+            || t.starts_with("__pycache__/")
+            || t.ends_with("/bin/activate")
+            || t == "bin/activate"
         {
             continue;
         }
         let path = std::path::Path::new(t);
         let small =
-            std::fs::metadata(path).map(|m| m.is_file() && m.len() <= 65_536).unwrap_or(false);
+            std::fs::metadata(path).map(|m| m.is_file() && m.len() <= 524_288).unwrap_or(false);
         if !small {
             continue;
         }
         if !out.iter().any(|e| e == t) {
             out.push(t.to_string());
         }
-        if out.len() >= 6 {
+        if out.len() >= 12 {
             break;
         }
     }
@@ -224,24 +244,58 @@ fn named_workspace_files(directive: &str) -> Vec<String> {
 /// report be written before any evidence existed. Floor: read the files the
 /// directive names (see `named_workspace_files`) before the report is written.
 fn apply_audit_recon_floor(graph: &mut TaskGraph, directive: &str) {
-    if !directive_has_audit_intent(directive) {
+    let lower = directive.to_lowercase();
+    let explicit_reads = lower.contains("read these")
+        || lower.contains("read all")
+        || lower.contains("read completely")
+        || lower.contains("read in full")
+        || lower.contains("inspect these")
+        || lower.contains("before writing");
+    let is_audit = directive_has_audit_intent(directive);
+    if !(is_audit || explicit_reads) {
         return;
     }
     let named = named_workspace_files(directive);
     if named.is_empty() {
         return;
     }
+    let existing_reads: std::collections::HashSet<String> = graph
+        .nodes
+        .values()
+        .flat_map(|n| n.success_criteria.iter())
+        .filter_map(|c| {
+            c.trim()
+                .strip_prefix("READ_OK:")
+                .map(|rest| rest.trim().to_string())
+        })
+        .collect();
+    let write_targets: Vec<String> = graph
+        .nodes
+        .values()
+        .flat_map(|n| n.success_criteria.iter())
+        .filter_map(|c| c.trim().strip_prefix("WRITE_OK:").map(|s| s.trim().to_string()))
+        .collect();
     for node in graph.nodes.values_mut() {
-        let writes_report = node.success_criteria.iter().any(|c| {
-            let t = c.trim();
-            t.starts_with("WRITE_OK:") && !criterion_is_source_mutation(t)
-        });
-        let has_inspection = node.success_criteria.iter().any(|c| criterion_is_inspection_only(c));
-        if !writes_report || has_inspection {
+        let qualifies = if is_audit {
+            node.success_criteria.iter().any(|c| {
+                let t = c.trim();
+                t.starts_with("WRITE_OK:") && !criterion_is_source_mutation(t)
+            })
+        } else {
+            node.success_criteria
+                .iter()
+                .any(|c| c.trim().starts_with("WRITE_OK:"))
+        };
+        if !qualifies {
             continue;
         }
         for file in &named {
-            node.success_criteria.push(format!("READ_OK:{}", file));
+            let is_write_target = write_targets
+                .iter()
+                .any(|w| file == w || file.ends_with(w) || w.ends_with(file));
+            if !is_write_target && !existing_reads.contains(file) {
+                node.success_criteria.push(format!("READ_OK:{}", file));
+            }
         }
     }
 }
@@ -317,70 +371,18 @@ fn criterion_is_inspection_only(criterion: &str) -> bool {
 ///   * only relative or bare paths (rejects absolute and `..`)
 ///   * no wildcards, no globs, no directory names
 pub(crate) fn extract_write_targets_from_directive(directive: &str) -> Vec<String> {
-    const VERBS: &[&str] = &[
-        "write the result to ",
-        "write the findings to ",
-        "write findings to ",
-        "write the report to ",
-        "write to ",
-        "write ",
-        "save the result to ",
-        "save the findings to ",
-        "save to ",
-        "save ",
-        "export to ",
-        "export ",
-        "output a report to ",
-        "output a document to ",
-        "output a file to ",
-        "output to ",
-        "produce a report named ",
-        "produce a report at ",
-        "synthesize the report to ",
-        "synthesize ",
-        "deliver a report to ",
-        "deliver ",
-        "create the file ",
-        "create file ",
-        "create ",
-    ];
-
-    let lower = directive.to_lowercase();
-    let mut sorted: Vec<&str> = VERBS.to_vec();
-    sorted.sort_by_key(|v| std::cmp::Reverse(v.len()));
-
     let mut out: Vec<String> = Vec::new();
-    for verb in sorted {
-        let mut search_from = 0;
-        while let Some(pos) = lower[search_from..].find(verb) {
-            let abs = search_from + pos + verb.len();
-            let rest = &directive[abs..];
-            let raw_tok = rest.split_whitespace().next().unwrap_or("");
-
-            // Directives are prose, not raw identifiers. Trim SENTENCE
-            // punctuation from both ends, keep interior dots so
-            // `file.v1.2.md` stays intact. This is what fixes the
-            // `mission_04_worker_recovery.md.` (trailing period) case.
-            let t = raw_tok
-                .trim_end_matches(|c: char| {
-                    matches!(
-                        c,
-                        '.' | '!' | '?' | ',' | ';' | ')' | ':' | '"' | '\'' | '`'
-                    )
-                })
-                .trim_start_matches(['(', '"', '\'', '`']);
-
-            let is_report = t.ends_with(".md")
-                || t.ends_with(".txt")
-                || t.ends_with(".json")
-                || t.ends_with(".yaml")
-                || t.ends_with(".yml");
-            let is_ok_path =
-                !t.is_empty() && !t.starts_with('/') && !t.contains("..");
-            if is_report && is_ok_path && !out.iter().any(|e| e == t) {
-                out.push(t.to_string());
-            }
-            search_from = abs;
+    for spec in crate::completion_engine::extract_required_artifact_paths(directive) {
+        let t = spec.path.trim();
+        let lower = t.to_ascii_lowercase();
+        let is_report = lower.ends_with(".md")
+            || lower.ends_with(".txt")
+            || lower.ends_with(".json")
+            || lower.ends_with(".yaml")
+            || lower.ends_with(".yml");
+        let is_ok_path = !t.is_empty() && !t.starts_with('/') && !t.contains("..");
+        if is_report && is_ok_path && !out.iter().any(|e| e == t) {
+            out.push(t.to_string());
         }
     }
     out
@@ -578,7 +580,8 @@ CRITICAL RULE [TERMINAL STEPS]: A directive step that is purely a control-flow o
 CRITICAL RULE [WRITE STEPS ARE NEVER TERMINAL]: Any instruction to write, export, generate, or synthesize a file or report (e.g. "use synthesize_report", "write to X.md", "output a document to Y") IS real work and MUST become its own node with the exact output file path stated in its objective, even when the directive immediately follows it with a halt instruction. Never omit a write/output step.
 CRITICAL RULE [CONDITIONAL REMEDIATION]: Do not create a separate downstream node whose entire purpose is to "fix", "remediate", or "correct" something that a prior diagnostic node has not yet confirmed exists. When a directive says something like "check X, then fix any issues found" or "run tests and correct all errors", scope that as a SINGLE node (e.g. "check X and fix any issues found") rather than splitting diagnosis and remediation into two nodes -- the outcome depends on what the diagnostic step actually discovers, and a separate node presupposes there is necessarily something to fix.
 CRITICAL RULE [EXACT COMMAND PRESERVATION]: When the DIRECTIVE contains a literal shell command -- introduced by phrases such as "Use execute_command to run exactly:", "run this command:", "execute:", or a fenced command block -- the corresponding node's objective MUST embed that exact command verbatim, including every URL, path, SHA, branch name, and flag. NEVER paraphrase a URL or path into prose. The Strategist generates actions from the node objective alone and cannot recover a URL that was paraphrased into "clone the repository". Paraphrasing a factual URL into a description is a data-loss bug, not a style preference. Example: if the DIRECTIVE says `run exactly: git clone https://github.com/Org/Repo.git /apps/repo`, the node objective MUST contain the string `git clone https://github.com/Org/Repo.git /apps/repo` verbatim, not "clone the Org/Repo repository to /apps/repo".
-CRITICAL RULE [AUDIT SEARCH USES CHECKED FORM]: When the mission is an audit, analysis, survey, or report AND does not include a subsequent patch/fix/replace step on the searched code, emit every search criterion as SEARCH_CHECKED_OK:<path>:<term>, not SEARCH_CODE_OK:. A documented no-match is a VALID audit finding (e.g., 'no todo! macros in bins/'). Only use SEARCH_CODE_OK when a later node consumes the match to patch, replace, or rewrite existing code. When in doubt on an audit mission, prefer SEARCH_CHECKED_OK. Do NOT turn abstract prompt nouns or multi-word English topic descriptions (such as 'reliability', 'worker', 'verify complete', 'planner output validation', 'critic verification', or 'mission-status reporting') into mandatory SEARCH_CHECKED_OK criteria—only emit SEARCH_CHECKED_OK for concrete single-token code identifiers, macros, filenames, or literal code substrings (e.g. 'verify_contract', 'validate_success_contracts', 'planner.rs').\nCRITICAL RULE [CHECKED SEARCH EVIDENCE]: SEARCH_CHECKED_OK:<target-path>:<term> means the specified path/query must be searched successfully. A positive MATCHES result OR the executor's exact 'No code matches found in specified path.' outcome satisfies this criterion. Use SEARCH_CODE_OK when the term MUST be found. Never substitute SEARCH_CHECKED_OK for a positive-match requirement. Preserve the exact target path and query.
+CRITICAL RULE [AUDIT SEARCH USES CHECKED FORM]: When the mission is an audit, analysis, survey, verification, investigation, or report AND does not include a subsequent patch/fix/replace step on the searched code, emit every search criterion as SEARCH_CHECKED_OK:<path>:<term>, not SEARCH_CODE_OK:. A documented no-match is a VALID audit finding (e.g., 'no todo! macros in bins/'). Only use SEARCH_CODE_OK when a later node consumes the match to patch, replace, or rewrite existing code. When in doubt on an audit mission, prefer SEARCH_CHECKED_OK. Do NOT turn abstract prompt nouns or multi-word English topic descriptions (such as 'reliability', 'worker', 'verify complete', 'planner output validation', 'critic verification', or 'mission-status reporting') into mandatory SEARCH_CHECKED_OK criteria—only emit SEARCH_CHECKED_OK for concrete single-token code identifiers, macros, filenames, or literal code substrings (e.g. 'verify_contract', 'validate_success_contracts', 'planner.rs').
+CRITICAL RULE [NO INVENTED IDENTIFIERS]: NEVER guess or invent code symbol names (such as MirrorWorkerClient, MirrorConfig, health_check, dispatch_task, or FooTest) in SEARCH_CODE_OK: or SEARCH_CHECKED_OK: unless that exact identifier appears verbatim in the DIRECTIVE. When the DIRECTIVE describes concepts in prose (e.g. "Locate worker client, configuration, health check... starting with crates/foo.rs"), use READ_OK:<path> on the named files instead of guessing symbol names to search for.\nCRITICAL RULE [CHECKED SEARCH EVIDENCE]: SEARCH_CHECKED_OK:<target-path>:<term> means the specified path/query must be searched successfully. A positive MATCHES result OR the executor's exact 'No code matches found in specified path.' outcome satisfies this criterion. Use SEARCH_CODE_OK when the term MUST be found. Never substitute SEARCH_CHECKED_OK for a positive-match requirement. Preserve the exact target path and query.
 CRITICAL RULE [AUDIT / REPORT NODES — GROUNDING]:
 When the current node’s objective is an analysis, survey, audit, review, or report
 AND the node does NOT contain a subsequent patch / replace / rewrite step:
@@ -682,8 +685,8 @@ OUTPUT ONLY VALID JSON with this exact structure:
             apply_read_only_search_rewrite(&mut graph, directive);
             apply_audit_search_rewrite(&mut graph, directive);
             drop_abstract_checked_criteria(&mut graph);
-            apply_audit_recon_floor(&mut graph, directive);
             apply_write_deliverable_criterion(&mut graph, directive);
+            apply_audit_recon_floor(&mut graph, directive);
             apply_report_deliverable_criterion(&mut graph, directive);
             graph
         })
@@ -1308,7 +1311,10 @@ print("VERIFICATION_COMPLETE True")
             return Ok(vec!["CMD_OK".to_string()]);
         }
 
-        if Self::objective_requires_command(directive) {
+        let audit_report_fallback = directive_has_audit_intent(directive)
+            && !extract_write_targets_from_directive(directive).is_empty()
+            && crate::completion_engine::extract_required_command(directive).is_none();
+        if Self::objective_requires_command(directive) && !audit_report_fallback {
             return Ok(vec!["CMD_OK".to_string()]);
         }
 
@@ -1885,6 +1891,13 @@ mod audit_rewrite_tests {
     }
 
     #[test]
+    fn verify_triggers_rewrite_when_not_mutating_source() {
+        let mut g = graph_with(&["SEARCH_CODE_OK:crates/runtime_core/src/mirror_bridge.rs:MirrorBridge"]);
+        apply_audit_search_rewrite(&mut g, "Verify Mirror bridge delegation behavior.");
+        assert!(g.nodes["t"].success_criteria[0].starts_with("SEARCH_CHECKED_OK:"));
+    }
+
+    #[test]
     fn report_alone_does_not_trigger_rewrite() {
         // "Write a report about X" is NOT an audit if the search is
         // expected to produce the report's content.
@@ -2211,7 +2224,7 @@ mod audit_recon_floor_tests {
 
     #[test]
     fn skips_reports_logs_locks_and_traversal() {
-        let d = "Read report.md daemon.log Cargo.lock ../Cargo.toml and e.g. nothing.";
+        let d = "Read report.md daemon.log Cargo.lock ../Cargo.toml .venv/bin/activate and e.g. nothing.";
         assert!(named_workspace_files(d).is_empty());
     }
 
@@ -2219,6 +2232,42 @@ mod audit_recon_floor_tests {
     fn deduplicates_repeated_mentions() {
         let d = "Audit: Cargo.toml, then Cargo.toml again (Cargo.toml).";
         assert_eq!(named_workspace_files(d), vec!["Cargo.toml".to_string()]);
+    }
+
+    #[test]
+    fn floor_merges_missing_named_files_even_when_one_read_exists() {
+        use super::{apply_audit_recon_floor, TaskGraph, TaskNode};
+        use std::collections::HashMap;
+
+        let mut nodes = HashMap::new();
+        nodes.insert(
+            "task_1".to_string(),
+            TaskNode {
+                id: "task_1".to_string(),
+                deps: Vec::new(),
+                required_agent: "research".to_string(),
+                status: crate::orchestrator_v2::task_graph::TaskStatus::Pending,
+                objective: "Audit files and write report".to_string(),
+                success_criteria: vec![
+                    "READ_OK: src/lib.rs".to_string(),
+                    "WRITE_OK: audit_report.md".to_string(),
+                ],
+                execution_state: Default::default(),
+                output_evidence: None,
+                priority: 0,
+            },
+        );
+        let mut graph = TaskGraph { nodes };
+        let d = "Audit codebase: read src/lib.rs and Cargo.toml and write audit_report.md.";
+        apply_audit_recon_floor(&mut graph, d);
+        let sc = &graph.nodes["task_1"].success_criteria;
+        assert!(sc.iter().any(|c| c.contains("Cargo.toml")), "missing Cargo.toml in {:?}", sc);
+        assert_eq!(
+            sc.iter().filter(|c| c.contains("src/lib.rs")).count(),
+            1,
+            "src/lib.rs should not be duplicated in {:?}",
+            sc
+        );
     }
 }
 
@@ -2272,6 +2321,14 @@ mod write_deliverable_tests {
         );
         assert!(out.contains(&"a.md".to_string()));
         assert!(out.contains(&"b.json".to_string()));
+    }
+
+    #[test]
+    fn only_file_you_may_write_clause_is_extracted_and_negation_ignored() {
+        let out = extract_write_targets_from_directive(
+            "Do not write `ignored.md`. The only file you may write is `report.md`."
+        );
+        assert_eq!(out, vec!["report.md".to_string()]);
     }
 }
 

@@ -138,12 +138,32 @@ impl CorticalLoop {
                         | crate::completion_engine::CompletionCondition::PatchPathAcquired { .. }
                 )
             });
+            let local_mission = mission
+                .find("\nROOT DIRECTIVE CONTEXT:")
+                .or_else(|| mission.find("\nLINEAGE CONTEXT:"))
+                .map(|i| &mission[..i])
+                .unwrap_or(mission);
             let mission_asks_source_mutation = {
-                let m = mission.to_lowercase();
-                crate::cortical::read_only_gate::contains_word_start(&m, "patch")
-                    || m.contains("modify ")
+                let m = local_mission.to_lowercase();
+                m.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .any(|w| matches!(w, "patch" | "patches" | "patched" | "patching" | "modify" | "modified"))
                     || m.contains("remove the unconditional")
             };
+            let has_coverage_gap = session
+                .coverage
+                .largest_interior_gap()
+                .or_else(|| session.coverage.largest_gap())
+                .is_some();
+            if !has_source_patch_condition
+                && (!session.contract.is_mutation_task
+                    || (!session.contract.required_artifact_paths.is_empty()
+                        && !mission_asks_source_mutation))
+            {
+                return;
+            }
+            if has_coverage_gap {
+                return;
+            }
             let patch_marker_needed = has_source_patch_condition
                 || (mission_asks_source_mutation && !session.contract.read_only);
             let already_mutated = session.local_evidence.contains("[PATCH_FUNCTION_OK]")
@@ -1100,6 +1120,108 @@ impl crate::cortical_loop::CorticalLoop {
                 if *active_strategy != strat {
                     self.log(format!(
                         ">> [CORTEX CONTRACT-FIRST RECON] Mandatory search outstanding; forcing `{}`.",
+                        strat
+                    ));
+                    session
+                        .local_evidence
+                        .push_str(&format!("\n[CONTRACT_FIRST_FORCED] {}\n", strat));
+
+                    if let Some(id) = session.graph.find_by_content(&strat) {
+                        session.graph.promote_hypothesis(id, 0.58);
+                        session.best_hypothesis_id = Some(id);
+                    } else {
+                        let hid = session.graph.add_node(
+                            crate::cognition_graph::NodeKind::Hypothesis,
+                            &strat,
+                            0.58,
+                            100,
+                        );
+                        session.best_hypothesis_id = Some(hid);
+                    }
+
+                    *active_strategy = strat;
+                }
+                return;
+            }
+            if let Some(strat) = session.contract.conditions.iter().find_map(|c| {
+                let CC::SearchTermAcquired { term } = c else {
+                    return None;
+                };
+                if crate::evidence_markers::search_term_satisfied(&session.local_evidence, term) {
+                    return None;
+                }
+                let strat = if term.contains(':') {
+                    format!("search_code:{}", term)
+                } else {
+                    format!("search_code:.:{}", term)
+                };
+                let forced = stripped_markers
+                    .lines()
+                    .filter(|l| {
+                        l.starts_with("[CONTRACT_FIRST_FORCED]") && l.contains(strat.as_str())
+                    })
+                    .count();
+                (forced < 3).then_some(strat)
+            }) {
+                if *active_strategy != strat {
+                    self.log(format!(
+                        ">> [CORTEX CONTRACT-FIRST RECON] Mandatory search outstanding; forcing `{}`.",
+                        strat
+                    ));
+                    session
+                        .local_evidence
+                        .push_str(&format!("\n[CONTRACT_FIRST_FORCED] {}\n", strat));
+
+                    if let Some(id) = session.graph.find_by_content(&strat) {
+                        session.graph.promote_hypothesis(id, 0.58);
+                        session.best_hypothesis_id = Some(id);
+                    } else {
+                        let hid = session.graph.add_node(
+                            crate::cognition_graph::NodeKind::Hypothesis,
+                            &strat,
+                            0.58,
+                            100,
+                        );
+                        session.best_hypothesis_id = Some(hid);
+                    }
+
+                    *active_strategy = strat;
+                }
+                return;
+            }
+            if let Some(strat) = session.contract.conditions.iter().find_map(|c| {
+                let cmd = match c {
+                    CC::CommandExecutionVerified { command }
+                    | CC::MathematicalExecutionVerified { command } => command,
+                    _ => return None,
+                };
+                if crate::cortical::contract_advance::condition_is_met(c, &session.local_evidence) {
+                    return None;
+                }
+                // Do not force verification commands targeting an unwritten deliverable before creation.
+                let targets_unwritten = session.contract.required_artifact_paths.iter().any(|a| {
+                    !crate::evidence_markers::has_artifact_write(&session.local_evidence, &a.path)
+                        && (cmd.contains(&a.path)
+                            || std::path::Path::new(&a.path)
+                                .file_name()
+                                .and_then(|f| f.to_str())
+                                .is_some_and(|fname| cmd.contains(fname)))
+                });
+                if targets_unwritten {
+                    return None;
+                }
+                let strat = format!("execute_command:{}", cmd);
+                let forced = stripped_markers
+                    .lines()
+                    .filter(|l| {
+                        l.starts_with("[CONTRACT_FIRST_FORCED]") && l.contains(strat.as_str())
+                    })
+                    .count();
+                (forced < 3).then_some(strat)
+            }) {
+                if *active_strategy != strat {
+                    self.log(format!(
+                        ">> [CORTEX CONTRACT-FIRST RECON] Mandatory command outstanding; forcing `{}`.",
                         strat
                     ));
                     session

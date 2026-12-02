@@ -98,7 +98,7 @@ pub(crate) fn action_advances_unmet_contract_condition(
                                                     path.trim()
                                                 };
 
-                                            same_workspace_path(
+                                            workspace_path_covers(
                                                 effective_path,
                                                 target,
                                             )
@@ -276,7 +276,7 @@ pub(crate) fn search_action_matches_target(action: &AgentAction, target: &str) -
                         path.trim()
                     };
 
-                    same_workspace_path(effective_path, target)
+                    workspace_path_covers(effective_path, target)
                 })
     )
 }
@@ -318,6 +318,32 @@ pub(crate) fn same_workspace_path(a: &str, b: &str) -> bool {
             .unwrap_or_else(|| p.trim_start_matches("./").to_string())
     };
     rel(a) == rel(b)
+}
+
+pub(crate) fn workspace_path_covers(searched: &str, target: &str) -> bool {
+    if same_workspace_path(searched, target) {
+        return true;
+    }
+    let norm_rel = |p: &str| -> String {
+        let trimmed = p.trim();
+        std::env::current_dir()
+            .ok()
+            .and_then(|cwd| {
+                std::path::Path::new(trimmed)
+                    .strip_prefix(&cwd)
+                    .ok()
+                    .map(|r| r.to_string_lossy().to_string())
+            })
+            .unwrap_or_else(|| trimmed.trim_start_matches("./").to_string())
+            .trim_end_matches('/')
+            .to_string()
+    };
+    let s = norm_rel(searched);
+    let t = norm_rel(target);
+    if s.is_empty() || s == "." {
+        return true;
+    }
+    t.starts_with(&format!("{}/", s))
 }
 
 #[cfg(test)]

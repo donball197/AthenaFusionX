@@ -220,6 +220,16 @@ pub fn action_matches_strategy(strategy: &str, action: &AgentAction) -> bool {
         );
     }
 
+    if let Some(expected_path) = strategy.strip_prefix("edit_or_write:") {
+        return matches!(
+            action,
+            AgentAction::DiffPatch { path, .. }
+                | AgentAction::ReplaceLines { path, .. }
+                | AgentAction::WriteFile { path, .. }
+                if same_path(path, expected_path)
+        );
+    }
+
     if let Some(rest) = strategy.strip_prefix("patch_function:") {
         let mut parts = rest.splitn(2, ':');
         let expected_path = parts.next().unwrap_or("").trim();
@@ -454,6 +464,18 @@ mod action_matches_strategy_tests {
         let action =
             act(r#"[{"type":"write_file","path":"out.md","content":"hello","reasoning":"test"}]"#);
         assert!(action_matches_strategy("write_file:out.md", &action));
+    }
+
+    #[test]
+    fn edit_or_write_accepts_diff_patch_replace_lines_and_write_file_on_same_path() {
+        let diff = act(r#"[{"type":"diff_patch","path":"out.py","search":"a","replace":"b","reasoning":"fix"}]"#);
+        let repl = act(r#"[{"type":"replace_lines","path":"out.py","start_line":1,"end_line":2,"replacement":"b","reasoning":"fix"}]"#);
+        let wf = act(r#"[{"type":"write_file","path":"out.py","content":"b","reasoning":"fix"}]"#);
+        let wrong = act(r#"[{"type":"diff_patch","path":"other.py","search":"a","replace":"b","reasoning":"fix"}]"#);
+        assert!(action_matches_strategy("edit_or_write:out.py", &diff));
+        assert!(action_matches_strategy("edit_or_write:out.py", &repl));
+        assert!(action_matches_strategy("edit_or_write:out.py", &wf));
+        assert!(!action_matches_strategy("edit_or_write:out.py", &wrong));
     }
 
     #[test]

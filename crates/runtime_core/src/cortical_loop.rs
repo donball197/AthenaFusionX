@@ -31,7 +31,10 @@ use crate::world_model::WorldModel;
 mod critic;
 mod evaluate;
 mod execute;
-mod strategize;
+mod mirror_delegation;
+mod parse_recovery;
+pub(crate) mod strategize;
+mod write_gate;
 
 #[cfg(test)]
 mod incident_regressions;
@@ -795,6 +798,25 @@ fn inherit_physical_evidence(evidence: &str) -> (String, InheritStats) {
     const PER_BLOCK_CAP: usize = 160_000;
     const AGGREGATE_CAP: usize = 1_000_000;
 
+    // Deduplicate identical (header, body) blocks, keeping the latest occurrence
+    // so repeated reads of the same chunk do not consume double context budget.
+    let mut seen_blocks: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut keep_idx = vec![false; blocks.len()];
+    for (idx, block) in blocks.iter().enumerate().rev() {
+        if block.is_empty() {
+            continue;
+        }
+        let sig = block.join("\n");
+        if seen_blocks.insert(sig) {
+            keep_idx[idx] = true;
+        }
+    }
+    let blocks: Vec<Vec<&str>> = blocks
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, b)| if keep_idx[idx] { Some(b) } else { None })
+        .collect();
+
     let mut result = String::new();
     let mut stats = InheritStats { total_blocks: blocks.len(), ..Default::default() };
 
@@ -924,6 +946,10 @@ pub(crate) fn filter_claim_bound_lineage(
     let has_write_deliverable = conditions
         .iter()
         .any(|c| matches!(c, CC::WritePathAcquired { .. } | CC::WriteMarkerAcquired));
+    let has_patch_deliverable = conditions
+        .iter()
+        .any(|c| matches!(c, CC::PatchPathAcquired { .. } | CC::PatchMarkerAcquired));
+    let write_or_patch_consumer = has_write_deliverable || has_patch_deliverable;
     let pure_synthesis_node = has_write_deliverable
         && !conditions.iter().any(|c| {
             matches!(
@@ -1015,14 +1041,16 @@ pub(crate) fn filter_claim_bound_lineage(
                     || local_lower.contains(&fname_lower)
             })
             .unwrap_or(false);
-        let is_read_evidence = h.starts_with("[READ_OK]") || h.starts_with("[READ_CHUNK_OK]");
+        let is_read_evidence = h.starts_with("[READ_OK]")
+            || h.starts_with("[READ_CHUNK_OK]")
+            || h.starts_with("[READ_FUNCTION_OK]");
         claimed_paths.iter().any(|cp| {
             crate::evidence_paths::paths_equivalent(block_path, cp)
                 || crate::evidence_paths::normalize_path(block_path)
                     == crate::evidence_paths::normalize_path(cp)
         }) || local_lower.contains(&block_path.to_ascii_lowercase())
             || basename_matches
-            || (report_synthesis_node && is_read_evidence)
+            || ((report_synthesis_node || write_or_patch_consumer) && is_read_evidence)
     };
 
     let mut out = String::new();
@@ -1107,6 +1135,21 @@ Read src/unrelated.rs and run cargo test";
         assert_eq!(kept, 2);
         assert_eq!(pruned, 0);
         assert!(out.contains("epistemic_engine.rs"));
+    }
+
+    #[test]
+    fn write_deliverable_node_retains_predecessor_source_reads() {
+        let inherited = concat!(
+            "[READ_OK] pkg/vision.py\nclass Encoder: pass\n",
+            "[READ_OK] pkg/tests/test_vision.py\ndef test_ok(): pass\n",
+        );
+        let mission = "OBJECTIVE: Create pkg/tests/test_vision_unit.py covering Encoder.\nROOT DIRECTIVE CONTEXT:\nRead pkg/vision.py";
+        let conds = vec![CC::WritePathAcquired { path: "pkg/tests/test_vision_unit.py".into() }];
+        let (out, kept, pruned) = filter_claim_bound_lineage(inherited, mission, &conds);
+        assert_eq!(kept, 2);
+        assert_eq!(pruned, 0);
+        assert!(out.contains("pkg/vision.py"));
+        assert!(out.contains("test_vision.py"));
     }
 }
 

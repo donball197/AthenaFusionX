@@ -535,10 +535,13 @@ impl CorticalLoop {
                          actually read or searched here; (c) if the name is a tool or status marker (e.g. `read_file`, \
                          `search_code`, `[CMD_OK]`), remove the backticks -- tool names are not source symbols.\n"
                     } else if joined.contains("no verified source identifiers cited in backticks") {
-                        "[AUTO_HALT_REJECT] [HALT_PRE_GATE_HINT] Your report has no backticked symbol that appears \
-                         in your evidence corpus. A single backticked identifier from any search \
-                         result is enough -- e.g. if you searched for `router`, cite `router` or \
-                         `AgentProfile`.\n"
+                        "[AUTO_HALT_REJECT] [HALT_PRE_GATE_HINT] Your report has no verified source symbol. \
+                         You MUST wrap at least 3 function/struct/enum names in backticks and they MUST appear \
+                         in the file content you read. WRONG: 'the file has been read in full.' RIGHT: \
+                         '`score_search_relevance` computes a 0.0-1.0 relevance score. `classify_duplicate` \
+                         returns `Filter`/`Retry`/`Satisfied`. `reread_after_write_is_allowed_not_duplicate` \
+                         permits re-reads after writes.' List 3+ concrete findings, each naming a backticked \
+                         symbol and what it does.\n"
                     } else if joined.contains("Forbidden removal") {
                         "[AUTO_HALT_REJECT] [HALT_PRE_GATE_HINT] The report recommends deleting protected source, CI, vendored, config or test trees. Remove every deletion recommendation; this audit must not propose removing repository structure.\n"
                     } else if joined.contains("Semantic support below threshold") {
@@ -616,6 +619,49 @@ impl CorticalLoop {
             session.local_evidence.push_str(
                 "[CRITIC_REPEAT_VETO] Exact action batch previously rejected by the Adversarial Critic was proposed again. Select a materially different action batch.\n",
             );
+
+            // Spiral break: repeat vetoes since the last *_OK evidence marker.
+            // Fires exactly once per streak (== 3) so a rejected halt cannot re-trigger it.
+            let repeat_veto_count = {
+                let clean = super::strategize::strip_read_bodies_for_markers(&session.local_evidence);
+                let mut n = 0usize;
+                for l in clean.lines() {
+                    let t = l.trim_start();
+                    if t.starts_with("[CRITIC_REPEAT_VETO]") {
+                        n += 1;
+                    } else if t.strip_prefix('[')
+                        .and_then(|r| r.split(']').next())
+                        .map(|m| m.ends_with("_OK"))
+                        .unwrap_or(false)
+                    {
+                        n = 0;
+                    }
+                }
+                n
+            };
+            if repeat_veto_count == 3
+                && matches!(
+                    crate::contract_status::ContractEvaluator::evaluate(
+                        &session.contract,
+                        &session.local_evidence,
+                        1.0,
+                    ),
+                    crate::contract_status::ContractStatus::Satisfied
+                )
+            {
+                self.log(format!(
+                    "\x1b[1;33m>> [CRITIC REPEAT SPIRAL]\x1b[0m {} repeat vetoes with no new evidence; proposing halt with aggregated evidence.",
+                    repeat_veto_count
+                ));
+                return Ok(CortexState::Critique {
+                    actions: vec![AgentAction::Halt {
+                        _thought_process: None,
+                        reasoning: super::strategize::auto_halt_report_aggregated(&session.local_evidence),
+                    }],
+                    proposal: String::new(),
+                    belief: 0.0,
+                });
+            }
 
             if let Some(h_id) = session.best_hypothesis_id {
                 Self::decay_hypothesis_belief(session, h_id, 0.20);
@@ -765,6 +811,66 @@ impl CorticalLoop {
             }
         }
 
+        // POST-FAILURE SOURCE/TEST REPAIR BYPASS: once a non-report source or
+        // test file was written/patched and a subsequent verification run or
+        // write conformance check failed, blocking follow-up edits via the LLM
+        // critic deadlocks the repair cycle (the critic routinely confuses the
+        // new repair proposal with the older failing file in evidence).
+        // Anti-loop and AST/patch guards already ran above; execute so
+        // verification can re-run against the updated file.
+        if !session.contract.read_only && !actions.is_empty() {
+            let post_failure_repair = actions.iter().all(|a| match a {
+                AgentAction::WriteFile { _thought_process: None, path, .. }
+                | AgentAction::ReplaceLines { _thought_process: None, path, .. }
+                | AgentAction::PatchFunction { _thought_process: None, path, .. }
+                | AgentAction::DiffPatch { _thought_process: None, path, .. } => {
+                    !crate::cortical::halt_claims::is_report_artifact(path)
+                        && post_failure_code_repair_pending(&session.local_evidence, path)
+                }
+                _ => false,
+            });
+            if post_failure_repair {
+                self.log(
+                    "\x1b[1;36m>> [CRITIC BYPASS] Post-failure source/test repair; LLM critic skipped.\x1b[0m"
+                        .to_string(),
+                );
+                session.last_critic_rejected_actions = None;
+                return Ok(CortexState::Execute { actions, proposal, belief });
+            }
+        }
+
+        // POST-FAILURE CONFORMANCE DIAGNOSTIC INSPECTION BYPASS:
+        // When a write conformance check (e.g. pytest) failed and the strategist
+        // inspects an unread defining module or searches code before repairing
+        // the deliverable, allow the non-destructive inspection deterministically
+        // instead of letting the LLM critic veto it into a repeat-veto loop.
+        if !session.contract.read_only
+            && actions.len() == 1
+            && super::strategize::unresolved_pytest_conformance_needs_inspection(
+                &session.local_evidence,
+            )
+        {
+            let post_pytest_diagnostic = match &actions[0] {
+                AgentAction::ReadFile { _thought_process: None, path, .. }
+                | AgentAction::ReadFileChunk { _thought_process: None, path, .. } => {
+                    std::path::Path::new(path).exists()
+                        && !has_physical_read_in_own_evidence(&session.local_evidence, path)
+                }
+                AgentAction::SearchCode { _thought_process: None, path, .. } => {
+                    std::path::Path::new(path).exists()
+                }
+                _ => false,
+            };
+            if post_pytest_diagnostic {
+                self.log(
+                    "\x1b[1;36m>> [CRITIC BYPASS] Post-failure conformance diagnostic inspection; LLM critic skipped.\x1b[0m"
+                        .to_string(),
+                );
+                session.last_critic_rejected_actions = None;
+                return Ok(CortexState::Execute { actions, proposal, belief });
+            }
+        }
+
         self.log("\x1b[31m>> [RED TEAM] Criticizing proposal...\x1b[0m".to_string());
         session.budget.record_call();
 
@@ -798,7 +904,7 @@ impl CorticalLoop {
             .filter_map(|a| match a {
                 AgentAction::ReadFile { _thought_process: None, path, .. }
                 | AgentAction::ReadFileChunk { _thought_process: None, path, .. } => Some(format!(
-                    "\n[FILESYSTEM FACT - AUTHORITATIVE] `{}` {} in the workspace.",
+                    "\n[FILESYSTEM FACT - AUTHORITATIVE] `{}` {} in the workspace.{}",
                     path,
                     if std::path::Path::new(path).is_dir() {
                         "EXISTS as a DIRECTORY (read_file on a directory is VALID: it returns a sorted listing of its entries; do NOT veto it for not being a file)"
@@ -806,6 +912,11 @@ impl CorticalLoop {
                         "EXISTS"
                     } else {
                         "does NOT exist"
+                    },
+                    if !has_physical_read_in_own_evidence(&session.local_evidence, path) {
+                        " This path has NOT been physically read in this node's evidence yet; do NOT veto under [ANTI-REDUNDANT-READ]."
+                    } else {
+                        ""
                     }
                 )),
                 _ => None,
@@ -826,19 +937,20 @@ impl CorticalLoop {
         // previous content" is vacuously satisfied and the note is harmless.
         let supersession_note: String = actions
             .iter()
-            .filter_map(|a| match a {
-                AgentAction::WriteFile { path, .. } => Some(format!(
-                    "\n[CRITIC PROPOSAL AUTHORITY - {}] The proposed write_file \
-                     REPLACES any previous content of this path visible in the \
-                     evidence above. Judge the PROPOSAL CONTENT against the \
-                     SOURCE-CODE evidence (READ_OK blocks for other paths, \
-                     CMD_OK output, SEARCH_CODE_OK results). Do NOT reject a \
-                     proposal because it differs from the previous version of \
-                     the same file in local_evidence - that is the correct \
-                     behavior for a correction after a prior rejection.\n",
-                    path
-                )),
-                _ => None,
+            .filter_map(|a| {
+                let (kind, path) = match a {
+                    AgentAction::WriteFile { path, .. } => ("write_file", path),
+                    AgentAction::ReplaceLines { path, .. } => ("replace_lines", path),
+                    AgentAction::PatchFunction { path, .. } => ("patch_function", path),
+                    AgentAction::DiffPatch { path, .. } => ("diff_patch", path),
+                    _ => return None,
+                };
+                Some(format!(
+                    "\n[CRITIC PROPOSAL AUTHORITY - {}] The proposed {} \
+                     REPLACES/UPDATES any previous content of this path visible in the \
+                     evidence above — it is a NEW edit NOT yet applied to disk.                      Judge the PROPOSAL CONTENT against the SOURCE-CODE evidence                      (READ_OK blocks, CMD_OK output, SEARCH_CODE_OK results). Do NOT                      reject a proposal because an earlier version in evidence failed                      tests/checks or differs from the stale version on disk.\n",
+                    path, kind
+                ))
             })
             .collect();
         let critic_evidence = format!("{}{}", critic_evidence, supersession_note);
@@ -926,10 +1038,26 @@ impl CorticalLoop {
                 );
                 let strategy_is_search = h_content.starts_with("search_code:");
                 let critic_veto_is_redundancy = critic_text.contains("redundant")
+                    || critic_text.contains("anti-redundant")
                     || critic_text.contains("already read")
+                    || critic_text.contains("already been read")
                     || critic_text.contains("already contains")
+                    || critic_text.contains("re-reading")
                     || critic_text.contains("proceed immediately to writing")
                     || critic_text.contains("proceed immediately to patching");
+
+                let unread_read_target = match actions.first() {
+                    Some(
+                        AgentAction::ReadFile { _thought_process: None, path, .. }
+                        | AgentAction::ReadFileChunk { _thought_process: None, path, .. },
+                    ) => !has_physical_read_in_own_evidence(&session.local_evidence, path),
+                    Some(AgentAction::ExecuteCommand { _thought_process: None, command, .. }) => {
+                        readonly_cat_target(command).is_some_and(|cat_path| {
+                            !has_physical_read_in_own_evidence(&session.local_evidence, &cat_path)
+                        })
+                    }
+                    _ => false,
+                };
 
                 let action_is_write = matches!(
                     actions.first(),
@@ -939,6 +1067,31 @@ impl CorticalLoop {
                 let critic_veto_is_pre_recon = is_pre_recon_override(&critic_text);
 
                 if critic.confidence_modifier <= -0.25
+                    && unread_read_target
+                    && critic_veto_is_redundancy
+                {
+                    self.log(
+                        "\x1b[1;36m>> [CRITIC FACT OVERRIDE] read action preserved; target path has not been physically read in this node's evidence.\x1b[0m"
+                            .to_string(),
+                    );
+                    session.local_evidence.push_str(
+                        "[CRITIC_FACT_OVERRIDE] read preserved; target path has not been physically read in this node's local evidence.\n",
+                    );
+                    crate::journal::append_critic_event(
+                        "critic_override:unread_read",
+                        &h_content.to_string(),
+                        &actions
+                            .first()
+                            .map(|a| {
+                                format!("{:?}", crate::cortical::action_identity::action_key(a))
+                            })
+                            .unwrap_or_default(),
+                        critic.confidence_modifier,
+                        &critic.critique,
+                    );
+                    session.last_critic_rejected_actions = None;
+                    Ok(CortexState::Execute { actions, proposal, belief })
+                } else if critic.confidence_modifier <= -0.25
                     && action_is_search
                     && strategy_is_search
                     && critic_veto_is_redundancy
@@ -1244,6 +1397,62 @@ fn verification_read_pending(evidence: &str, path: &str) -> bool {
     }
 }
 
+/// True when a non-report file was previously written/patched and a newer
+/// write-conformance or verification execution failure appears after that edit.
+fn post_failure_code_repair_pending(evidence: &str, path: &str) -> bool {
+    if crate::cortical::halt_claims::is_report_artifact(path) {
+        return false;
+    }
+    let mentions_path = |line: &str| -> bool {
+        line.split(|c: char| c.is_whitespace() || c == ':' || c == '`')
+            .any(|tok| !tok.is_empty() && crate::evidence_paths::paths_equivalent(tok, path))
+    };
+
+    let mut last_mutation: Option<usize> = None;
+    let mut last_conformance_fail: Option<usize> = None;
+    let mut last_exec_fail: Option<usize> = None;
+
+    for (idx, line) in evidence.lines().enumerate() {
+        let t = line.trim_start();
+        let is_mutation = (t.starts_with("[WRITE_OK]") && {
+            let p = t
+                .strip_prefix("[WRITE_OK]")
+                .unwrap_or("")
+                .trim()
+                .strip_prefix("Successfully synthesized and wrote report to ")
+                .unwrap_or_else(|| t.strip_prefix("[WRITE_OK]").unwrap_or("").trim())
+                .trim();
+            crate::evidence_paths::paths_equivalent(p, path)
+        }) || ((t.starts_with("[REPLACE_LINES_OK]")
+            || t.starts_with("[DIFF_PATCH_OK]")
+            || t.starts_with("[PATCH_FUNCTION_OK]")
+            || t.starts_with("[ATOMIC_PATCH_OK]"))
+            && mentions_path(t));
+
+        if is_mutation {
+            last_mutation = Some(idx);
+        } else if t.contains("[WRITE_CONFORMANCE_FAILED]") && mentions_path(t) {
+            last_conformance_fail = Some(idx);
+        } else if t.starts_with("[ACTION FAILED]")
+            && !t.contains("PATH_NOT_FOUND")
+            && !t.contains("No such file")
+            && !t.contains("sandbox denied")
+        {
+            last_exec_fail = Some(idx);
+        }
+    }
+
+    if let Some(cf) = last_conformance_fail {
+        if last_mutation.is_none_or(|m| cf > m) {
+            return true;
+        }
+    }
+    match (last_mutation, last_exec_fail) {
+        (Some(m), Some(f)) => f > m,
+        _ => false,
+    }
+}
+
 /// Harness marker line: column 0, `[` + UPPERCASE/digit/underscore/space + `]`.
 fn critic_marker_line(line: &str) -> bool {
     let Some(rest) = line.strip_prefix('[') else {
@@ -1436,6 +1645,82 @@ fn contract_facts(
 /// `before writing`, `information gathering`, or `without prior evidence`
 /// was sufficient to fire the override. Every observed firing across two
 /// runs was a false positive.
+fn has_physical_read_in_own_evidence(local_evidence: &str, path: &str) -> bool {
+    let stripped = crate::cortical::util::strip_read_bodies_for_markers(local_evidence);
+    let own = crate::evidence_markers::own_evidence(&stripped);
+    let expected = path.trim();
+    own.lines().any(|l| {
+        if let Some(rest) = l.trim_start().strip_prefix("[READ_OK]") {
+            crate::evidence_paths::paths_equivalent(rest.trim(), expected)
+        } else if let Some(rest) = l.trim_start().strip_prefix("[READ_CHUNK_OK] File: ") {
+            rest.split(" | ")
+                .next()
+                .map(|p| crate::evidence_paths::paths_equivalent(p, expected))
+                .unwrap_or(false)
+        } else {
+            false
+        }
+    })
+}
+
+fn readonly_cat_target(command: &str) -> Option<String> {
+    if command.contains('>') || command.contains('|') || command.contains(';') {
+        return None;
+    }
+    let trimmed = command.trim();
+    let (prefix_dir, cat_part) = if let Some((left, right)) = trimmed.split_once("&&") {
+        let dir = left.trim().strip_prefix("cd ")?.trim().trim_matches(|c| c == '\'' || c == '"');
+        (Some(dir), right.trim())
+    } else {
+        (None, trimmed)
+    };
+    let rest = cat_part.strip_prefix("cat ")?.trim();
+    if rest.is_empty() || rest.contains(char::is_whitespace) || rest.starts_with('-') {
+        return None;
+    }
+    let file = rest.trim_matches(|c| c == '\'' || c == '"');
+    Some(match prefix_dir {
+        Some(dir) if !file.starts_with('/') => format!("{}/{}", dir.trim_end_matches('/'), file),
+        _ => file.to_string(),
+    })
+}
+
+#[cfg(test)]
+mod anti_redundant_read_override_tests {
+    use super::{has_physical_read_in_own_evidence, readonly_cat_target};
+
+    #[test]
+    fn lineage_read_ok_does_not_count_as_own_physical_read() {
+        let ev = concat!(
+            "[DAG LINEAGE INHERITED EVIDENCE sha256:abc]\n",
+            "[READ_OK] glm-5.3-flash-from-scratch/glm53_flash/vision.py\n",
+            "[DAG LINEAGE COMPLETE sha256:abc]\n",
+            "[ACTION FAILED] OS rejected action: pytest failed\n",
+        );
+        assert!(!has_physical_read_in_own_evidence(
+            ev,
+            "glm-5.3-flash-from-scratch/glm53_flash/vision.py"
+        ));
+        let with_own = format!(
+            "{}[READ_OK] glm-5.3-flash-from-scratch/glm53_flash/vision.py\n",
+            ev
+        );
+        assert!(has_physical_read_in_own_evidence(
+            &with_own,
+            "glm-5.3-flash-from-scratch/glm53_flash/vision.py"
+        ));
+    }
+
+    #[test]
+    fn extracts_readonly_cat_target_with_cd() {
+        assert_eq!(
+            readonly_cat_target("cd /root/AthenaFusionX/glm-5.3-flash-from-scratch && cat glm53_flash/vision.py").as_deref(),
+            Some("/root/AthenaFusionX/glm-5.3-flash-from-scratch/glm53_flash/vision.py")
+        );
+        assert!(readonly_cat_target("cat a.py && rm b.py").is_none());
+    }
+}
+
 fn is_pre_recon_override(critic_text: &str) -> bool {
     (critic_text.contains("already read")
         || critic_text.contains("already gathered")
@@ -1746,5 +2031,33 @@ mod terminator_tests {
     fn truncated_report_is_left_alone_so_punctuation_check_fails_it() {
         assert_eq!(strip("cut off mid"), "cut off mid");
         assert_eq!(strip("cut off mid\nEND OF REPORT"), "cut off mid");
+    }
+
+    #[test]
+    fn post_failure_repair_pending_tracks_test_and_conformance_failures() {
+        let ev_after_pytest_fail = "[WRITE_OK] glm/tests/test_vision_unit.py\n[ACTION FAILED] OS rejected action: Command failed with status: exit status: 1\n[READ_OK] glm/tests/test_vision_unit.py\n";
+        assert!(super::post_failure_code_repair_pending(
+            ev_after_pytest_fail,
+            "glm/tests/test_vision_unit.py"
+        ));
+        assert!(!super::post_failure_code_repair_pending(
+            ev_after_pytest_fail,
+            "analysis_report.txt"
+        ));
+
+        let ev_after_replace = format!(
+            "{}[REPLACE_LINES_OK] Replaced lines 1-10 in glm/tests/test_vision_unit.py\n",
+            ev_after_pytest_fail
+        );
+        assert!(!super::post_failure_code_repair_pending(
+            &ev_after_replace,
+            "glm/tests/test_vision_unit.py"
+        ));
+
+        let ev_conf = "[WRITE_OK] glm/tests/test_vision_unit.py\n[WRITE_CONFORMANCE_FAILED] The file `glm/tests/test_vision_unit.py`: syntax error\n";
+        assert!(super::post_failure_code_repair_pending(
+            ev_conf,
+            "glm/tests/test_vision_unit.py"
+        ));
     }
 }

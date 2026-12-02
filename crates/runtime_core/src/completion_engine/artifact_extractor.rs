@@ -21,6 +21,7 @@ fn action_intent(token: &str) -> Option<bool> {
         "publish",
         "render",
         "output",
+        "deliver",
     ];
 
     const READ_WORDS: &[&str] = &[
@@ -118,7 +119,43 @@ pub(crate) fn extract_required_artifact_paths(objective: &str) -> Vec<ArtifactSp
             _ => false,
         };
 
-        let is_write_target = was_criterion_marked || nearest_is_write;
+        let lookback_start = nearest_action.map_or(start, |idx| idx + 1).max(i.saturating_sub(5));
+        let is_reference_mention = (lookback_start..i).any(|idx| {
+            let w = tokens[idx]
+                .trim_matches(|c: char| !c.is_ascii_alphanumeric())
+                .to_ascii_lowercase();
+            matches!(
+                w.as_str(),
+                "style"
+                    | "mirror"
+                    | "mirrors"
+                    | "mirroring"
+                    | "match"
+                    | "matching"
+                    | "follow"
+                    | "following"
+                    | "like"
+                    | "similar"
+                    | "pattern"
+                    | "based"
+                    | "reference"
+                    | "referencing"
+                    | "existing"
+                    | "against"
+                    | "compare"
+                    | "comparing"
+                    | "compared"
+                    | "unlike"
+                    | "instead"
+                    | "from"
+                    | "defined"
+                    | "exported"
+                    | "covering"
+                    | "testing"
+            )
+        });
+
+        let is_write_target = was_criterion_marked || (nearest_is_write && !is_reference_mention);
 
         // A file mention without an explicit write signal is not an output.
         if is_write_target && !out.iter().any(|artifact| artifact.path == clean) {
@@ -177,6 +214,15 @@ mod tests {
                 "read-only mention was incorrectly authorized: {objective}"
             );
         }
+    }
+
+    #[test]
+    fn reference_style_files_do_not_become_write_deliverables() {
+        let obj = "Create glm-5.3-flash-from-scratch/tests/test_vision_unit.py matching the style of glm-5.3-flash-from-scratch/tests/test_model_correctness.py and covering symbols defined in glm53_flash/vision.py.";
+        assert_eq!(
+            paths(obj),
+            vec!["glm-5.3-flash-from-scratch/tests/test_vision_unit.py".to_string()]
+        );
     }
 
     #[test]

@@ -64,6 +64,17 @@ impl DagManager {
             node.result_evidence = output;
         }
     }
+
+    /// Marks a task as failed and retains diagnostic evidence (stderr/exit).
+    /// Symmetric to `complete_task` so halt/downstream consumers are not blind.
+    pub fn fail_task(&mut self, id: &str, output: String) {
+        if let Some(node) = self.nodes.get_mut(id) {
+            node.status = TaskStatus::Failed;
+            // Cap retained failure evidence (char-safe) to bound memory.
+            let head: String = output.chars().take(4096).collect();
+            node.result_evidence = head;
+        }
+    }
 }
 
 impl Default for DagManager {

@@ -91,6 +91,21 @@ impl MirrorBridge {
             }
         };
 
+        let instructions = if crate::cortical::halt_claims::is_report_artifact(target_path) {
+            format!(
+                "- Use the `write` tool to create {prompt_target}.\n\
+                 - Content must be complete prose. No code blocks.\n\
+                 - Reference functions by name only (backticks ok).\n\
+                 - Do NOT cite line numbers.\n\
+                 - Finish every sentence. Close every section.\n"
+            )
+        } else {
+            format!(
+                "- Use the `write` tool to create {prompt_target}.\n\
+                 - Write the COMPLETE, runnable source file with real newlines (no 1-line stubs, no placeholders, no markdown ``` code fences).\n\
+                 - Satisfy every requirement, symbol/function name, and constraint in MISSION.\n"
+            )
+        };
         let prompt = format!(
             "You are a subagent in the AthenaFusionX audit pipeline.\n\
              Your ONLY task: write the deliverable file.\n\n\
@@ -100,11 +115,7 @@ impl MirrorBridge {
              EVIDENCE GATHERED BY THE PARENT AGENT:\n\
              ---\n{evidence_corpus}\n---\n\n\
              INSTRUCTIONS:\n\
-             - Use the `write` tool to create {prompt_target}.\n\
-             - Content must be complete prose. No code blocks.\n\
-             - Reference functions by name only (backticks ok).\n\
-             - Do NOT cite line numbers.\n\
-             - Finish every sentence. Close every section.\n"
+             {instructions}"
         );
 
         let client = reqwest::Client::builder().timeout(self.timeout).build()?;

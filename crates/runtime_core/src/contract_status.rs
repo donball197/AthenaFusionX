@@ -149,6 +149,15 @@ fn action_would_satisfy(
         // duplicate that logic here.
         (A::ExecuteCommand { .. }, C::CommandMarkerAcquired) => true,
 
+        // An ExecuteCommand also satisfies typed command conditions. Without
+        // this arm, proposal_advances_contract never recognizes a command as
+        // advancing a CommandExecutionVerified contract, so the critic gate
+        // vetoes the very action that would satisfy the condition (Mission 03
+        // deadlock: node contract was WritePathAcquired-only; even after
+        // adding CommandExecutionVerified, the gate had no arm for it).
+        (A::ExecuteCommand { .. }, C::CommandExecutionVerified { .. })
+        | (A::ExecuteCommand { .. }, C::MathematicalExecutionVerified { .. }) => true,
+
         _ => false,
     }
 }
@@ -218,6 +227,56 @@ mod proposal_path_matching_tests {
         };
 
         assert!(!action_would_satisfy(&action, &condition));
+    }
+}
+
+#[cfg(test)]
+mod command_execution_verified_advance_tests {
+    use super::*;
+    use crate::agent_protocol::AgentAction;
+    use crate::completion_engine::CompletionCondition;
+
+    #[test]
+    fn execute_command_advances_command_execution_verified() {
+        let action = AgentAction::ExecuteCommand {
+            command: "cargo test -p nexus_runtime_core".into(),
+            reasoning: "verify".into(),
+            _thought_process: None,
+            confidence: 1.0,
+        };
+        let cond = CompletionCondition::CommandExecutionVerified {
+            command: "cargo test -p nexus_runtime_core".into(),
+        };
+        assert!(action_would_satisfy(&action, &cond));
+    }
+
+    #[test]
+    fn execute_command_advances_mathematical_execution_verified() {
+        let action = AgentAction::ExecuteCommand {
+            command: "python3 calc.py".into(),
+            reasoning: "compute".into(),
+            _thought_process: None,
+            confidence: 1.0,
+        };
+        let cond = CompletionCondition::MathematicalExecutionVerified {
+            command: "python3 calc.py".into(),
+        };
+        assert!(action_would_satisfy(&action, &cond));
+    }
+
+    #[test]
+    fn write_file_does_not_advance_command_execution_verified() {
+        let action = AgentAction::WriteFile {
+            path: "test.py".into(),
+            content: "pass".into(),
+            reasoning: "write".into(),
+            _thought_process: None,
+            confidence: 1.0,
+        };
+        let cond = CompletionCondition::CommandExecutionVerified {
+            command: "pytest".into(),
+        };
+        assert!(!action_would_satisfy(&action, &cond));
     }
 }
 

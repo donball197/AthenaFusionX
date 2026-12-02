@@ -69,6 +69,12 @@ fn main() {
         let failed = executor.manager.nodes.values().any(|n| n.status == TaskStatus::Failed);
         if failed {
             eprintln!("\n[-] DAG Execution Halted. One or more tasks failed.");
+            for (id, node) in &executor.manager.nodes {
+                if node.status == TaskStatus::Failed {
+                    let ev = node.result_evidence.chars().take(800).collect::<String>();
+                    eprintln!("  -> [{}] {}", id, if ev.is_empty() { "(no result_evidence)" } else { &ev });
+                }
+            }
             break;
         }
 

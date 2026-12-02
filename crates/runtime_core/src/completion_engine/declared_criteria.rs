@@ -214,6 +214,33 @@ pub(super) fn declared_criteria_contract(
         }
     }
 
+    // Infer command execution requirements from explicit "run:" directives
+    // in the objective body. A compound objective like "Create file X.
+    // After writing the file, run: <cmd>" must not complete on the write
+    // alone -- the run is a separate success criterion. Only fires when no
+    // explicit command condition was declared, so CMD_OK criteria always
+    // take priority. Without this, a write+run node completes after the
+    // write with zero execution proof (Mission 03: node 2 declared success
+    // after WRITE_OK without ever running pytest).
+    if !conditions.iter().any(|c| {
+        matches!(
+            c,
+            CompletionCondition::CommandExecutionVerified { .. }
+                | CompletionCondition::CommandMarkerAcquired
+                | CompletionCondition::MathematicalExecutionVerified { .. }
+        )
+    }) {
+        let body_lower = full_text.to_ascii_lowercase();
+        let has_run_directive = body_lower.contains("run:")
+            || body_lower.contains("then run ");
+        if has_run_directive {
+            if let Some(command) = extract_required_command(full_text) {
+                conditions
+                    .push(CompletionCondition::CommandExecutionVerified { command });
+            }
+        }
+    }
+
     if conditions.is_empty() {
         return None;
     }

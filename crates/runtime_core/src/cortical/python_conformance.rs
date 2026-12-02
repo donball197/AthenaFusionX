@@ -1,5 +1,213 @@
 // Extracted from cortical_loop.rs; function and test bodies preserved.
 
+/// True when `path` is a Python test module (`test_*.py` or `*_test.py`).
+pub(crate) fn is_python_test_file(path: &str) -> bool {
+    let p = std::path::Path::new(path);
+    if p.extension().and_then(|e| e.to_str()) != Some("py") {
+        return false;
+    }
+    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    name.starts_with("test_") || name.ends_with("_test.py")
+}
+
+/// Deterministic stub/completeness check for a written Python file, independent
+/// of objective phrasing: rejects tiny files (except `__init__.py`), pure
+/// import/TODO/`__main__` skeletons, and `test_*.py`/`*_test.py` modules with
+/// zero non-stub `def test_*` functions/methods.
+pub(crate) fn python_deliverable_stub_defects(path: &str, content: &str) -> Vec<String> {
+    let mut defects = Vec::new();
+    let file_name = std::path::Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    if file_name == "__init__.py" {
+        return defects;
+    }
+
+    let trimmed = content.trim();
+    if trimmed.len() < 40 {
+        defects.push(format!(
+            "Python deliverable is too short ({} bytes); likely a stub",
+            trimmed.len()
+        ));
+        return defects;
+    }
+
+    let mut has_def_or_class = false;
+    let mut has_non_stub_stmt = false;
+    let mut has_todo_comment = false;
+    let mut in_import_parens: i32 = 0;
+
+    for line in content.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if t.starts_with('#') {
+            let low = t.to_ascii_lowercase();
+            if low.contains("todo") || low.contains("fixme") {
+                has_todo_comment = true;
+            }
+            continue;
+        }
+        if t.starts_with("def ") || t.starts_with("async def ") || t.starts_with("class ") {
+            has_def_or_class = true;
+            has_non_stub_stmt = true;
+            continue;
+        }
+        if in_import_parens > 0 {
+            let opens = t.matches('(').count() as i32;
+            let closes = t.matches(')').count() as i32;
+            in_import_parens = (in_import_parens + opens - closes).max(0);
+            continue;
+        }
+        if t.starts_with("import ") || t.starts_with("from ") {
+            let opens = t.matches('(').count() as i32;
+            let closes = t.matches(')').count() as i32;
+            in_import_parens = (opens - closes).max(0);
+            continue;
+        }
+        if t == "pass"
+            || t == "..."
+            || t.starts_with("raise NotImplementedError")
+            || t.starts_with("if __name__")
+            || t == "pytest.main()"
+            || t == "unittest.main()"
+            || t == "main()"
+        {
+            continue;
+        }
+        has_non_stub_stmt = true;
+    }
+
+    if !has_def_or_class && !has_non_stub_stmt {
+        defects.push(
+            "Python deliverable contains only imports, placeholders, or __main__ boilerplate without real implementation".to_string(),
+        );
+    } else if !has_def_or_class && has_todo_comment {
+        defects.push(
+            "Python deliverable contains TODO/FIXME placeholders without function or class definitions".to_string(),
+        );
+    }
+
+    if is_python_test_file(path) {
+        let lines: Vec<&str> = content.lines().collect();
+        let mut test_fn_count = 0usize;
+        let mut real_test_body_count = 0usize;
+        let mut i = 0usize;
+
+        while i < lines.len() {
+            let raw = lines[i];
+            let ts = raw.trim_start();
+            if ts.starts_with("def test_") || ts.starts_with("async def test_") {
+                test_fn_count += 1;
+                let def_indent = raw.len() - ts.len();
+
+                // Advance past multi-line signature if needed.
+                let mut sig_end = i;
+                let mut paren_depth: i32 =
+                    ts.matches('(').count() as i32 - ts.matches(')').count() as i32;
+                while paren_depth > 0 && sig_end + 1 < lines.len() {
+                    sig_end += 1;
+                    let s = lines[sig_end];
+                    paren_depth += s.matches('(').count() as i32 - s.matches(')').count() as i32;
+                }
+
+                // Check inline single-line body (`def test_x(): ...`)
+                let sig_line = lines[sig_end];
+                if let Some(colon_idx) = sig_line.rfind(':') {
+                    let after = sig_line[colon_idx + 1..].trim();
+                    let after_code = after.split('#').next().unwrap_or("").trim();
+                    if !after_code.is_empty() {
+                        if after_code != "pass"
+                            && after_code != "..."
+                            && !after_code.starts_with("raise NotImplementedError")
+                            && !after_code.starts_with("pytest.skip")
+                        {
+                            real_test_body_count += 1;
+                        }
+                        i = sig_end + 1;
+                        continue;
+                    }
+                }
+
+                // Multi-line body scan.
+                let mut j = sig_end + 1;
+                let mut in_docstring: Option<&str> = None;
+                let mut has_real_stmt = false;
+                while j < lines.len() {
+                    let b_raw = lines[j];
+                    let b_trim = b_raw.trim();
+                    if b_trim.is_empty() {
+                        j += 1;
+                        continue;
+                    }
+                    let indent = b_raw.len() - b_raw.trim_start().len();
+                    if in_docstring.is_none() && indent <= def_indent {
+                        break;
+                    }
+                    if let Some(delim) = in_docstring {
+                        if b_trim.contains(delim) {
+                            in_docstring = None;
+                        }
+                        j += 1;
+                        continue;
+                    }
+                    if b_trim.starts_with('#') {
+                        j += 1;
+                        continue;
+                    }
+                    for delim in ["\x22\x22\x22", "'''"] {
+                        if b_trim.starts_with(delim) {
+                            let rest = &b_trim[delim.len()..];
+                            if !rest.contains(delim) {
+                                in_docstring = Some(delim);
+                            }
+                            break;
+                        }
+                    }
+                    if in_docstring.is_some()
+                        || ((b_trim.starts_with("\x22\x22\x22") && b_trim.ends_with("\x22\x22\x22") && b_trim.len() >= 6)
+                            || (b_trim.starts_with("'''") && b_trim.ends_with("'''") && b_trim.len() >= 6))
+                    {
+                        j += 1;
+                        continue;
+                    }
+                    let code_part = b_trim.split('#').next().unwrap_or("").trim();
+                    if !code_part.is_empty()
+                        && code_part != "pass"
+                        && code_part != "..."
+                        && !code_part.starts_with("raise NotImplementedError")
+                        && !code_part.starts_with("pytest.skip")
+                    {
+                        has_real_stmt = true;
+                        break;
+                    }
+                    j += 1;
+                }
+                if has_real_stmt {
+                    real_test_body_count += 1;
+                }
+                i = sig_end + 1;
+            } else {
+                i += 1;
+            }
+        }
+
+        if test_fn_count == 0 {
+            defects.push(
+                "Python test file defines zero `def test_*` functions/methods (pytest would collect 0 items)".to_string(),
+            );
+        } else if real_test_body_count == 0 {
+            defects.push(
+                "all `def test_*` functions in Python test file are empty/pass/NotImplementedError stubs".to_string(),
+            );
+        }
+    }
+
+    defects
+}
+
 /// Deterministic conformance checks for a written Python file. Requirements are
 /// derived from the objective text:
 ///   * `name()`                     -> file must define `def name(`
@@ -70,29 +278,63 @@ pub(crate) fn python_conformance_defects(
             _ => None,
         })
         .collect();
-    let mut idents: Vec<String> = Vec::new();
-    for tok in objective.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
-        let tok = tok.trim_matches('_');
-        if tok.len() < 3 || !tok.contains('_') {
-            continue;
-        }
-        // marker tokens such as WRITE_OK
-        if tok.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') {
-            continue;
-        }
-        if tok == path_stem
-            || path_segments.iter().any(|seg| seg == tok || seg.starts_with(&format!("{tok}.")))
-            || required_fns.iter().any(|f| f == tok)
-        {
-            continue;
-        }
-        if TOOL_NAMES.contains(&tok) {
-            continue;
-        }
-        if !idents.iter().any(|i| i == tok) {
-            idents.push(tok.to_string());
+    const FILE_EXTS: &[&str] = &[
+        ".py", ".rs", ".md", ".txt", ".json", ".toml", ".yaml", ".yml",
+        ".sh", ".ts", ".js", ".cfg", ".ini", ".lock",
+    ];
+    let bytes = objective.as_bytes();
+    let mut tok_positions: Vec<(String, bool)> = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let end = i;
+            let tok = objective[start..end].trim_matches('_');
+            if tok.len() < 3 || !tok.contains('_') {
+                continue;
+            }
+            // marker tokens such as WRITE_OK
+            if tok.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') {
+                continue;
+            }
+            if tok == path_stem
+                || path_segments.iter().any(|seg| seg == tok || seg.starts_with(&format!("{tok}.")))
+                || required_fns.iter().any(|f| f == tok)
+                || TOOL_NAMES.contains(&tok)
+            {
+                continue;
+            }
+            let after = &objective[end..];
+            let followed_by_ext = FILE_EXTS.iter().any(|ext| {
+                after.starts_with(ext)
+                    && after[ext.len()..]
+                        .chars()
+                        .next()
+                        .map_or(true, |c| !c.is_ascii_alphanumeric() && c != '_')
+            });
+            let preceded_by_slash = start > 0 && bytes[start - 1] == b'/';
+            let followed_by_slash = end < bytes.len() && bytes[end] == b'/';
+            let followed_by_paren = after.trim_start().starts_with('(');
+            let is_path_ref =
+                followed_by_ext || followed_by_slash || (preceded_by_slash && !followed_by_paren);
+            if let Some((_, has_non_path)) = tok_positions.iter_mut().find(|(t, _)| t == tok) {
+                if !is_path_ref {
+                    *has_non_path = true;
+                }
+            } else {
+                tok_positions.push((tok.to_string(), !is_path_ref));
+            }
+        } else {
+            i += 1;
         }
     }
+    let idents: Vec<String> = tok_positions
+        .into_iter()
+        .filter_map(|(tok, has_non_path)| if has_non_path { Some(tok) } else { None })
+        .collect();
     for tok in &idents {
         if !content.contains(tok.as_str()) {
             defects.push(format!("missing identifier `{}` named in the objective", tok));
@@ -223,14 +465,15 @@ pub(crate) async fn python_syntax_error(path: &str) -> Option<String> {
     if out.status.success() {
         None
     } else {
-        Some(
-            String::from_utf8_lossy(&out.stderr)
-                .lines()
-                .last()
-                .unwrap_or("syntax error")
-                .trim()
-                .to_string(),
-        )
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let tail: Vec<&str> = stderr
+            .lines()
+            .map(str::trim_end)
+            .filter(|l| !l.trim().is_empty())
+            .collect();
+        let start = tail.len().saturating_sub(3);
+        let msg = tail[start..].join(" | ");
+        Some(if msg.is_empty() { "syntax error".to_string() } else { msg })
     }
 }
 
@@ -356,5 +599,70 @@ mod midline_def_tests {
         let src = "import json, os\n\ndef get_metrics():\n    return {'load_avg': os.getloadavg()}\n\nprint(json.dumps(get_metrics()))\n";
         let d = python_conformance_defects(OBJ, "m.py", src);
         assert!(!d.iter().any(|m| m.contains("def get_metrics")), "{:?}", d);
+    }
+}
+
+#[cfg(test)]
+mod filename_exclusion_tests {
+    use super::python_conformance_defects;
+
+    #[test]
+    fn ignores_reference_python_filenames_in_objective() {
+        let obj = "Create glm-5.3-flash-from-scratch/tests/test_vision_unit.py matching the style of glm-5.3-flash-from-scratch/tests/test_model_correctness.py and exercising build_vision_tower.";
+        let body = "def build_vision_tower():\n    return True\n";
+        let defects = python_conformance_defects(
+            obj,
+            "glm-5.3-flash-from-scratch/tests/test_vision_unit.py",
+            body,
+        );
+        assert!(defects.is_empty(), "unexpected defects: {:?}", defects);
+    }
+}
+
+
+#[cfg(test)]
+mod stub_and_test_completeness_tests {
+    use super::{is_python_test_file, python_deliverable_stub_defects};
+
+    #[test]
+    fn rejects_multiline_import_todo_test_skeleton() {
+        let stub = r#"# Unit tests for module components
+
+import torch
+import pytest
+from pkg.vision import (
+    Encoder, Config, Projector
+)
+
+# TODO: Implement unit tests for each component listed above
+
+if __name__ == '__main__':
+    pytest.main()
+"#;
+        let d = python_deliverable_stub_defects("pkg/tests/test_vision_unit.py", stub);
+        assert!(!d.is_empty(), "expected stub defects, got none");
+        assert!(d.iter().any(|m| m.contains("def test_*")), "{d:?}");
+    }
+
+    #[test]
+    fn rejects_pass_only_test_functions() {
+        let stub = "import pytest\n\ndef test_encoder():\n    '''pending'''\n    pass\n\ndef test_projector(): ...\n";
+        let d = python_deliverable_stub_defects("tests/test_unit.py", stub);
+        assert!(d.iter().any(|m| m.contains("stubs")), "{d:?}");
+    }
+
+    #[test]
+    fn accepts_real_pytest_suite() {
+        let real = "import pytest\n\ndef test_addition():\n    assert 1 + 1 == 2\n";
+        let d = python_deliverable_stub_defects("tests/test_math.py", real);
+        assert!(d.is_empty(), "unexpected defects: {:?}", d);
+    }
+
+    #[test]
+    fn exempts_init_py_and_accepts_short_working_script() {
+        assert!(python_deliverable_stub_defects("pkg/__init__.py", "").is_empty());
+        assert!(python_deliverable_stub_defects("pkg/cli.py", "import json\nprint(json.dumps({'ok': True}))\n").is_empty());
+        assert!(is_python_test_file("a/b/test_foo.py"));
+        assert!(!is_python_test_file("a/b/foo.py"));
     }
 }

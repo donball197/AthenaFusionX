@@ -174,38 +174,106 @@ pub(crate) fn extract_required_command(objective: &str) -> Option<String> {
             }
         }
         let first = body.split_whitespace().next().unwrap_or("");
+        // Trailing prose ("cargo check --workspace, and record ...") is an
+        // instruction about the report, not part of the command. The cut is
+        // quote-aware, so `grep "a, and b" f` is untouched.
+        const RAW_PROSE_STOPPERS: &[&str] = &[
+            // Comma forms — covered by execute_exactly_cuts_trailing_record_clause.
+            ", and ",
+            ", then ",
+            ", record ",
+            ", report ",
+            ", capture ",
+            " and record ",
+            " and report ",
+            " and then ",
+            // Period forms — the class that failed task_workspace_compilation
+            // (2026-11-09): "cargo check --workspace. Record whether ...".
+            ". Record ",
+            ". Report ",
+            ". Capture ",
+            ". Then ",
+            ". Run ",
+            ". Execute ",
+            ". Save ",
+            ". Write ",
+            ". Ensure ",
+        ];
         if RAW_LEADERS.contains(&first) {
             let line = take_balanced_lines(body);
-            // Trailing prose ("cargo check --workspace, and record ...") is an
-            // instruction about the report, not part of the command. The cut is
-            // quote-aware, so `grep "a, and b" f` is untouched.
-            const RAW_PROSE_STOPPERS: &[&str] = &[
-                // Comma forms — covered by execute_exactly_cuts_trailing_record_clause.
-                ", and ",
-                ", then ",
-                ", record ",
-                ", report ",
-                ", capture ",
-                " and record ",
-                " and report ",
-                " and then ",
-                // Period forms — the class that failed task_workspace_compilation
-                // (2026-11-09): "cargo check --workspace. Record whether ...".
-                ". Record ",
-                ". Report ",
-                ". Capture ",
-                ". Then ",
-                ". Run ",
-                ". Execute ",
-                ". Save ",
-                ". Write ",
-                ". Ensure ",
-            ];
             let line = truncate_at_unquoted_stopper(&line, RAW_PROSE_STOPPERS);
             let line = line.trim();
             if !line.is_empty() {
                 return Some(line.to_string());
             }
+        }
+
+        // Also match "<Run|Execute> <prose>: <shell command>" or multi-line
+        // "4. After writing the file, run:\n   cd ... && pytest ..." on any line.
+        let mut offset = 0usize;
+        for raw_line in objective.lines() {
+            let trimmed_start = raw_line.trim_start();
+            let lead_pad = raw_line.len() - trimmed_start.len();
+            let stripped = trimmed_start
+                .strip_prefix("OBJECTIVE:")
+                .or_else(|| trimmed_start.strip_prefix("Objective:"))
+                .unwrap_or(trimmed_start);
+            let obj_pad = trimmed_start.len() - stripped.len();
+            let clause = stripped.trim_start();
+            let extra_pad = stripped.len() - clause.len();
+            let clause_offset = offset + lead_pad + obj_pad + extra_pad;
+            let clause_lower = clause.to_ascii_lowercase();
+
+            let matched_colon = if (clause_lower.starts_with("run ")
+                || clause_lower.starts_with("execute "))
+                && !is_negated_before(&lower, clause_offset)
+            {
+                clause.find(':')
+            } else {
+                ["run:", "execute:"].iter().find_map(|needle| {
+                    let mut start = 0usize;
+                    while let Some(rel) = clause_lower[start..].find(needle) {
+                        let abs_rel = start + rel;
+                        let boundary_ok = clause_lower[..abs_rel]
+                            .chars()
+                            .next_back()
+                            .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '-'));
+                        if boundary_ok && !is_negated_before(&lower, clause_offset + abs_rel) {
+                            return Some(abs_rel + needle.len() - 1);
+                        }
+                        start = abs_rel + needle.len();
+                    }
+                    None
+                })
+            };
+
+            if let Some(colon_idx) = matched_colon {
+                let rhs_offset = clause_offset + colon_idx + 1;
+                let same_line_rhs = clause[colon_idx + 1..].trim_start();
+                let candidate_tail = if same_line_rhs.is_empty() {
+                    let rest = objective[rhs_offset..].trim_start_matches([' ', '\t', '\r']);
+                    rest.strip_prefix('\n').unwrap_or(rest).trim_start_matches([' ', '\t'])
+                } else {
+                    objective[rhs_offset..].trim_start()
+                };
+                let rhs_token = candidate_tail.split_whitespace().next().unwrap_or("");
+                if RAW_LEADERS.contains(&rhs_token) || matches!(rhs_token, "pytest" | "source") {
+                    let balanced = take_balanced_lines(candidate_tail);
+                    let cmd = truncate_at_unquoted_stopper(&balanced, RAW_PROSE_STOPPERS);
+                    let cmd = cmd.trim().trim_end_matches('.').trim();
+                    if !cmd.is_empty() {
+                        return Some(cmd.to_string());
+                    }
+                }
+            }
+            let step = if objective.get(offset + raw_line.len()..offset + raw_line.len() + 2)
+                == Some("\r\n")
+            {
+                raw_line.len() + 2
+            } else {
+                raw_line.len() + 1
+            };
+            offset = (offset + step).min(objective.len());
         }
     }
 

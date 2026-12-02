@@ -94,6 +94,17 @@ incremental = false
 [profile.release.package."*"]
 opt-level = "z"
 
+# Lowest-RAM release profile for constrained hosts (Lenovo Duet / ≤4 GB).
+# Referenced by scripts/build.sh choice 3. Single codegen unit, no LTO.
+[profile.release-small]
+inherits = "release"
+codegen-units = 1
+lto = false
+opt-level = "z"
+strip = "symbols"
+debug = false
+incremental = false
+panic = "abort"
 
 [workspace.lints.clippy]
 needless_question_mark = "allow"

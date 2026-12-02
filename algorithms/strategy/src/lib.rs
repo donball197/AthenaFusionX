@@ -46,10 +46,26 @@ impl DirectiveStrategyCompiler {
             return Some(vec![format!("search_memory:{}", problem.trim())]);
         }
 
-        // Explicit write/create directive precedence.
-        if (problem_lower.contains("write_file")
-            || problem_lower.contains("use write_file")
-            || problem_lower.contains("create "))
+        // Compound directives that instruct reading named source/test files
+        // without explicit READ_OK targets must NOT lock Turn 1 onto
+        // write_file: or execute_command:. Let the hypothesis generator plan
+        // reads first unless explicit READ_OK targets are present.
+        let compound_unread_prereqs = input.read_targets.is_empty()
+            && (Self::has_word(problem_lower, "read")
+                || Self::has_word(problem_lower, "inspect")
+                || Self::has_word(problem_lower, "examine"))
+            && (problem_lower.contains(".py")
+                || problem_lower.contains(".rs")
+                || problem_lower.contains(".ts")
+                || problem_lower.contains(".js"));
+
+        // Explicit write/create directive precedence (only when no READ_OK or
+        // unread source-read prerequisite precedes the write).
+        if input.read_targets.is_empty()
+            && !compound_unread_prereqs
+            && (problem_lower.contains("write_file")
+                || problem_lower.contains("use write_file")
+                || problem_lower.contains("create "))
             && !problem_lower.contains("read-only")
             && !problem_lower.contains("audit only")
         {
@@ -204,13 +220,15 @@ impl DirectiveStrategyCompiler {
         }
 
         // Deterministic standalone WRITE_OK.
-        if let Some(pos) = problem.find("WRITE_OK:") {
+        if !compound_unread_prereqs {
+            if let Some(pos) = problem.find("WRITE_OK:") {
             let remainder = &problem[pos + "WRITE_OK:".len()..];
             let target =
                 remainder.lines().next().unwrap_or("").trim().trim_matches('`').trim_matches('"');
 
-            if !target.is_empty() {
-                return Some(vec![format!("write_file:{}", target)]);
+                if !target.is_empty() {
+                    return Some(vec![format!("write_file:{}", target)]);
+                }
             }
         }
 
@@ -219,9 +237,16 @@ impl DirectiveStrategyCompiler {
             return Some(Self::patch_strategies(&path, &function));
         }
 
-        // Explicit command remains deterministic.
+        // Explicit command remains deterministic (only when not coupled with
+        // unread source-read or uncreated deliverable prerequisites).
+        let compound_write_prereq = Self::has_word(problem_lower, "create")
+            || Self::has_word(problem_lower, "write")
+            || problem_lower.contains("WRITE_OK:")
+            || problem_lower.contains("write_ok:");
         if let Some(cmd) = &input.required_command {
-            return Some(vec![format!("execute_command:{}", cmd)]);
+            if !compound_unread_prereqs && !compound_write_prereq {
+                return Some(vec![format!("execute_command:{}", cmd)]);
+            }
         }
 
         // PATCH_FUNCTION_OK.
@@ -332,6 +357,12 @@ impl DirectiveStrategyCompiler {
         }
 
         None
+    }
+
+    fn has_word(lower: &str, word: &str) -> bool {
+        lower
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|tok| tok == word)
     }
 
     /// B (multi-strategy patch targets): a patch target must never lock the
@@ -519,6 +550,29 @@ mod tests {
     #[test]
     fn no_deterministic_directive_returns_none() {
         let i = input("Analyze the architecture and propose several approaches.");
+        assert!(DirectiveStrategyCompiler::compile(&i).is_none());
+    }
+
+    #[test]
+    fn read_targets_precede_explicit_write_ok() {
+        let mut i = input(
+            "Audit and write report to out.md. READ_OK:a.rs
+WRITE_OK:out.md",
+        );
+        i.read_targets = vec!["a.rs".into()];
+        let out = DirectiveStrategyCompiler::compile(&i).unwrap();
+        assert_eq!(out, vec!["read_file:a.rs"]);
+    }
+
+    #[test]
+    fn compound_read_create_pytest_defers_to_hypotheses() {
+        let mut i = input(
+            "1. Read module.py in full.
+2. Create tests/test_module_unit.py.
+3. Run: pytest tests/test_module_unit.py -v
+WRITE_OK:tests/test_module_unit.py",
+        );
+        i.required_command = Some("pytest tests/test_module_unit.py -v".into());
         assert!(DirectiveStrategyCompiler::compile(&i).is_none());
     }
 }

@@ -138,6 +138,13 @@ impl CorticalLoop {
                 // Only commands that can plausibly write count as mutations.
                 // Read-only commands (find, grep, cat, ls) that merely name a
                 // .rs file or glob must not trigger compiler verification.
+                // Discard-redirects are not writes: `2>/dev/null` contains ">".
+                let scrubbed_cmd = command
+                    .replace("2>&1", "")
+                    .replace("&>/dev/null", "")
+                    .replace("2>/dev/null", "")
+                    .replace("> /dev/null", "")
+                    .replace(">/dev/null", "");
                 let cmd_may_write = [
                     ">",
                     "sed -i",
@@ -152,7 +159,7 @@ impl CorticalLoop {
                     "nexus_ast_tool",
                 ]
                 .iter()
-                .any(|m| command.contains(m));
+                .any(|m| scrubbed_cmd.contains(m));
                 for token in command.split_whitespace() {
                     let clean = token.trim_matches(|c: char| {
                         !c.is_alphanumeric() && c != '.' && c != '/' && c != '_' && c != '-'
@@ -362,11 +369,19 @@ impl CorticalLoop {
         // against the file on disk; on failure the write evidence is discarded
         // so the contract stays unsatisfied (and reflection never sees it).
         if !session.contract.read_only
-        && (latest_evidence.contains("[WRITE_OK]") || latest_evidence.contains("[WRITE_NOOP]"))
-    {
+            && (latest_evidence.contains("[WRITE_OK]")
+                || latest_evidence.contains("[WRITE_NOOP]")
+                || latest_evidence.contains("[DIFF_PATCH_OK]")
+                || latest_evidence.contains("[REPLACE_LINES_OK]"))
+        {
             let objective = session.contract.objective.clone();
             let mut failures: Vec<String> = Vec::new();
-            for p in mutation_paths.iter().filter(|p| p.ends_with(".py")) {
+            for p in mutation_paths.iter().filter(|p| {
+                p.ends_with(".py")
+                    || p.ends_with(".rs")
+                    || p.ends_with(".ts")
+                    || p.ends_with(".js")
+            }) {
                 let content = match tokio::fs::read_to_string(p).await {
                     Ok(content) => content,
                     Err(err) => {
@@ -377,18 +392,110 @@ impl CorticalLoop {
                         continue;
                     }
                 };
-                let mut defects = python_conformance_defects(&objective, p, &content);
-                if let Some(err) = python_syntax_error(p).await {
-                    defects.push(format!("syntax error: {}", err));
+                let mut defects: Vec<String> = Vec::new();
+                if p.ends_with(".py") {
+                    defects.extend(python_conformance_defects(&objective, p, &content));
+                    defects.extend(
+                        crate::cortical::python_conformance::python_deliverable_stub_defects(
+                            p, &content,
+                        ),
+                    );
+                    if let Some(err) = python_syntax_error(p).await {
+                        defects.push(format!("syntax error: {}", err));
+                    }
+                    if defects.is_empty()
+                        && crate::cortical::python_conformance::is_python_test_file(p)
+                        && !objective.to_ascii_lowercase().contains("failing test")
+                        && !objective.to_ascii_lowercase().contains("xfail")
+                    {
+                        if let Some(Err(pytest_err)) =
+                            super::strategize::run_delegated_python_test_check(p).await
+                        {
+                            defects.push(format!("pytest check failed: {}", pytest_err));
+                        }
+                    }
+                } else {
+                    // Cheap stub gate for non-Python source deliverables:
+                    // empty / near-empty / pure-TODO files must not satisfy WRITE_OK.
+                    let trimmed = content.trim();
+                    if trimmed.len() < 40 {
+                        defects.push(format!(
+                            "source deliverable too short ({} bytes); likely a stub",
+                            trimmed.len()
+                        ));
+                    }
+                    let lower = trimmed.to_ascii_lowercase();
+                    let todo_only = trimmed
+                        .lines()
+                        .filter(|l| !l.trim().is_empty())
+                        .all(|l| {
+                            let t = l.trim().to_ascii_lowercase();
+                            t.starts_with("// todo")
+                                || t.starts_with("# todo")
+                                || t.starts_with("/* todo")
+                                || t == "pass"
+                                || t.starts_with("unimplemented!")
+                                || t.starts_with("todo!")
+                        });
+                    if todo_only && !trimmed.is_empty() {
+                        defects.push(
+                            "source deliverable is only TODO/unimplemented placeholders".into(),
+                        );
+                    }
+                    let _ = lower; // silence if unused on some editions
                 }
                 if !defects.is_empty() {
                     failures.push(format!("`{}`: {}", p, defects.join("; ")));
                 }
             }
+            // POST-WRITE REPORT VERIFICATION: run halt_defects on report
+            // artifacts (.md files with END OF REPORT or .txt report files)
+            // so fabricated citations, unverified absence claims, and thin
+            // reports are caught at write time rather than at halt time.
+            for p in mutation_paths
+                .iter()
+                .filter(|p| p.ends_with(".md") || p.ends_with(".txt"))
+            {
+                let content = match tokio::fs::read_to_string(p).await {
+                    Ok(content) => content,
+                    Err(err) => {
+                        failures.push(format!(
+                            "`{}`: unable to read text artifact for verification: {}",
+                            p, err
+                        ));
+                        continue;
+                    }
+                };
+
+                // Only artifacts carrying the required report terminator
+                // enter report verification. Do not infer report identity
+                // from the mission objective.
+                if !content.contains("END OF REPORT") {
+                    continue;
+                }
+
+                let report_defects = crate::cortical::halt_claims::halt_defects(
+                    &content,
+                    &session.local_evidence,
+                );
+                if !report_defects.is_empty() {
+                    failures.push(format!(
+                        "`{}`: report verification: {}",
+                        p,
+                        report_defects.join("; ")
+                    ));
+                }
+            }
             if !failures.is_empty() {
+                let joined_failures = failures.join(" | ");
+                let inspect_hint = if joined_failures.contains("pytest check failed:") {
+                    " First inspect any imported package `__init__.py` or defining source modules via `read_file` / `search_code` if pytest failed with ImportError, ModuleNotFoundError, AttributeError, TypeError, NameError, or AssertionError / shape mismatch."
+                } else {
+                    ""
+                };
                 let message = format!(
-                    "[WRITE_CONFORMANCE_FAILED] The file was written but does not satisfy the mission: {}. Rewrite the COMPLETE file in ONE write_file call so every requirement is met.",
-                    failures.join(" | ")
+                    "[WRITE_CONFORMANCE_FAILED] The file was written but does not satisfy the mission: {}.{} Fix the existing file cleanly using surgical `diff_patch` or `replace_lines` edits (or `write_file` only if a full rewrite is simpler) so every requirement is met.",
+                    joined_failures, inspect_hint
                 );
                 self.log(format!("\x1b[1;31m>> [WRITE CONFORMANCE] {}\x1b[0m", message));
                 // Invalidate the specific failed write(s) so completion
@@ -402,7 +509,10 @@ impl CorticalLoop {
                     }
                     let mut kept = String::new();
                     for line in session.local_evidence.lines() {
-                        let drop = ((line.contains("[WRITE_OK]") || line.contains("[WRITE_NOOP]"))
+                        let drop = ((line.contains("[WRITE_OK]")
+                            || line.contains("[WRITE_NOOP]")
+                            || line.contains("[DIFF_PATCH_OK]")
+                            || line.contains("[REPLACE_LINES_OK]"))
                               && line.contains(path_part))
                           || line.trim() == format!("[WRITE_ACCEPTED] {}", path_part);
                         if !drop {
@@ -419,6 +529,7 @@ impl CorticalLoop {
                     .lines()
                     .filter(|l| l.starts_with("[WRITE_CONFORMANCE_FAILED]"))
                     .count();
+
                 if conformance_fails >= 5 {
                     session.local_evidence.push_str(
                         "[WRITE_CONFORMANCE_TERMINAL] Could not produce a conforming file after 5 attempts. No WRITE_OK or completion claim is authorized.\n",
@@ -432,7 +543,7 @@ impl CorticalLoop {
             }
 
             // All candidate Python paths passed conformance. Remove stale
-// failure records only after this successful verification.
+            // failure records only after this successful verification.
             if mutation_paths.iter().any(|p| p.ends_with(".py")) {
                 session.local_evidence = session
                     .local_evidence
@@ -444,8 +555,12 @@ impl CorticalLoop {
                     session.local_evidence.push('\n');
                 }
             }
+        }
 
-            // PHASE 3: Content-consistency check for written report artifacts.
+        // PHASE 3: Content-consistency check for written report artifacts.
+        // Runs even under `read_only = true` (required report writes are exempted
+        // from READ-ONLY VIOLATION and must still be symbol-grounded).
+        if latest_evidence.contains("[WRITE_OK]") || latest_evidence.contains("[WRITE_NOOP]") {
             // Prevents fabricated reports from satisfying WritePathAcquired.
             let allow_obj = !session.contract.conditions.iter().any(|c| {
                 use crate::completion_engine::CompletionCondition as CC;

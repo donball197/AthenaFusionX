@@ -306,13 +306,23 @@ impl OutcomeVerifier {
 
     /// Physical evidence authorizes completion; belief only ranks hypotheses.
     /// Returns true when every non-MinBeliefScore condition is met.
+    ///
+    /// Opt-in strict mode: set `NEXUS_ENFORCE_MIN_BELIEF=1` to also require
+    /// any declared `MinBeliefScore` (closes the physical-completion bypass).
     pub fn physical_contract_satisfied(
         local_evidence: &str,
         belief_score: f32,
         conditions: &[CompletionCondition],
     ) -> bool {
         let unmet = Self::unmet_conditions(local_evidence, belief_score, conditions);
-        unmet.is_empty() || unmet.iter().all(|s| s.contains("MinBeliefScore"))
+        if unmet.is_empty() {
+            return true;
+        }
+        let only_belief = unmet.iter().all(|s| s.contains("MinBeliefScore"));
+        if only_belief && std::env::var("NEXUS_ENFORCE_MIN_BELIEF").as_deref() != Ok("1") {
+            return true;
+        }
+        false
     }
 }
 

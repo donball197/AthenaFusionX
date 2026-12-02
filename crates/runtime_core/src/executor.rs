@@ -433,11 +433,21 @@ impl RoboticExecutor {
                     stderr_trunc = format!("[... TRUNCATED TO SAVE TOKENS ...]\n{}", safe_tail);
                 }
 
+                let netlink_permission_denied = stderr_trunc
+                    .contains("Cannot open netlink socket: Permission denied")
+                    && stdout_trunc.lines().filter(|l| !l.trim().is_empty()).count() <= 1;
+                let cmd_succeeded = format!("{}", out.status).contains("exit status: 0")
+                    && !netlink_permission_denied;
+                let status_line = if netlink_permission_denied {
+                    format!("{} (permission denied on netlink socket)", out.status)
+                } else {
+                    format!("{}", out.status)
+                };
                 let mut res = format!(
                     "[CMD_OK] Command: {}\nStatus: {}\n{}\n",
                     crate::evidence_markers::defang_markers(command.trim()),
-                    out.status,
-                    if format!("{}", out.status).contains("exit status: 0") {
+                    status_line,
+                    if cmd_succeeded {
                         crate::cmd_match::cmd_hash_marker(
                             crate::cmd_match::strip_workspace_cd_prefix(command.trim()),
                         )
@@ -477,7 +487,11 @@ impl RoboticExecutor {
 
                 {
                     let mut cache = self.action_cache.lock().await;
-                    cache.insert(cache_key, res.clone(), out.status.code().unwrap_or(0));
+                    cache.insert(
+                        cache_key,
+                        res.clone(),
+                        if netlink_permission_denied { 1 } else { out.status.code().unwrap_or(0) },
+                    );
                 }
 
                 Ok(res)
@@ -580,7 +594,7 @@ impl RoboticExecutor {
                 let total_lines = content.lines().count();
                 // Files up to this many chars are returned whole so the coverage
                 // ledger, strategist and critic never see a partial read.
-                const READ_TRUNCATE_CHARS: usize = 60_000;
+                const READ_TRUNCATE_CHARS: usize = 80_000;
                 let return_content = if content.chars().count() > READ_TRUNCATE_CHARS {
                     let prefix: String = content.chars().take(READ_TRUNCATE_CHARS).collect();
                     format!("{}...\n\n[CONTENT TRUNCATED TO SAVE TOKENS. TOTAL LINES: {}. USE THE `read_file_chunk` TOOL BY SPECIFYING `start_line` AND `max_lines` TO READ BEYOND THIS POINT.]", prefix, total_lines)

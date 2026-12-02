@@ -144,7 +144,7 @@ impl CorticalLoop {
         {
             let cmds: Vec<String> = refused_cmds.iter().map(|c| c.replace('`', "")).collect();
             let report = format!(
-                "Read-only gate refusal finding: the read-only command gate refused the required command before execution, so no command output was collected and this audit criterion is not met. Refused command: {}. The gate refuses command substitution, redirection and other constructs it cannot prove read-only; the command must be rewritten without them to be retried.",
+                "Read-only gate refusal finding: the read-only command gate refused the required command before execution, so no command output was collected and this audit criterion is not met. Refused command: {}. The read-only gate permits only allowlisted inspection commands and safe flags (rejecting non-allowlisted binaries/scripts, unsupported cargo subcommands, mutating flags, command substitution, and redirection).",
                 cmds.join(" ; ")
             );
             session.local_evidence.push_str("[REFUSAL_HALT_EMITTED]\n");
@@ -217,6 +217,31 @@ impl CorticalLoop {
             }
 
             if stuck_count >= LOOP_VETO_BUDGET {
+                let recon_done =
+                    crate::completion_engine::SubgoalCompletionEngine::reconnaissance_complete(
+                        &session.contract,
+                        &session.local_evidence,
+                        1.0,
+                    );
+                let already_injected = crate::cortical::util::strip_read_bodies_for_markers(
+                    &session.local_evidence,
+                )
+                .contains("[STUCK_HALT_INJECTED]");
+                if recon_done && !already_injected {
+                    self.log(
+                        "\x1b[1;33m>> [STUCK NODE] Recon complete; injecting evidence-derived halt instead of failing.\x1b[0m"
+                            .to_string(),
+                    );
+                    session.local_evidence.push_str(
+                        "[STUCK_HALT_INJECTED] Injecting evidence-derived halt after repeated duplicate proposals.\n",
+                    );
+                    return AntiLoopOutcome::Proceed(vec![AgentAction::Halt {
+                        _thought_process: None,
+                        reasoning: crate::cortical_loop::strategize::auto_halt_report_gate_pass(
+                            &session.local_evidence,
+                        ),
+                    }]);
+                }
                 self.log(format!(
                     "\x1b[1;31m>> [STUCK NODE] {} all-duplicate proposal batches with no new evidence. Failing node early.\x1b[0m",
                     stuck_count
@@ -475,7 +500,7 @@ fn is_retryable_rejected_halt(
     };
     // Skip the rejection line itself so its text cannot count as new evidence.
     let after = evidence[rej..].split_once('\n').map(|(_, rest)| rest).unwrap_or("");
-    ["[CMD_OK]", "[WRITE_OK]", "[READ_OK]", "[SEARCH_CODE_OK]", "[TEST_OK]"]
+    ["[CMD_OK]", "[WRITE_OK]", "[READ_OK]", "[READ_CHUNK_OK]", "[READ_FUNCTION_OK]", "[SEARCH_CODE_OK]", "[SEARCH_CHECKED_OK]", "[TEST_OK]"]
         .iter()
         .any(|m| after.contains(m))
 }
@@ -513,6 +538,18 @@ mod halt_retry_tests {
     fn evidence_before_the_rejection_does_not_count() {
         let ev = format!("[CMD_OK] Command: ls\n{REJ}");
         assert!(!is_retryable_rejected_halt(&halt(), 1, &ev));
+    }
+
+    #[test]
+    fn search_checked_evidence_after_rejection_allows_retry() {
+        let ev = format!("{REJ}[SEARCH_CHECKED_OK] Path: bins | Query: 'unimplemented!'");
+        assert!(is_retryable_rejected_halt(&halt(), 1, &ev));
+    }
+
+    #[test]
+    fn read_chunk_evidence_after_rejection_allows_retry() {
+        let ev = format!("{REJ}[READ_CHUNK_OK] File: src/lib.rs | Lines 1-50 of 100\nCONTENT:\nfn main() {{}}");
+        assert!(is_retryable_rejected_halt(&halt(), 1, &ev));
     }
 
     #[test]

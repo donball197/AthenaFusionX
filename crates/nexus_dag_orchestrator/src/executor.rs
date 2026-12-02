@@ -145,11 +145,11 @@ impl DagExecutor {
             println!("==================================================");
 
             // Check if task can be physically executed directly on host
-            let task_output = if let Some(physical_output) =
+            let task_output: Option<Result<String, String>> = if let Some(physical_output) =
                 Self::execute_grounded_task(&description, &parent_evidence)
             {
                 println!("\n[+] Physical Result:\n{}", physical_output);
-                Some(physical_output)
+                Some(Ok(physical_output))
             } else {
                 // Otherwise pipe prompt + parent evidence to the minion binary
                 let full_prompt = if parent_evidence.is_empty() {
@@ -168,36 +168,50 @@ impl DagExecutor {
                     Ok(out) if out.status.success() => {
                         let text = String::from_utf8_lossy(&out.stdout).to_string();
                         print!("{}", text);
-                        Some(text)
+                        Some(Ok(text))
                     }
                     Ok(out) => {
                         let err = String::from_utf8_lossy(&out.stderr);
+                        let code = out.status.code().unwrap_or(-1);
                         eprintln!(
                             "\n[Orchestrator] Task [{}] FAILED with code: {} | {}",
                             task_id, out.status, err
                         );
-                        None
+                        Some(Err(format!(
+                            "[TASK_FAILED] exit={}\nSTDERR:\n{}\nSTDOUT:\n{}",
+                            code,
+                            err,
+                            String::from_utf8_lossy(&out.stdout)
+                        )))
                     }
                     Err(e) => {
                         eprintln!("\n[Orchestrator] FATAL: Failed to execute minion daemon: {}", e);
-                        None
+                        Some(Err(format!("[TASK_FAILED] spawn error: {}", e)))
                     }
                 }
             };
 
+            // task_output is Result so failures retain diagnostics in result_evidence.
+            let task_output = match task_output {
+                Some(Ok(evidence)) => Ok(evidence),
+                Some(Err(fail_body)) => Err(fail_body),
+                // grounded path returns Option<String>: map to Result
+                None => Err(String::new()),
+            };
+
             match task_output {
-                Some(evidence) => {
+                Ok(evidence) => {
                     println!("\n[Orchestrator] Task [{}] Completed Successfully.", task_id);
-                    if let Some(node) = self.manager.nodes.get_mut(&task_id) {
-                        node.status = TaskStatus::Completed;
-                        node.result_evidence = evidence;
-                    }
+                    self.manager.complete_task(&task_id, evidence);
                     executed_count += 1;
                 }
-                None => {
-                    if let Some(node) = self.manager.nodes.get_mut(&task_id) {
-                        node.status = TaskStatus::Failed;
-                    }
+                Err(fail_body) => {
+                    let body = if fail_body.is_empty() {
+                        "[TASK_FAILED] no diagnostic body (grounded path returned None)".to_string()
+                    } else {
+                        fail_body
+                    };
+                    self.manager.fail_task(&task_id, body);
                 }
             }
         }

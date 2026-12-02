@@ -111,6 +111,14 @@ pub fn write_path_satisfied(evidence: &str, path: &str) -> bool {
                 .map(str::trim_end)
                 .unwrap_or(rest);
             rest == target || crate::evidence_paths::paths_equivalent(rest, target)
+        } else if let Some(rest) = l.strip_prefix("[DIFF_PATCH_OK]") {
+            let rest = rest.trim();
+            let p = rest.strip_prefix("Applied changes to ").unwrap_or(rest).trim();
+            p == target || crate::evidence_paths::paths_equivalent(p, target)
+        } else if let Some(rest) = l.strip_prefix("[REPLACE_LINES_OK]") {
+            let rest = rest.trim();
+            let p = rest.rsplit_once(" in ").map(|(_, after)| after).unwrap_or(rest).trim();
+            p == target || crate::evidence_paths::paths_equivalent(p, target)
         } else {
             false
         }
@@ -698,6 +706,8 @@ mod tests {
         assert!(has_patch_satisfied_marker("[DIFF_PATCH_OK] a.rs\n"));
         assert!(has_patch_satisfied_marker("[REPLACE_LINES_OK] a.rs\n"));
         assert!(!has_patch_satisfied_marker("[READ_OK] a.rs\n"));
+        assert!(write_path_satisfied("[DIFF_PATCH_OK] Applied changes to a.py\n", "a.py"));
+        assert!(write_path_satisfied("[REPLACE_LINES_OK] Replaced lines 1-3 in a.py\n", "a.py"));
     }
 
     #[test]

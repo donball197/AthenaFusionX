@@ -24,6 +24,45 @@ impl CorticalLoop {
         evidence_checkpoint: usize,
         latest_evidence: &mut String,
     ) -> Result<CompilerVerificationOutcome> {
+        // Read-only missions cannot mutate source: "mutation paths" here are
+        // just .rs names scraped from find/ls/search commands.
+        if session.contract.read_only {
+            self.log(
+                "\x1b[36m>> [COMPILER CRITIC] Read-only mission; skipping compile verification.\x1b[0m"
+                    .to_string(),
+            );
+            return Ok(CompilerVerificationOutcome::Passed);
+        }
+        // Only verify paths that a write/patch marker actually names.
+        // Match by basename and scan this turn's evidence too, so path form
+        // and marker timing cannot cause a false skip.
+        let mutation_markers = [
+            "[WRITE_OK]", "[WRITE_NOOP]", "[PATCH_FUNCTION_OK]",
+            "[PATCH_IDEMPOTENT_OK]", "[DIFF_PATCH_OK]", "[REPLACE_LINES_OK]",
+        ];
+        let haystack = format!(
+            "{}\n{}",
+            crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence),
+            latest_evidence.as_str()
+        );
+        let has_real_mutation = mutation_paths.iter().any(|mp| {
+            let base = std::path::Path::new(mp.trim())
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            !base.is_empty()
+                && haystack.lines().any(|l| {
+                    let t = l.trim_start();
+                    mutation_markers.iter().any(|m| t.starts_with(m)) && t.contains(&base)
+                })
+        });
+        if !has_real_mutation {
+            self.log(
+                "\x1b[36m>> [COMPILER CRITIC] No write/patch markers name these paths; skipping compile verification.\x1b[0m"
+                    .to_string(),
+            );
+            return Ok(CompilerVerificationOutcome::Passed);
+        }
         self.log(
             "\x1b[36m>> [COMPILER CRITIC] Resolving mutated Rust package(s) via cargo metadata...\x1b[0m"
                 .to_string(),

@@ -213,14 +213,61 @@ mod confined_tests {
 /// Expand single-line Python with semicolons into proper multi-line Python.
 /// LLMs sometimes collapse Python into one line using semicolons, which is
 /// invalid for compound statements (def, class, if, etc.) and breaks syntax.
+fn split_python_semicolons_outside_quotes_and_comments(content: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut in_comment = false;
+
+    for (i, ch) in content.char_indices() {
+        if in_comment {
+            if ch == '\n' {
+                in_comment = false;
+            }
+            continue;
+        }
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '#' => in_comment = true,
+            '"' | '\'' => quote = Some(ch),
+            ';' => {
+                let seg = content[start..i].trim();
+                if !seg.is_empty() {
+                    parts.push(seg);
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = content[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
+}
+
 pub fn expand_python_semicolons(content: &str, path: &str) -> String {
     if !path.ends_with(".py") || !content.contains(';') {
         return content.to_string();
     }
-    let segments: Vec<&str> = content.split(';')
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .collect();
+    // Only expand collapsed single/two-line Python; never strip indentation
+    // from properly formatted multi-line Python files.
+    let non_empty_lines = content.lines().filter(|l| !l.trim().is_empty()).count();
+    if non_empty_lines > 2 {
+        return content.to_string();
+    }
+    let segments = split_python_semicolons_outside_quotes_and_comments(content);
     if segments.len() <= 1 {
         return content.to_string();
     }
@@ -268,4 +315,22 @@ fn find_header_colon(s: &str) -> Option<usize> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod expand_python_semicolons_tests {
+    use super::expand_python_semicolons;
+
+    #[test]
+    fn preserves_multiline_python_with_semicolons_in_comments() {
+        let src = "def f():\n    # a = 1; b = 2\n    x = 1\n    return x\n";
+        assert_eq!(expand_python_semicolons(src, "tests/test_vision_unit.py"), src);
+    }
+
+    #[test]
+    fn expands_collapsed_single_line_python() {
+        let collapsed = "import json, os; def get_metrics(): return {}";
+        let out = expand_python_semicolons(collapsed, "m.py");
+        assert!(out.contains("import json, os\ndef get_metrics():\n    return {}"), "{out:?}");
+    }
 }
