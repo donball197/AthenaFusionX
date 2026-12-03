@@ -29,9 +29,18 @@ impl DagPlanner {
             };
             let api_key = env::var("REFLECTION_API_KEY").unwrap_or_default();
             (endpoint, api_key, model)
-        } else if let Ok(gateway) = env::var("NEXUS_API_GATEWAY") {
+        } else if let Some(gateway) = env::var("NEXUS_API_GATEWAY").ok().filter(|_| {
+            // Local gateway only serves unprefixed local ids; cloud ids
+            // (provider/model, gemini-*) must go to their own endpoints.
+            !model.contains('/') && !model.to_ascii_lowercase().contains("gemini")
+        }) {
             let api_key = env::var("NEXUS_API_KEY").unwrap_or_else(|_| "local-node".to_string());
-            let endpoint = format!("{}/v1/chat/completions", gateway.trim_end_matches("/"));
+            let clean = gateway.trim_end_matches('/');
+            let endpoint = if clean.ends_with("/chat/completions") {
+                clean.to_string()
+            } else {
+                format!("{}/chat/completions", clean)
+            };
             (endpoint, api_key, model)
         } else if model.contains("gemini") {
             (

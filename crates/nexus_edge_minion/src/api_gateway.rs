@@ -80,7 +80,7 @@ impl ApiGateway {
             })];
             messages.push(json!({ "role": "user", "content": request.prompt }));
 
-            const MAX_TURNS: usize = 6;
+            const MAX_TURNS: usize = 10;
             let mut turn = 0;
             let mut tokens_total = 0usize;
 
@@ -90,6 +90,14 @@ impl ApiGateway {
                     return Err("Tool-call loop exceeded max turns without a final answer.".into());
                 }
 
+                let force_final = turn == MAX_TURNS;
+                if force_final {
+                    // Last allowed turn: no tools, force a final answer.
+                    messages.push(json!({
+                        "role": "user",
+                        "content": "Tool budget exhausted. Give your final answer now using only what you have already read."
+                    }));
+                }
                 let mut payload = json!({
                     "model": model,
                     "messages": messages,
@@ -97,7 +105,7 @@ impl ApiGateway {
                     "max_tokens": request.max_tokens
                 });
 
-                if workspace_root.is_some() {
+                if !force_final && workspace_root.is_some() {
                     payload["tools"] = tools::tool_schema();
                 }
 
@@ -143,7 +151,7 @@ impl ApiGateway {
                             let args: Value =
                                 serde_json::from_str(args_str).unwrap_or_else(|_| json!({}));
 
-                            println!("  -> [TOOL CALL] {}({})", fn_name, args_str);
+                            eprintln!("  -> [TOOL CALL] {}({})", fn_name, args_str);
                             let result = tools::execute_tool(root, fn_name, &args);
 
                             messages.push(json!({
@@ -156,14 +164,37 @@ impl ApiGateway {
                         continue;
                     }
                     _ => {
-                        // Final answer.
-                        let text = msg["content"]
+                        // No structured tool_calls — check for text-based tool calls.
+                        let raw_text = msg["content"]
                             .as_str()
                             .unwrap_or("[ERROR: Failed to parse model response]")
                             .to_string();
 
+                        if let Some(root) = workspace_root {
+                            let text_calls = parse_text_tool_calls(&raw_text);
+                            if !text_calls.is_empty() {
+                                // Execute each text tool call and append results
+                                for (fn_name, args_str) in &text_calls {
+                                    let args: Value = serde_json::from_str(args_str)
+                                        .unwrap_or_else(|_| json!({}));
+                                    eprintln!("  -> [EXEC TEXT TOOL] {} -> {:?}", fn_name, args);
+                                    let result = tools::execute_tool(root, fn_name, &args);
+                                    messages.push(json!({
+                                        "role": "user",
+                                        "content": format!(
+                                            "[TOOL RESULT for {}]\n{}\n\nContinue with the next step. If writing a file, use >>>write_file<arg_key>path</arg_key><arg_value>...</arg_value><arg_key>content</arg_key><arg_value>...</arg_value>. If done, just say the work is complete.",
+                                            fn_name, result
+                                        )
+                                    }));
+                                }
+                                // Loop again — model sees the tool results and continues
+                                continue;
+                            }
+                        }
+
+                        // True final answer.
                         return Ok(AgentResponse {
-                            text,
+                            text: raw_text,
                             tokens_used: tokens_total,
                             model_used: model.to_string(),
                         });
@@ -174,6 +205,67 @@ impl ApiGateway {
 
         Err(format!("All models in cascade failed. Last error: {:?}", last_error).into())
     }
+}
+
+/// Parses tool calls that the model emitted as inline text rather than
+/// structured `tool_calls` JSON. Handles the `>>>tool_name<arg_key>k</arg_key>...`
+/// format used by models without native function-calling support.
+///
+/// Returns a vector of (tool_name, args_json_string) tuples. Empty if none found.
+fn parse_text_tool_calls(text: &str) -> Vec<(String, String)> {
+    let mut calls = Vec::new();
+    // Find every >>> marker
+    let mut remaining = text;
+    while let Some(pos) = remaining.find(">>>") {
+        let after = &remaining[pos + 3..];
+        // Extract tool name: up to the first < or whitespace or newline
+        let name_end = after
+            .find(|c: char| c == '<' || c.is_whitespace())
+            .unwrap_or(after.len());
+        let tool_name = after[..name_end].trim().to_string();
+        if tool_name.is_empty() || !matches!(tool_name.as_str(), "write_file" | "replace_lines" | "list_dir" | "read_file") {
+            remaining = after;
+            continue;
+        }
+        // Collect all <arg_key>...</arg_key><arg_value>...</arg_value> pairs
+        let mut args = serde_json::Map::new();
+        let mut scan = &after[name_end..];
+        loop {
+            // Find <arg_key>
+            let key_start = match scan.find("<arg_key>") {
+                Some(k) => k + "<arg_key>".len(),
+                None => break,
+            };
+            let key_end = match scan[key_start..].find("</arg_key>") {
+                Some(e) => key_start + e,
+                None => break,
+            };
+            let key = scan[key_start..key_end].trim().to_string();
+
+            // Find <arg_value>
+            let val_search = &scan[key_end + "</arg_key>".len()..];
+            let val_start = match val_search.find("<arg_value>") {
+                Some(v) => v + "<arg_value>".len(),
+                None => break,
+            };
+            let val_end = match val_search[val_start..].find("</arg_value>") {
+                Some(e) => val_start + e,
+                None => break,
+            };
+            let value = val_search[val_start..val_end].to_string();
+            args.insert(key, serde_json::Value::String(value));
+
+            // Advance scan past this pair
+            scan = &val_search[val_end + "</arg_value>".len()..];
+        }
+        if !args.is_empty() {
+            calls.push((tool_name.clone(), serde_json::Value::Object(args).to_string()));
+            eprintln!("  -> [TEXT TOOL CALL] {}({} args)", tool_name, calls.last().unwrap().1.len());
+        }
+        // Advance past the current tool call block
+        remaining = if scan.is_empty() { &after[after.len().saturating_sub(1)..] } else { scan };
+    }
+    calls
 }
 
 impl Default for ApiGateway {

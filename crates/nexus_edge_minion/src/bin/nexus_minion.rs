@@ -108,7 +108,7 @@ async fn main() {
         println!(">> [GATEWAY] Workspace root for tools: {}", workspace_root.display());
 
         let gateway = ApiGateway::new();
-        let request = AgentRequest { prompt: prompt.clone(), temperature: 0.2, max_tokens: 2048 };
+        let request = AgentRequest { prompt: prompt.clone(), temperature: 0.2, max_tokens: 32768 };
 
         match gateway.dispatch_with_tools(request, &cascade, &workspace_root) {
             Ok(response) => {

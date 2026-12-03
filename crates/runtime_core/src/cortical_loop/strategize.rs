@@ -608,10 +608,7 @@ impl CorticalLoop {
                         .unwrap_or(false);
                 if prior_attempt && existing_multiline {
                     // DEADLOCK BREAKER: 3+ strategy violations means the lock itself blocks progress.
-                    let violation_count = session
-                        .local_evidence
-                        .matches("[STRATEGY_VIOLATION]")
-                        .count();
+                    let violation_count = strategy_violation_count(&session.local_evidence);
                     if violation_count >= 3 {
                         active_strategy = String::new();
                         self.log(format!(
@@ -801,6 +798,11 @@ impl CorticalLoop {
         };
 
         let proposal_strategy = veto_pivot_strategy(&active_strategy, session);
+        let proposal_strategy = if proposal_strategy.is_empty() {
+            "satisfy the mission objective using the evidence gathered so far".to_string()
+        } else {
+            proposal_strategy
+        };
         session.budget.record_call();
 
         let raw_proposal = match EpistemicEngine::propose_action(
@@ -949,7 +951,7 @@ impl CorticalLoop {
                     || trimmed.ends_with("END OF REPORT");
                 let looks_truncated = trimmed.len() > 300 && !clean_ending;
                 if looks_truncated {
-                    let tail: String = trimmed[trimmed.len().saturating_sub(30)..].to_string();
+                    let tail: String = trimmed[trimmed.floor_char_boundary(trimmed.len().saturating_sub(30))..].to_string();
                     let digest = auto_halt_report_gate_pass(&session.local_evidence);
                     self.log(format!(
                         "\x1b[1;33m>> [HALT TRUNCATION AUTO-FIX]\x1b[0m Halt ends with '{}...'; replacing with digest ({} chars).",
@@ -2173,6 +2175,15 @@ fn grep_evidence_present(evidence: &str) -> bool {
 // veto, a fourth draft without authoritative line numbers will fail the
 // same way, so the cortex forces grep before re-strategizing.
 
+/// Count real strategy-violation observations, ignoring text quoted inside
+/// READ_OK bodies (this file contains the marker literally).
+fn strategy_violation_count(evidence: &str) -> usize {
+    strip_read_bodies_for_markers(evidence)
+        .lines()
+        .filter(|l| l.trim_start().starts_with("[STRATEGY_VIOLATION] Selected strategy"))
+        .count()
+}
+
 fn artifact_denied_by_policy(evidence: &str, path: &str) -> bool {
     let target = path.trim();
     evidence.lines().any(|l| {
@@ -2461,7 +2472,12 @@ pub(crate) fn critic_vetoed_halt_reasoning_only(evidence: &str) -> bool {
     if v <= w {
         return false;
     }
-    let veto_line = cleaned[v..].lines().next().unwrap_or("").to_ascii_lowercase();
+    let veto_line = cleaned[v..]
+        .lines()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .replace('`', "");
     let targets_halt = veto_line.contains("proposed action is a halt")
         || veto_line.contains("proposed halt is vetoed")
         || veto_line.contains("halt reasoning")
@@ -4020,5 +4036,22 @@ mod auto_halt_symbol_tests {
         let ev = "[READ_OK] a.rs\n[WRITE_OK] mission_01_completion_audit.md\n[CRITIC_VETO] The proposed action is a halt. The halt reasoning does not cite specific evidence proving completion conditions.\n";
         assert!(super::critic_vetoed_halt_reasoning_only(ev));
         assert!(!super::artifact_vetoed_after_last_write(ev));
+    }
+}
+
+#[cfg(test)]
+mod breaker_fix_tests {
+    use super::{critic_vetoed_halt_reasoning_only, strategy_violation_count};
+
+    #[test]
+    fn backticked_halt_veto_is_halt_reasoning_only() {
+        let ev = "[WRITE_OK] t.py\n[DIFF_PATCH_OK] t.py\n[CRITIC_VETO] The proposed action is a `halt` with reasoning about three test failures. However, the mission requires documentation.\n";
+        assert!(critic_vetoed_halt_reasoning_only(ev));
+    }
+
+    #[test]
+    fn violation_count_ignores_read_bodies() {
+        let ev = "[READ_OK] a.rs\nFULL FILE CONTENT:\nlet x = 1;\n[CMD_OK] Command: x\n[STRATEGY_VIOLATION] Selected strategy `a` produced an incompatible action.\n";
+        assert_eq!(strategy_violation_count(ev), 1);
     }
 }

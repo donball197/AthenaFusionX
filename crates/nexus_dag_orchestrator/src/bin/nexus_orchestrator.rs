@@ -72,7 +72,11 @@ fn main() {
             for (id, node) in &executor.manager.nodes {
                 if node.status == TaskStatus::Failed {
                     let ev = node.result_evidence.chars().take(800).collect::<String>();
-                    eprintln!("  -> [{}] {}", id, if ev.is_empty() { "(no result_evidence)" } else { &ev });
+                    eprintln!(
+                        "  -> [{}] {}",
+                        id,
+                        if ev.is_empty() { "(no result_evidence)" } else { &ev }
+                    );
                 }
             }
             break;
