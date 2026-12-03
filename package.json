@@ -1,5 +1,12 @@
 {
-  "devDependencies": {
-    "rolldown": "^1.2.7"
+  "name": "athena-fusion-x",
+  "version": "4.2.3",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx server.ts",
+    "build": "vite build",
+    "start": "tsx server.ts",
+    "lint": "tsc --noEmit"
   }
 }
