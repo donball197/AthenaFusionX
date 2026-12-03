@@ -210,7 +210,7 @@ def run_challenge(provider, model_id, endpoint, challenge):
     payload = json.dumps({
         "model": model_id,
         "messages": [{"role": "user", "content": challenge["prompt"]}],
-        "max_tokens": 4096,
+        "max_tokens": 8192,
         "temperature": 0.1,
     }).encode("utf-8")
     req = urllib.request.Request(
@@ -225,6 +225,7 @@ def run_challenge(provider, model_id, endpoint, challenge):
         with urllib.request.urlopen(req, timeout=120) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             content = data["choices"][0]["message"].get("content") or ""
+            content = _strip_think_and_fences(content)
             latency = int((time.time() - t0) * 1000)
             results = {}
             for check_name, check_fn in challenge["checks"]:

@@ -861,14 +861,13 @@ fn main() -> Result<()> {
                                                             let tc = ac.trim_start();
                                                             if tc.starts_with(|c: char| {
                                                                 c.is_ascii_alphabetic() || c == '_'
-                                                            })
-                                                                && !cand
-                                                                    .contains("map[string]bool{")
-                                                                    && !cand.contains("allowed :=")
-                                                                    && !cand.contains("allowed=")
-                                                                {
-                                                                    issues.push("exec.Command with bare variable and no allowlist definition - add allowed := map[string]bool{...} before the call".to_string());
-                                                                }
+                                                            }) && !cand
+                                                                .contains("map[string]bool{")
+                                                                && !cand.contains("allowed :=")
+                                                                && !cand.contains("allowed=")
+                                                            {
+                                                                issues.push("exec.Command with bare variable and no allowlist definition - add allowed := map[string]bool{...} before the call".to_string());
+                                                            }
                                                         }
                                                     }
                                                     // Python SQLi: f-strings must be replaced

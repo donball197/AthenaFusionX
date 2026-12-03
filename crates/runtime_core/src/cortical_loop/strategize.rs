@@ -1755,6 +1755,13 @@ impl CorticalLoop {
             };
 
             let veto_pivot_ok = veto_mandated_pivot_ok(first_action, session);
+            // A surgical-repair lock must still allow running the failing test
+            // to read its output; otherwise the lock deadlocks the repair.
+            let surgical_pytest_run_ok = active_strategy.starts_with("surgical_edit")
+                && matches!(
+                    first_action,
+                    AgentAction::ExecuteCommand { command, .. } if command.contains("pytest")
+                );
 
             if !strategy_ok
                 && !advances_unmet
@@ -1765,6 +1772,7 @@ impl CorticalLoop {
                 && !audit_read_pivot_ok
                 && !cross_action_pivot_ok
                 && !post_read_mutation_pivot_ok
+                && !surgical_pytest_run_ok
                 && !active_strategy.is_empty()
             {
                 self.log(format!(

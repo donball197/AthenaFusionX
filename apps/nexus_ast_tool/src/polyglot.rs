@@ -1139,11 +1139,39 @@ impl PolyglotScanner {
                     return Err("UNSAFE PYTHON SQL: query uses string formatting instead of bound parameters".into());
                 }
             }
-            SupportedLanguage::JavaScript | SupportedLanguage::TypeScript
-                if (patch.contains("query(`") && patch.contains("${"))
-                    || (patch.contains("execute(`") && patch.contains("${")) =>
-            {
-                return Err("UNSAFE JS SQL: query uses template literal interpolation ${...} instead of parameterized array".into());
+            SupportedLanguage::JavaScript | SupportedLanguage::TypeScript => {
+                fn has_interpolated_sql_template(patch: &str, call: &str) -> bool {
+                    let mut idx = 0;
+                    while let Some(rel) = patch[idx..].find(call) {
+                        let after_call = idx + rel + call.len();
+                        let ws = patch[after_call..].len() - patch[after_call..].trim_start().len();
+                        let arg_start = after_call + ws;
+                        if patch[arg_start..].starts_with('`') {
+                            let bytes = patch.as_bytes();
+                            let mut j = arg_start + 1;
+                            while j < bytes.len() {
+                                if bytes[j] == b'\\' {
+                                    j += 2;
+                                    continue;
+                                }
+                                if bytes[j] == b'`' {
+                                    break;
+                                }
+                                if bytes[j] == b'$' && j + 1 < bytes.len() && bytes[j + 1] == b'{' {
+                                    return true;
+                                }
+                                j += 1;
+                            }
+                        }
+                        idx = after_call;
+                    }
+                    false
+                }
+                if has_interpolated_sql_template(patch, "query(")
+                    || has_interpolated_sql_template(patch, "execute(")
+                {
+                    return Err("UNSAFE JS SQL: query uses template literal interpolation ${...} instead of parameterized array".into());
+                }
             }
             _ => {}
         }

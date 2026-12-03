@@ -222,9 +222,14 @@ impl DirectiveStrategyCompiler {
         // Deterministic standalone WRITE_OK.
         if !compound_unread_prereqs {
             if let Some(pos) = problem.find("WRITE_OK:") {
-            let remainder = &problem[pos + "WRITE_OK:".len()..];
-            let target =
-                remainder.lines().next().unwrap_or("").trim().trim_matches('`').trim_matches('"');
+                let remainder = &problem[pos + "WRITE_OK:".len()..];
+                let target = remainder
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .trim_matches('`')
+                    .trim_matches('"');
 
                 if !target.is_empty() {
                     return Some(vec![format!("write_file:{}", target)]);
@@ -360,9 +365,7 @@ impl DirectiveStrategyCompiler {
     }
 
     fn has_word(lower: &str, word: &str) -> bool {
-        lower
-            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .any(|tok| tok == word)
+        lower.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|tok| tok == word)
     }
 
     /// B (multi-strategy patch targets): a patch target must never lock the
