@@ -1763,6 +1763,7 @@ impl CorticalLoop {
                 && !audit_read_pivot_ok
                 && !cross_action_pivot_ok
                 && !post_read_mutation_pivot_ok
+                && !active_strategy.is_empty()
             {
                 self.log(format!(
                     "\x1b[1;31m>> [STRATEGY VIOLATION]\x1b[0m Selected strategy '{}' produced incompatible action '{:?}'. Rejecting proposal and forcing re-strategy.",
