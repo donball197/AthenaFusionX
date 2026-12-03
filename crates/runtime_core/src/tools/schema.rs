@@ -123,6 +123,18 @@ pub fn all_tool_declarations() -> Vec<FunctionDeclaration> {
             }),
         ),
         FunctionDeclaration::for_action(
+            "replace_lines",
+            "Replace a specific inclusive line range in a file with new content.",
+            &["path", "start_line", "end_line", "replacement", "reasoning"],
+            json!({
+                "path": { "type": "string", "description": "Path relative to workspace root." },
+                "start_line": { "type": "integer", "minimum": 1 },
+                "end_line": { "type": "integer", "minimum": 1 },
+                "replacement": { "type": "string", "description": "Content replacing the specified inclusive line range." },
+                "reasoning": { "type": "string", "description": "Why this surgical edit is necessary." },
+            }),
+        ),
+        FunctionDeclaration::for_action(
             "run_tests",
             "Run cargo tests for a specific target package or module.",
             &["test_target", "reasoning"],
@@ -217,6 +229,8 @@ pub fn native_tool_name_for_strategy(strategy: &str) -> Option<&'static str> {
         Some("synthesize_report")
     } else if strategy == "halt" || strategy.starts_with("halt:") {
         Some("halt")
+    } else if strategy.starts_with("surgical_edit:") {
+        Some("replace_lines")
     } else {
         None
     }
@@ -232,6 +246,27 @@ pub fn tool_declarations_for_strategy(
     strategy: &str,
 ) -> Vec<FunctionDeclaration> {
     let phase_tools = tool_declarations_for_phase(phase);
+    let strategy = strategy.trim();
+
+    // Surgical strategies deliberately permit a small set of native tools.
+    // They must not fall through to the unrestricted phase tool set, and
+    // must not be forced to one arbitrary tool by the single-tool resolver.
+    let allowed_tools: Option<&[&str]> = if strategy.starts_with("surgical_edit_or_inspect:") {
+        Some(&["read_file", "read_file_chunk", "search_code", "replace_lines", "diff_patch"])
+    } else if strategy.starts_with("surgical_edit:") {
+        Some(&["replace_lines", "diff_patch"])
+    } else if strategy.starts_with("edit_or_write:") {
+        Some(&["replace_lines", "diff_patch", "write_file"])
+    } else {
+        None
+    };
+
+    if let Some(allowed) = allowed_tools {
+        return phase_tools
+            .into_iter()
+            .filter(|tool| allowed.contains(&tool.name.as_str()))
+            .collect();
+    }
 
     match native_tool_name_for_strategy(strategy) {
         Some(expected_tool) => {
@@ -441,4 +476,52 @@ pub fn extract_tool_call_from_response(
     }
 
     Err("No native tool call found in model response payload.".to_string())
+}
+
+#[cfg(test)]
+mod surgical_strategy_tool_tests {
+    use super::{native_tool_name_for_strategy, tool_declarations_for_strategy, CognitivePhase};
+
+    fn names(phase: CognitivePhase, strategy: &str) -> Vec<String> {
+        let mut names: Vec<String> = tool_declarations_for_strategy(phase, strategy)
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn surgical_edit_exposes_only_patch_tools() {
+        assert_eq!(
+            names(CognitivePhase::Execution, "surgical_edit:pkg/tests/test_module.py"),
+            vec!["diff_patch".to_string(), "replace_lines".to_string()]
+        );
+    }
+
+    #[test]
+    fn surgical_edit_or_inspect_exposes_only_inspection_and_patch_tools() {
+        assert_eq!(
+            names(CognitivePhase::All, "surgical_edit_or_inspect:pkg/tests/test_module.py"),
+            vec![
+                "diff_patch".to_string(),
+                "read_file".to_string(),
+                "read_file_chunk".to_string(),
+                "replace_lines".to_string(),
+                "search_code".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn surgical_strategies_are_not_forced_to_one_native_tool() {
+        assert_eq!(
+            native_tool_name_for_strategy("surgical_edit:pkg/tests/test_module.py"),
+            Some("replace_lines")
+        );
+        assert_eq!(
+            native_tool_name_for_strategy("surgical_edit_or_inspect:pkg/tests/test_module.py"),
+            None
+        );
+    }
 }

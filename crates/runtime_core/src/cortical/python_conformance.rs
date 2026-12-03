@@ -16,10 +16,7 @@ pub(crate) fn is_python_test_file(path: &str) -> bool {
 /// zero non-stub `def test_*` functions/methods.
 pub(crate) fn python_deliverable_stub_defects(path: &str, content: &str) -> Vec<String> {
     let mut defects = Vec::new();
-    let file_name = std::path::Path::new(path)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("");
+    let file_name = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or("");
     if file_name == "__init__.py" {
         return defects;
     }
@@ -167,8 +164,12 @@ pub(crate) fn python_deliverable_stub_defects(path: &str, content: &str) -> Vec<
                         }
                     }
                     if in_docstring.is_some()
-                        || ((b_trim.starts_with("\x22\x22\x22") && b_trim.ends_with("\x22\x22\x22") && b_trim.len() >= 6)
-                            || (b_trim.starts_with("'''") && b_trim.ends_with("'''") && b_trim.len() >= 6))
+                        || ((b_trim.starts_with("\x22\x22\x22")
+                            && b_trim.ends_with("\x22\x22\x22")
+                            && b_trim.len() >= 6)
+                            || (b_trim.starts_with("'''")
+                                && b_trim.ends_with("'''")
+                                && b_trim.len() >= 6))
                     {
                         j += 1;
                         continue;
@@ -279,8 +280,8 @@ pub(crate) fn python_conformance_defects(
         })
         .collect();
     const FILE_EXTS: &[&str] = &[
-        ".py", ".rs", ".md", ".txt", ".json", ".toml", ".yaml", ".yml",
-        ".sh", ".ts", ".js", ".cfg", ".ini", ".lock",
+        ".py", ".rs", ".md", ".txt", ".json", ".toml", ".yaml", ".yml", ".sh", ".ts", ".js",
+        ".cfg", ".ini", ".lock",
     ];
     let bytes = objective.as_bytes();
     let mut tok_positions: Vec<(String, bool)> = Vec::new();
@@ -466,11 +467,8 @@ pub(crate) async fn python_syntax_error(path: &str) -> Option<String> {
         None
     } else {
         let stderr = String::from_utf8_lossy(&out.stderr);
-        let tail: Vec<&str> = stderr
-            .lines()
-            .map(str::trim_end)
-            .filter(|l| !l.trim().is_empty())
-            .collect();
+        let tail: Vec<&str> =
+            stderr.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).collect();
         let start = tail.len().saturating_sub(3);
         let msg = tail[start..].join(" | ");
         Some(if msg.is_empty() { "syntax error".to_string() } else { msg })
@@ -583,7 +581,11 @@ mod midline_def_tests {
 
     #[test]
     fn midline_def_gets_a_specific_message() {
-        let d = python_conformance_defects(OBJ, "m.py", "import json, os; def get_metrics(): return {}");
+        let d = python_conformance_defects(
+            OBJ,
+            "m.py",
+            "import json, os; def get_metrics(): return {}",
+        );
         assert!(d.iter().any(|m| m.contains("mid-line")), "{:?}", d);
         assert!(!d.iter().any(|m| m.contains("missing `def")), "{:?}", d);
     }
@@ -618,7 +620,6 @@ mod filename_exclusion_tests {
         assert!(defects.is_empty(), "unexpected defects: {:?}", defects);
     }
 }
-
 
 #[cfg(test)]
 mod stub_and_test_completeness_tests {
@@ -661,7 +662,11 @@ if __name__ == '__main__':
     #[test]
     fn exempts_init_py_and_accepts_short_working_script() {
         assert!(python_deliverable_stub_defects("pkg/__init__.py", "").is_empty());
-        assert!(python_deliverable_stub_defects("pkg/cli.py", "import json\nprint(json.dumps({'ok': True}))\n").is_empty());
+        assert!(python_deliverable_stub_defects(
+            "pkg/cli.py",
+            "import json\nprint(json.dumps({'ok': True}))\n"
+        )
+        .is_empty());
         assert!(is_python_test_file("a/b/test_foo.py"));
         assert!(!is_python_test_file("a/b/foo.py"));
     }

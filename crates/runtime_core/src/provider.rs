@@ -77,7 +77,8 @@ pub fn resolve_provider(model_name: &str) -> ProviderResolved {
             endpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
                 .to_string(),
             api_key,
-            auth: AuthStyle::GoogleApiKey,
+            // The /v1beta/openai/ compat endpoint only accepts Authorization: Bearer.
+            auth: AuthStyle::Bearer,
             provider_name: "google",
         };
     }

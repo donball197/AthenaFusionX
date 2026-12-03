@@ -263,11 +263,7 @@ fn apply_audit_recon_floor(graph: &mut TaskGraph, directive: &str) {
         .nodes
         .values()
         .flat_map(|n| n.success_criteria.iter())
-        .filter_map(|c| {
-            c.trim()
-                .strip_prefix("READ_OK:")
-                .map(|rest| rest.trim().to_string())
-        })
+        .filter_map(|c| c.trim().strip_prefix("READ_OK:").map(|rest| rest.trim().to_string()))
         .collect();
     let write_targets: Vec<String> = graph
         .nodes
@@ -282,17 +278,14 @@ fn apply_audit_recon_floor(graph: &mut TaskGraph, directive: &str) {
                 t.starts_with("WRITE_OK:") && !criterion_is_source_mutation(t)
             })
         } else {
-            node.success_criteria
-                .iter()
-                .any(|c| c.trim().starts_with("WRITE_OK:"))
+            node.success_criteria.iter().any(|c| c.trim().starts_with("WRITE_OK:"))
         };
         if !qualifies {
             continue;
         }
         for file in &named {
-            let is_write_target = write_targets
-                .iter()
-                .any(|w| file == w || file.ends_with(w) || w.ends_with(file));
+            let is_write_target =
+                write_targets.iter().any(|w| file == w || file.ends_with(w) || w.ends_with(file));
             if !is_write_target && !existing_reads.contains(file) {
                 node.success_criteria.push(format!("READ_OK:{}", file));
             }
@@ -401,39 +394,72 @@ pub(crate) fn extract_write_targets_from_directive(directive: &str) -> Vec<Strin
 /// deliverable: the model frequently keeps the investigation and
 /// silently drops the write.
 fn apply_write_deliverable_criterion(graph: &mut TaskGraph, directive: &str) {
-    let targets = extract_write_targets_from_directive(directive);
+    let mut targets = extract_write_targets_from_directive(directive);
+    for spec in crate::completion_engine::SubgoalCompletionEngine::infer_contract("ad_hoc", directive)
+        .required_artifact_paths
+    {
+        let t = spec.path.trim();
+        if !t.is_empty()
+            && !t.starts_with('/')
+            && !t.contains("..")
+            && !targets.iter().any(|e| e == t)
+        {
+            targets.push(t.to_string());
+        }
+    }
     if targets.is_empty() {
         return;
     }
     for target in targets {
         let covered = graph.nodes.values().any(|n| {
-            n.success_criteria.iter().any(|c| {
-                let t = c.trim();
-                t.starts_with("WRITE_OK:") && t.ends_with(&target)
-            })
+            n.objective.contains(target.as_str())
+                || n.success_criteria.iter().any(|c| {
+                    let t = c.trim();
+                    t.starts_with("WRITE_OK:") && t.ends_with(&target)
+                })
         });
         if covered {
             continue;
         }
+        let file_name = std::path::Path::new(&target)
+            .file_name()
+            .and_then(|f| f.to_str())
+            .unwrap_or("");
+        let mut named_nodes: Vec<String> = if file_name.is_empty() {
+            Vec::new()
+        } else {
+            graph
+                .nodes
+                .iter()
+                .filter(|(_, n)| {
+                    n.objective.contains(file_name)
+                        || n.success_criteria.iter().any(|c| c.contains(file_name))
+                })
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        named_nodes.sort_by_key(|id| (
+            graph.nodes[id].success_criteria.iter().any(|c| c.trim().starts_with("COMMAND_OK:")),
+            std::cmp::Reverse(graph.nodes[id].success_criteria.len()),
+        ));
+
         let mut sinks: Vec<String> = graph
             .nodes
             .iter()
-            .filter(|(id, _)| {
-                !graph
-                    .nodes
-                    .values()
-                    .any(|n| n.deps.iter().any(|d| d == *id))
-            })
+            .filter(|(id, _)| !graph.nodes.values().any(|n| n.deps.iter().any(|d| d == *id)))
             .map(|(id, _)| id.clone())
             .collect();
         sinks.sort_by_key(|id| std::cmp::Reverse(graph.nodes[id].success_criteria.len()));
-        if let Some(id) = sinks.first() {
-            if let Some(n) = graph.nodes.get_mut(id) {
+
+        let chosen = named_nodes.first().or_else(|| sinks.first()).cloned();
+        if let Some(id) = chosen {
+            if let Some(n) = graph.nodes.get_mut(&id) {
                 n.success_criteria.push(format!("WRITE_OK:{}", target));
                 tracing::warn!(
                     "PLANNER_DELIVERABLE_ENFORCEMENT: added WRITE_OK:{} to node '{}' \
                      (directive names this deliverable but graph had no matching criterion)",
-                    target, id
+                    target,
+                    id
                 );
             }
         }
@@ -679,7 +705,6 @@ OUTPUT ONLY VALID JSON with this exact structure:
         // rewrite helpers are applied here so a future early-return
         // branch that bypasses this match is the only way to skip
         // normalization.
-        
 
         result.map(|mut graph| {
             apply_read_only_search_rewrite(&mut graph, directive);
@@ -1766,8 +1791,9 @@ Tasks:
 
         assert_eq!(criteria, vec!["WRITE_OK:model_routing_analysis.md"]);
 
-        let dotted = PlannerAgent::fallback_success_criteria("Write mission_04_worker_recovery.md.")
-            .expect("write fallback should trim trailing sentence period");
+        let dotted =
+            PlannerAgent::fallback_success_criteria("Write mission_04_worker_recovery.md.")
+                .expect("write fallback should trim trailing sentence period");
         assert_eq!(dotted, vec!["WRITE_OK:mission_04_worker_recovery.md"]);
     }
 
@@ -1892,7 +1918,8 @@ mod audit_rewrite_tests {
 
     #[test]
     fn verify_triggers_rewrite_when_not_mutating_source() {
-        let mut g = graph_with(&["SEARCH_CODE_OK:crates/runtime_core/src/mirror_bridge.rs:MirrorBridge"]);
+        let mut g =
+            graph_with(&["SEARCH_CODE_OK:crates/runtime_core/src/mirror_bridge.rs:MirrorBridge"]);
         apply_audit_search_rewrite(&mut g, "Verify Mirror bridge delegation behavior.");
         assert!(g.nodes["t"].success_criteria[0].starts_with("SEARCH_CHECKED_OK:"));
     }
@@ -2297,27 +2324,28 @@ mod write_deliverable_tests {
     fn source_extension_is_not_a_report() {
         assert!(extract_write_targets_from_directive(
             "Write the implementation to crates/foo/src/lib.rs"
-        ).is_empty());
+        )
+        .is_empty());
     }
 
     #[test]
     fn absolute_path_is_rejected() {
-        assert!(extract_write_targets_from_directive(
-            "Write the report to /etc/passwd.md"
-        ).is_empty());
+        assert!(
+            extract_write_targets_from_directive("Write the report to /etc/passwd.md").is_empty()
+        );
     }
 
     #[test]
     fn traversal_is_rejected() {
-        assert!(extract_write_targets_from_directive(
-            "Write the report to ../etc/report.md"
-        ).is_empty());
+        assert!(
+            extract_write_targets_from_directive("Write the report to ../etc/report.md").is_empty()
+        );
     }
 
     #[test]
     fn multiple_deliverables_are_extracted() {
         let out = extract_write_targets_from_directive(
-            "Write findings to a.md. Then save the result to b.json."
+            "Write findings to a.md. Then save the result to b.json.",
         );
         assert!(out.contains(&"a.md".to_string()));
         assert!(out.contains(&"b.json".to_string()));
@@ -2326,7 +2354,7 @@ mod write_deliverable_tests {
     #[test]
     fn only_file_you_may_write_clause_is_extracted_and_negation_ignored() {
         let out = extract_write_targets_from_directive(
-            "Do not write `ignored.md`. The only file you may write is `report.md`."
+            "Do not write `ignored.md`. The only file you may write is `report.md`.",
         );
         assert_eq!(out, vec!["report.md".to_string()]);
     }
@@ -2398,9 +2426,7 @@ fn checked_term_is_concrete(target: &str) -> bool {
         return false;
     }
     let term = match t.split_once(':') {
-        Some((p, rest))
-            if crate::evidence_markers::looks_like_workspace_path(p.trim()) =>
-        {
+        Some((p, rest)) if crate::evidence_markers::looks_like_workspace_path(p.trim()) => {
             rest.trim()
         }
         _ => t,
@@ -2411,8 +2437,18 @@ fn checked_term_is_concrete(target: &str) -> bool {
     let words: Vec<&str> = term.split_whitespace().collect();
     if words.len() >= 2 {
         const CODE_KW: &[&str] = &[
-            "fn", "pub", "struct", "enum", "trait", "impl", "mod",
-            "async", "unsafe", "const", "static", "macro_rules",
+            "fn",
+            "pub",
+            "struct",
+            "enum",
+            "trait",
+            "impl",
+            "mod",
+            "async",
+            "unsafe",
+            "const",
+            "static",
+            "macro_rules",
         ];
         let has_code_syntax = words.iter().any(|w| {
             w.contains('_')
@@ -2430,17 +2466,39 @@ fn checked_term_is_concrete(target: &str) -> bool {
         }
     }
     const ABSTRACT: &[&str] = &[
-        "worker", "reliability", "security", "performance", "quality",
-        "error", "errors", "bug", "bugs", "issue", "issues", "risk",
-        "risks", "behavior", "behaviour", "logic", "flow", "state",
-        "verify", "complete", "check", "test", "audit", "review",
-        "status", "health", "coverage", "safety", "robustness",
+        "worker",
+        "reliability",
+        "security",
+        "performance",
+        "quality",
+        "error",
+        "errors",
+        "bug",
+        "bugs",
+        "issue",
+        "issues",
+        "risk",
+        "risks",
+        "behavior",
+        "behaviour",
+        "logic",
+        "flow",
+        "state",
+        "verify",
+        "complete",
+        "check",
+        "test",
+        "audit",
+        "review",
+        "status",
+        "health",
+        "coverage",
+        "safety",
+        "robustness",
     ];
     // Multi-word: concrete if ANY word is not abstract (and passed syntax check above).
     // Single word:  concrete if not abstract.
-    !words
-        .iter()
-        .all(|w| ABSTRACT.contains(&w.to_ascii_lowercase().as_str()))
+    !words.iter().all(|w| ABSTRACT.contains(&w.to_ascii_lowercase().as_str()))
 }
 
 #[cfg(test)]

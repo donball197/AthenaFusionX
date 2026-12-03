@@ -9,6 +9,181 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
+// PYTHON_WRITE_BOUNDARY_GATE_V1
+//
+// Sanitize only known model-output wrappers. Do not rewrite Python source.
+fn sanitize_python_write_source(source: &str) -> String {
+    let mut lines: Vec<&str> = source.lines().collect();
+
+    if let Some(first) = lines.first().copied() {
+        let first_trimmed = first.trim();
+
+        if first_trimmed.starts_with("```") {
+            lines.remove(0);
+
+            if lines.last().map(|line| line.trim() == "```").unwrap_or(false) {
+                lines.pop();
+            }
+        } else if first_trimmed.eq_ignore_ascii_case("python")
+            || first_trimmed.eq_ignore_ascii_case("py")
+        {
+            // Handles the observed leaked language label:
+            // "python\n<actual source>"
+            lines.remove(0);
+        }
+    }
+
+    let mut sanitized = lines.join("\n");
+    sanitized.push('\n');
+    sanitized
+}
+
+async fn validate_python_write_source(path: &str, source: &str) -> anyhow::Result<()> {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+
+    let mut child = tokio::process::Command::new("python3")
+        .args([
+            "-c",
+            r#"import ast,sys
+try:
+    compile(sys.stdin.read(), '<write-gate>', 'exec')
+except SyntaxError as e:
+    print(f'{e.msg} at line {e.lineno}: {e.text or ""}')
+    sys.exit(1)"#,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            anyhow::anyhow!(
+                "WRITE_REJECTED: could not start python3 AST validator for {}: {}",
+                path,
+                e
+            )
+        })?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(source.as_bytes()).await.map_err(|e| {
+            anyhow::anyhow!(
+                "WRITE_REJECTED: could not send source to Python AST validator for {}: {}",
+                path,
+                e
+            )
+        })?;
+    }
+
+    let output = child.wait_with_output().await.map_err(|e| {
+        anyhow::anyhow!(
+            "WRITE_REJECTED: Python AST validator failed while checking {}: {}",
+            path,
+            e
+        )
+    })?;
+
+    if output.status.success() {
+        return Ok(());
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let detail = if !stdout.is_empty() { stdout } else { stderr };
+
+    Err(anyhow::anyhow!(
+        "WRITE_REJECTED: Python syntax validation failed for {}: {}",
+        path,
+        if detail.is_empty() {
+            "python3 ast.parse returned a failure without diagnostic output".to_string()
+        } else {
+            detail
+        }
+    ))
+}
+
+#[cfg(test)]
+mod python_write_gate_tests {
+    use super::sanitize_python_write_source;
+
+    #[test]
+    fn strips_leaked_python_language_label() {
+        let result = sanitize_python_write_source("python\nprint('hello')\n");
+        assert_eq!(result, "print('hello')\n");
+    }
+
+    #[test]
+    fn strips_python_markdown_fence() {
+        let result = sanitize_python_write_source("```python\nprint('hello')\n```\n");
+        assert_eq!(result, "print('hello')\n");
+    }
+
+    #[test]
+    fn preserves_legitimate_python_source() {
+        let source = "python_version = '3.12'\nprint(python_version)\n";
+        let result = sanitize_python_write_source(source);
+        assert_eq!(result, source);
+    }
+
+    #[test]
+    fn preserves_python_with_future_import() {
+        let source = "from __future__ import annotations\ndef f(): pass\n";
+        assert_eq!(sanitize_python_write_source(source), source);
+    }
+
+    #[test]
+    fn strips_fence_plus_language_tag_combo() {
+        let result = sanitize_python_write_source("```python\nprint('hi')\n```\n");
+        assert_eq!(result, "print('hi')\n");
+    }
+
+    // Validator tests — prove the fail-closed guarantee
+
+    #[test]
+    fn validator_rejects_syntax_error() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let result =
+            rt.block_on(super::validate_python_write_source("test.py", "def broken(: pass"));
+        assert!(result.is_err(), "broken Python must be rejected");
+        assert!(result.unwrap_err().to_string().contains("WRITE_REJECTED"));
+    }
+
+    #[test]
+    fn validator_accepts_valid_python() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let result = rt.block_on(super::validate_python_write_source("test.py", "def ok(): pass"));
+        assert!(result.is_ok(), "valid Python must pass: {:?}", result);
+    }
+
+    #[test]
+    fn validator_rejects_future_import_after_code() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let result = rt.block_on(super::validate_python_write_source(
+            "test.py",
+            "x = 1\nfrom __future__ import annotations",
+        ));
+        assert!(result.is_err(), "from __future__ after code must fail");
+    }
+
+    #[test]
+    fn validator_accepts_brackets_in_strings() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let source = "def f():\n    s = \"(((\"\n    return s\n";
+        let result = rt.block_on(super::validate_python_write_source("test.py", source));
+        assert!(result.is_ok(), "brackets in strings must pass: {:?}", result);
+    }
+
+    #[test]
+    fn rejection_message_never_looks_like_python() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let result =
+            rt.block_on(super::validate_python_write_source("test.py", "def broken(: pass"));
+        let msg = result.unwrap_err().to_string();
+        assert!(msg.starts_with("WRITE_REJECTED"), "got: {}", msg);
+        assert!(!msg.starts_with("def "), "rejection must not look like source");
+        assert!(!msg.starts_with("import "), "rejection must not look like source");
+    }
+}
+
 #[derive(Debug, PartialEq, Clone)]
 pub enum FsmState {
     Idle,
@@ -223,9 +398,8 @@ pub fn detect_shell_write_target(command: &str) -> Option<String> {
 /// so [WRITE_OK] is only synthesized when the file's mtime actually moved. 2s slack covers
 /// coarse filesystem timestamps.
 pub(crate) fn write_target_is_fresh(target: &str, since: std::time::SystemTime) -> bool {
-    let floor = since
-        .checked_sub(std::time::Duration::from_secs(2))
-        .unwrap_or(std::time::UNIX_EPOCH);
+    let floor =
+        since.checked_sub(std::time::Duration::from_secs(2)).unwrap_or(std::time::UNIX_EPOCH);
     sanitize(target)
         .ok()
         .and_then(|p| std::fs::metadata(p).ok())
@@ -497,6 +671,21 @@ impl RoboticExecutor {
                 Ok(res)
             }
             MotorAction::WriteFile { path, content } => {
+                // Validate the final content at the physical write boundary.
+                // Strategist/coder checks may have run before this content existed.
+                let content = if Path::new(&path)
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .map(|ext| ext.eq_ignore_ascii_case("py"))
+                    .unwrap_or(false)
+                {
+                    let sanitized = sanitize_python_write_source(&content);
+                    validate_python_write_source(&path, &sanitized).await?;
+                    sanitized
+                } else {
+                    content
+                };
+
                 let workspace_root = resolve_workspace_root()?;
                 let safe_path = resolve_write_path_in(&workspace_root, &path)?;
 
@@ -604,7 +793,12 @@ impl RoboticExecutor {
 
                 let header =
                     if is_dir_listing { "DIRECTORY LISTING:" } else { "FULL FILE CONTENT:" };
-                Ok(format!("[READ_OK] {}\n{}\n{}", path, header, crate::evidence_markers::defang_markers(&return_content)))
+                Ok(format!(
+                    "[READ_OK] {}\n{}\n{}",
+                    path,
+                    header,
+                    crate::evidence_markers::defang_markers(&return_content)
+                ))
             }
             MotorAction::ReadFunction { path, function_name } => {
                 let safe_path = sanitize(&path)?;
@@ -644,7 +838,11 @@ impl RoboticExecutor {
 
                 Ok(format!(
                     "[READ_FUNCTION_OK] {}:{}\nFile: {} | Function: {}\nEXACT AST SOURCE:\n{}",
-                    path, function_name, path, function_name, crate::evidence_markers::defang_markers(&source)
+                    path,
+                    function_name,
+                    path,
+                    function_name,
+                    crate::evidence_markers::defang_markers(&source)
                 ))
             }
 
@@ -670,7 +868,9 @@ impl RoboticExecutor {
                 }
 
                 let end_line = std::cmp::min(start_idx + max_lines, total_lines);
-                let chunk = crate::evidence_markers::defang_markers(&lines[start_idx..end_line].join("\n")).into_owned();
+                let chunk =
+                    crate::evidence_markers::defang_markers(&lines[start_idx..end_line].join("\n"))
+                        .into_owned();
 
                 Ok(format!(
                     "[READ_CHUNK_OK] File: {} | Lines {}-{} of {}\nCONTENT:\n{}",
@@ -717,8 +917,7 @@ impl RoboticExecutor {
                     }
                 };
 
-                let workspace_root =
-                    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+                let workspace_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
                 let searching_vendor = p_str == "vendor"
                     || p_str.starts_with("vendor/")
                     || p_str.contains("/vendor/")
@@ -758,7 +957,16 @@ impl RoboticExecutor {
                         "--glob=!**/tests/fixtures/**",
                     ]);
                 }
-                rg_args.extend_from_slice(&["-n", "-H", "-C", "2", "-i", "-e", query.as_str(), p_str]);
+                rg_args.extend_from_slice(&[
+                    "-n",
+                    "-H",
+                    "-C",
+                    "2",
+                    "-i",
+                    "-e",
+                    query.as_str(),
+                    p_str,
+                ]);
 
                 let mut grep_args: Vec<&str> = vec!["-rnH", "-C", "2"];
                 if is_workspace_root {
@@ -1101,7 +1309,10 @@ impl RoboticExecutor {
                 let mut results_text = String::new();
 
                 for (_, _, r) in ranked_results.into_iter().take(3) {
-                    let snippet: String = crate::evidence_markers::defang_markers(&r.result.chars().take(1500).collect::<String>()).into_owned();
+                    let snippet: String = crate::evidence_markers::defang_markers(
+                        &r.result.chars().take(1500).collect::<String>(),
+                    )
+                    .into_owned();
 
                     results_text
                         .push_str(&format!("Source: {}\nData: {}...\n---\n", r.directive, snippet));
@@ -1214,7 +1425,10 @@ impl RoboticExecutor {
                     .await
                     .map_err(|e| anyhow!("SCRAPE_MEMORY_STORE_FAILED: {}", e))?;
 
-                let evidence: String = crate::evidence_markers::defang_markers(&persisted.chars().take(5000).collect::<String>()).into_owned();
+                let evidence: String = crate::evidence_markers::defang_markers(
+                    &persisted.chars().take(5000).collect::<String>(),
+                )
+                .into_owned();
 
                 Ok(format!(
                     "[SCRAPE_OK] URL: {}\n[SCRAPE_TAINT: Untrusted]\nEXTRACTION:\n{}",
@@ -1295,7 +1509,9 @@ impl RoboticExecutor {
                     Err(e) => Err(anyhow::anyhow!("Synthesis Failed: {}", e)),
                 }
             }
-            MotorAction::Halt { reasoning } => Ok(format!("[HALT] {}", crate::evidence_markers::defang_markers(&reasoning))),
+            MotorAction::Halt { reasoning } => {
+                Ok(format!("[HALT] {}", crate::evidence_markers::defang_markers(&reasoning)))
+            }
             MotorAction::PolyglotAstPatch { .. } => {
                 Err(anyhow!("PolyglotAstPatch is defined but not yet implemented in the executor"))
             }

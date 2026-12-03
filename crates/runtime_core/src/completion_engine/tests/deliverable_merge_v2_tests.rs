@@ -120,7 +120,9 @@ fn leaf_dag_read_node_does_not_inherit_root_write_deliverable() {
     let leaf = "OBJECTIVE: Read crates/runtime_core/src/completion_engine.rs in full with read_file.\n\nASSIGNED ROLE: CodeAnalyzer\n\nMANDATORY NODE SUCCESS CRITERIA:\n- READ_OK:crates/runtime_core/src/completion_engine.rs\n\nNODE COMPLETION RULE: Every mandatory criterion must be physically evidenced.\n\nROOT DIRECTIVE CONTEXT:\nAudit completion logic and write the audit report to mission_01_completion_audit.md.\n\nLINEAGE CONTEXT:\n[NO COMPLETED OUTPUT AVAILABLE]";
     let c = SubgoalCompletionEngine::infer_contract("task_1", leaf);
     assert!(
-        !c.conditions.iter().any(|cond| matches!(cond, CompletionCondition::WritePathAcquired { .. })),
+        !c.conditions
+            .iter()
+            .any(|cond| matches!(cond, CompletionCondition::WritePathAcquired { .. })),
         "leaf read node must not inherit root WritePathAcquired: {:?}",
         c.conditions
     );

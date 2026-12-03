@@ -59,6 +59,14 @@ pub(crate) fn action_key(action: &AgentAction) -> String {
         return format!("halt:{:016x}", h.finish());
     }
 
+    if let AgentAction::DiffPatch { path, search, replace, .. } = action {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        search.hash(&mut h);
+        replace.hash(&mut h);
+        return format!("diff_patch:{}:{:016x}", path, h.finish());
+    }
+
     match input {
         Some(input) => calculate_action_key(input),
         None => format!("{:?}", action),
@@ -84,5 +92,38 @@ pub(crate) fn action_touches_path(action: &crate::agent_protocol::AgentAction, p
         | A::PatchFunction { path: p, .. } => p == path,
         A::AtomicPatch { patches, .. } => patches.iter().any(|fp| fp.path == path),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod diff_patch_identity_tests {
+    use super::action_key;
+    use crate::agent_protocol::AgentAction;
+
+    #[test]
+    fn diff_patch_key_distinguishes_distinct_patches_on_same_path() {
+        let p1 = AgentAction::DiffPatch {
+            _thought_process: None,
+            path: "tests/test_vision_unit.py".into(),
+            search: "old_a".into(),
+            replace: "new_a".into(),
+            reasoning: "r1".into(),
+        };
+        let p1_same = AgentAction::DiffPatch {
+            _thought_process: None,
+            path: "tests/test_vision_unit.py".into(),
+            search: "old_a".into(),
+            replace: "new_a".into(),
+            reasoning: "r2".into(),
+        };
+        let p2 = AgentAction::DiffPatch {
+            _thought_process: None,
+            path: "tests/test_vision_unit.py".into(),
+            search: "old_b".into(),
+            replace: "new_b".into(),
+            reasoning: "r3".into(),
+        };
+        assert_eq!(action_key(&p1), action_key(&p1_same));
+        assert_ne!(action_key(&p1), action_key(&p2));
     }
 }

@@ -9,9 +9,7 @@ pub(super) fn first_failing_item(raw: &str) -> Option<(usize, String, String)> {
         other => vec![other],
     };
     for (i, item) in items.into_iter().enumerate() {
-        if let Err(e) =
-            serde_json::from_value::<crate::agent_protocol::AgentAction>(item.clone())
-        {
+        if let Err(e) = serde_json::from_value::<crate::agent_protocol::AgentAction>(item.clone()) {
             let t = item.get("type").and_then(|t| t.as_str()).unwrap_or("?").to_string();
             return Some((i, t, e.to_string()));
         }
@@ -32,13 +30,11 @@ pub(super) fn diagnose(raw_proposal: &str, declared_paths: &[String]) -> ParseFa
     let attempted_type = raw_proposal
         .find("\"type\"")
         .and_then(|pos| raw_proposal[pos..].find(':').map(|c| pos + c + 1))
-        .and_then(|start| {
-            raw_proposal[start..].trim_start().strip_prefix('"').map(str::to_string)
-        })
+        .and_then(|start| raw_proposal[start..].trim_start().strip_prefix('"').map(str::to_string))
         .and_then(|rest| rest.find('"').map(|end| rest[..end].to_string()));
 
-    let attempted_type = attempted_type
-        .or_else(|| crate::cortical::util::fallback_action_type(raw_proposal));
+    let attempted_type =
+        attempted_type.or_else(|| crate::cortical::util::fallback_action_type(raw_proposal));
     let failing = first_failing_item(raw_proposal);
     let attempted_type = failing.as_ref().map(|(_, t, _)| t.clone()).or(attempted_type);
     let schema_hint = attempted_type.as_deref().and_then(|t| {

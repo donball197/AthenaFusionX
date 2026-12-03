@@ -239,15 +239,16 @@ fn curl_is_safe(args: &[String]) -> bool {
             "--url-query",
         ];
         if mut_long.iter().any(|p| {
-            a == *p
-                || a.starts_with(&format!("{}=", p))
-                || a.starts_with(&format!("{}-", p))
+            a == *p || a.starts_with(&format!("{}=", p)) || a.starts_with(&format!("{}-", p))
         }) {
             return false;
         }
         if a.starts_with('-') && !a.starts_with("--") {
             let flags = &a[1..];
-            if flags.chars().any(|ch| matches!(ch, 'd' | 'F' | 'T' | 'o' | 'O' | 'D' | 'c' | 'b' | 'K' | 'X')) {
+            if flags
+                .chars()
+                .any(|ch| matches!(ch, 'd' | 'F' | 'T' | 'o' | 'O' | 'D' | 'c' | 'b' | 'K' | 'X'))
+            {
                 return false;
             }
             i += 1;
@@ -963,7 +964,6 @@ mod cargo_gate_tests {
     }
 }
 
-
 #[cfg(test)]
 mod shell_control_flow_tests {
     use super::is_read_only_safe_command as safe;
@@ -997,7 +997,6 @@ mod shell_control_flow_tests {
         assert!(!safe("for f in a; do echo $(id); done"));
     }
 }
-
 
 /// A non-.rs write to a path the contract itself requires is the audit
 /// deliverable, not a read-only violation.

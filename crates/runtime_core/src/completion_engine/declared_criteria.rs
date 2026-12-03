@@ -231,12 +231,10 @@ pub(super) fn declared_criteria_contract(
         )
     }) {
         let body_lower = full_text.to_ascii_lowercase();
-        let has_run_directive = body_lower.contains("run:")
-            || body_lower.contains("then run ");
+        let has_run_directive = body_lower.contains("run:") || body_lower.contains("then run ");
         if has_run_directive {
             if let Some(command) = extract_required_command(full_text) {
-                conditions
-                    .push(CompletionCondition::CommandExecutionVerified { command });
+                conditions.push(CompletionCondition::CommandExecutionVerified { command });
             }
         }
     }

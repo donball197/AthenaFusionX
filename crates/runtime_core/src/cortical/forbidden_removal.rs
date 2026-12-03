@@ -85,9 +85,7 @@ fn split_sentences(text: &str) -> Vec<&str> {
     let mut start = 0;
     let mut prev: Option<char> = None;
     for (i, c) in text.char_indices() {
-        if (c == '\n' || c == ';')
-            || (c.is_whitespace() && matches!(prev, Some('.' | '!' | '?')))
-        {
+        if (c == '\n' || c == ';') || (c.is_whitespace() && matches!(prev, Some('.' | '!' | '?'))) {
             out.push(&text[start..i]);
             start = i + c.len_utf8();
         }

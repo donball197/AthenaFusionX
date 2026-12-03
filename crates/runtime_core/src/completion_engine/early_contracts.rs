@@ -178,11 +178,8 @@ fn try_inline_analysis(
     let has_non_source_write_ok = extract_all_named_targets(scopes.criteria, "WRITE_OK:")
         .into_iter()
         .any(|p| !p.trim().ends_with(".rs"));
-    if super::has_declared_bare_marker(
-        scopes.criteria,
-        "ANALYSIS_OK",
-        scopes.has_criteria_header(),
-    ) && !scopes.criteria.contains("READ_OK:")
+    if super::has_declared_bare_marker(scopes.criteria, "ANALYSIS_OK", scopes.has_criteria_header())
+        && !scopes.criteria.contains("READ_OK:")
         && !scopes.criteria.contains("SEARCH_CODE_OK:")
         && !scopes.criteria.contains("SEARCH_CHECKED_OK:")
         && !has_non_source_write_ok

@@ -37,8 +37,12 @@ impl CorticalLoop {
         // Match by basename and scan this turn's evidence too, so path form
         // and marker timing cannot cause a false skip.
         let mutation_markers = [
-            "[WRITE_OK]", "[WRITE_NOOP]", "[PATCH_FUNCTION_OK]",
-            "[PATCH_IDEMPOTENT_OK]", "[DIFF_PATCH_OK]", "[REPLACE_LINES_OK]",
+            "[WRITE_OK]",
+            "[WRITE_NOOP]",
+            "[PATCH_FUNCTION_OK]",
+            "[PATCH_IDEMPOTENT_OK]",
+            "[DIFF_PATCH_OK]",
+            "[REPLACE_LINES_OK]",
         ];
         let haystack = format!(
             "{}\n{}",

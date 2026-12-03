@@ -150,9 +150,12 @@ impl CorticalLoop {
                 .unwrap_or(mission);
             let mission_asks_source_mutation = {
                 let m = local_mission.to_lowercase();
-                m.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                    .any(|w| matches!(w, "patch" | "patches" | "patched" | "patching" | "modify" | "modified"))
-                    || m.contains("remove the unconditional")
+                m.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|w| {
+                    matches!(
+                        w,
+                        "patch" | "patches" | "patched" | "patching" | "modify" | "modified"
+                    )
+                }) || m.contains("remove the unconditional")
             };
             let has_coverage_gap = session
                 .coverage
@@ -981,10 +984,8 @@ pub(crate) fn substitute_forced_read(
         AgentAction::ReadFile { path, .. } => path.clone(),
         _ => return (actions, None),
     };
-    let Some(last) = evidence
-        .lines()
-        .rev()
-        .find(|l| l.trim_start().starts_with("[CONTRACT_FIRST_FORCED]"))
+    let Some(last) =
+        evidence.lines().rev().find(|l| l.trim_start().starts_with("[CONTRACT_FIRST_FORCED]"))
     else {
         return (actions, None);
     };

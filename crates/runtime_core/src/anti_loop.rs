@@ -99,12 +99,12 @@ pub fn classify_duplicate(
     if let AgentAction::WriteFile { path, .. } = action {
         let required = contract.required_artifact_paths.iter().any(|a| a.path == *path);
         // P0-b: Only count ACCEPTED writes (post-conformance), not raw WRITE_OK
-            let has_accepted = evidence.lines().any(|l| {
+        let has_accepted = evidence.lines().any(|l| {
             l.trim()
                 .strip_prefix("[WRITE_ACCEPTED] ")
                 .is_some_and(|p| crate::evidence_paths::paths_equivalent(p.trim(), path))
         });
-            if required && !has_accepted {
+        if required && !has_accepted {
             let conf_key = format!("`{}`:", path);
             let conf_fails = evidence
                 .lines()
@@ -275,27 +275,39 @@ mod p2a_search_guard_tests {
 
     fn contract() -> SubgoalContract {
         SubgoalContract {
-            node_id: "t".into(), objective: "o".into(), read_only: false,
-            is_mutation_task: false, required_artifact_paths: vec![], conditions: vec![],
+            node_id: "t".into(),
+            objective: "o".into(),
+            read_only: false,
+            is_mutation_task: false,
+            required_artifact_paths: vec![],
+            conditions: vec![],
         }
     }
     fn search() -> AgentAction {
         AgentAction::SearchCode {
-            _thought_process: None, path: "crates".into(),
-            query: "x".into(), reasoning: String::new(),
+            _thought_process: None,
+            path: "crates".into(),
+            query: "x".into(),
+            reasoning: String::new(),
         }
     }
 
     #[test]
     fn search_after_write_is_retry_not_stale() {
         let ev = "[SEARCH_CODE_OK] Path: crates | Query: 'x'\nNo code matches found in specified path.\n[WRITE_OK] a.rs\n";
-        assert!(matches!(classify_duplicate(&search(), &contract(), ev), FilterOutcome::AllowRetry));
+        assert!(matches!(
+            classify_duplicate(&search(), &contract(), ev),
+            FilterOutcome::AllowRetry
+        ));
     }
 
     #[test]
     fn satisfied_search_without_write_is_stale() {
         let ev = "[SEARCH_CODE_OK] Path: crates | Query: 'x'\nNo code matches found in specified path.\n";
-        assert!(matches!(classify_duplicate(&search(), &contract(), ev), FilterOutcome::FilterAndDecay));
+        assert!(matches!(
+            classify_duplicate(&search(), &contract(), ev),
+            FilterOutcome::FilterAndDecay
+        ));
     }
 }
 
@@ -305,34 +317,50 @@ mod p2a_patch_marker_tests {
 
     fn contract() -> SubgoalContract {
         SubgoalContract {
-            node_id: "t".into(), objective: "o".into(), read_only: false,
-            is_mutation_task: false, required_artifact_paths: vec![], conditions: vec![],
+            node_id: "t".into(),
+            objective: "o".into(),
+            read_only: false,
+            is_mutation_task: false,
+            required_artifact_paths: vec![],
+            conditions: vec![],
         }
     }
     fn search() -> AgentAction {
         AgentAction::SearchCode {
-            _thought_process: None, path: "crates".into(),
-            query: "x".into(), reasoning: String::new(),
+            _thought_process: None,
+            path: "crates".into(),
+            query: "x".into(),
+            reasoning: String::new(),
         }
     }
-    const S: &str = "[SEARCH_CODE_OK] Path: crates | Query: 'x'\nNo code matches found in specified path.\n";
+    const S: &str =
+        "[SEARCH_CODE_OK] Path: crates | Query: 'x'\nNo code matches found in specified path.\n";
 
     #[test]
     fn search_after_diff_patch_is_retry() {
         let ev = format!("{S}[DIFF_PATCH_OK] Applied changes to crates\n");
-        assert!(matches!(classify_duplicate(&search(), &contract(), &ev), FilterOutcome::AllowRetry));
+        assert!(matches!(
+            classify_duplicate(&search(), &contract(), &ev),
+            FilterOutcome::AllowRetry
+        ));
     }
 
     #[test]
     fn search_after_patch_function_is_retry() {
         let ev = format!("{S}[PATCH_FUNCTION_OK] crates:f\nUpdated function 'f' in crates\n");
-        assert!(matches!(classify_duplicate(&search(), &contract(), &ev), FilterOutcome::AllowRetry));
+        assert!(matches!(
+            classify_duplicate(&search(), &contract(), &ev),
+            FilterOutcome::AllowRetry
+        ));
     }
 
     #[test]
     fn search_after_idempotent_patch_is_still_stale() {
         let ev = format!("{S}[PATCH_IDEMPOTENT_OK] crates:f\n");
-        assert!(matches!(classify_duplicate(&search(), &contract(), &ev), FilterOutcome::FilterAndDecay));
+        assert!(matches!(
+            classify_duplicate(&search(), &contract(), &ev),
+            FilterOutcome::FilterAndDecay
+        ));
     }
 }
 
@@ -342,13 +370,19 @@ mod p2b_attempt_cap_tests {
 
     fn contract() -> SubgoalContract {
         SubgoalContract {
-            node_id: "t".into(), objective: "o".into(), read_only: false,
-            is_mutation_task: false, required_artifact_paths: vec![], conditions: vec![],
+            node_id: "t".into(),
+            objective: "o".into(),
+            read_only: false,
+            is_mutation_task: false,
+            required_artifact_paths: vec![],
+            conditions: vec![],
         }
     }
     fn read() -> AgentAction {
         AgentAction::ReadFile {
-            _thought_process: None, path: "a.rs".into(), reasoning: String::new(),
+            _thought_process: None,
+            path: "a.rs".into(),
+            reasoning: String::new(),
         }
     }
     const F: &str = "[ACTION FAILED] path=a.rs OS rejected action: sandbox denied\n";
@@ -356,7 +390,10 @@ mod p2b_attempt_cap_tests {
     #[test]
     fn three_failed_reads_are_capped() {
         let ev = F.repeat(3);
-        assert!(matches!(classify_duplicate(&read(), &contract(), &ev), FilterOutcome::FilterAndDecay));
+        assert!(matches!(
+            classify_duplicate(&read(), &contract(), &ev),
+            FilterOutcome::FilterAndDecay
+        ));
     }
 
     #[test]

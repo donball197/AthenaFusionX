@@ -152,10 +152,8 @@ pub(super) fn deliverable_contract_defects(objective: &str, content: &str) -> Ve
         ));
     }
 
-    let terminator_scope = scoped
-        .split("\nMANDATORY NODE SUCCESS CRITERIA:")
-        .next()
-        .unwrap_or(scoped);
+    let terminator_scope =
+        scoped.split("\nMANDATORY NODE SUCCESS CRITERIA:").next().unwrap_or(scoped);
     let term_lines: Vec<&str> = terminator_scope.lines().collect();
 
     for terminator in ["END OF REPORT", "ANALYSIS_OK"] {
@@ -188,10 +186,7 @@ pub(super) fn deliverable_contract_defects(objective: &str, content: &str) -> Ve
         });
 
         if mandated && !content_trimmed.ends_with(terminator) {
-            defects.push(format!(
-                "missing mandated terminator `{}` at end of file",
-                terminator
-            ));
+            defects.push(format!("missing mandated terminator `{}` at end of file", terminator));
         }
     }
 
@@ -204,7 +199,9 @@ pub(super) fn deliverable_contract_defects(objective: &str, content: &str) -> Ve
             let root_lower = root_part.to_ascii_lowercase();
             let shares_deliverable = scoped_lower
                 .split_whitespace()
-                .map(|w| w.trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | ',' | '.' | ';' | ':')))
+                .map(|w| {
+                    w.trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | ',' | '.' | ';' | ':'))
+                })
                 .any(|w| (w.ends_with(".md") || w.ends_with(".txt")) && root_lower.contains(w));
             if !root_sections.is_empty()
                 && (shares_deliverable
@@ -325,19 +322,13 @@ mod write_truncation_gate_tests {
     #[test]
     fn mandated_end_of_report_terminator_is_complete() {
         let content = long_report("END OF REPORT");
-        assert_eq!(
-            deliverable_truncation_flags(&content, true),
-            (false, false, false)
-        );
+        assert_eq!(deliverable_truncation_flags(&content, true), (false, false, false));
     }
 
     #[test]
     fn sentence_terminated_report_is_complete() {
         let content = long_report("All checks passed.");
-        assert_eq!(
-            deliverable_truncation_flags(&content, true),
-            (false, false, false)
-        );
+        assert_eq!(deliverable_truncation_flags(&content, true), (false, false, false));
     }
 
     #[test]
@@ -349,7 +340,8 @@ mod write_truncation_gate_tests {
 
     #[test]
     fn unclosed_fence_is_flagged() {
-        let content = format!("{}\n```rust\nfn main() {{}}", long_report("END OF REPORT").trim_end());
+        let content =
+            format!("{}\n```rust\nfn main() {{}}", long_report("END OF REPORT").trim_end());
         assert!(deliverable_truncation_flags(&content, true).0);
     }
 
@@ -369,10 +361,7 @@ mod write_truncation_gate_tests {
         // Over 200 bytes but under 500: non-semantic content passes the
         // tiny check. Under 200 is flagged as a stub regardless of semantic.
         let content = "done. ".repeat(40);
-        assert_eq!(
-            deliverable_truncation_flags(&content, false),
-            (false, false, false)
-        );
+        assert_eq!(deliverable_truncation_flags(&content, false), (false, false, false));
     }
 
     #[test]

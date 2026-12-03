@@ -274,9 +274,20 @@ pub fn expand_python_semicolons(content: &str, path: &str) -> String {
     let mut result: Vec<String> = Vec::new();
     for seg in &segments {
         let is_compound = [
-            "def ", "async def ", "class ", "if ", "elif ",
-            "for ", "while ", "try:", "else:", "except", "finally:",
-        ].iter().any(|p| seg.starts_with(p));
+            "def ",
+            "async def ",
+            "class ",
+            "if ",
+            "elif ",
+            "for ",
+            "while ",
+            "try:",
+            "else:",
+            "except",
+            "finally:",
+        ]
+        .iter()
+        .any(|p| seg.starts_with(p));
         if is_compound {
             if let Some(cp) = find_header_colon(seg) {
                 result.push(seg[..=cp].to_string());
@@ -303,7 +314,9 @@ fn find_header_colon(s: &str) -> Option<usize> {
     let mut in_str: Option<char> = None;
     for (i, ch) in s.char_indices() {
         if let Some(q) = in_str {
-            if ch == q { in_str = None; }
+            if ch == q {
+                in_str = None;
+            }
             continue;
         }
         match ch {

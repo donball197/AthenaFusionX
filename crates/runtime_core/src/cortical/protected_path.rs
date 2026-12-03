@@ -200,10 +200,7 @@ fn removal_targets(segment: &str) -> Vec<String> {
 
 /// First protected root that `command` would delete or move away, if any.
 pub fn removal_violation_target(command: &str) -> Option<String> {
-    let flat = command
-        .replace("&&", "\n")
-        .replace("||", "\n")
-        .replace(['|', ';'], "\n");
+    let flat = command.replace("&&", "\n").replace("||", "\n").replace(['|', ';'], "\n");
     flat.lines().flat_map(removal_targets).find(|t| is_removal_root(t))
 }
 

@@ -12,12 +12,13 @@ mod tests {
             || objective.to_lowercase().contains("read only")
             || objective.to_lowercase().contains("do not modify");
         let read_only = !declared_mutation && read_only_intent;
-        let has_write = objective.to_lowercase().contains("write")
-            || criteria.contains("WRITE_OK:");
-        let is_mutation = !read_only && (has_write
-            || criteria.contains("PATCH_FUNCTION_OK:")
-            || criteria.contains("DIFF_PATCH_OK:")
-            || criteria.contains("REPLACE_LINES_OK:"));
+        let has_write =
+            objective.to_lowercase().contains("write") || criteria.contains("WRITE_OK:");
+        let is_mutation = !read_only
+            && (has_write
+                || criteria.contains("PATCH_FUNCTION_OK:")
+                || criteria.contains("DIFF_PATCH_OK:")
+                || criteria.contains("REPLACE_LINES_OK:"));
         (read_only, is_mutation)
     }
 

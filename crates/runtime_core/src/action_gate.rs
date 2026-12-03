@@ -49,7 +49,11 @@ fn forced_search_paths_match(actual: &str, expected: &str) -> bool {
             }
         }
         let s = s.trim_start_matches("./").trim_end_matches('/');
-        if s.is_empty() { ".".to_string() } else { s.to_string() }
+        if s.is_empty() {
+            ".".to_string()
+        } else {
+            s.to_string()
+        }
     };
     norm(a) == norm(e)
 }
@@ -64,10 +68,8 @@ pub fn check_forced_read(evidence: &str, action: &MotorAction) -> Result<()> {
         MotorAction::ReadFile { path } | MotorAction::ReadFileChunk { path, .. } => path,
         _ => return Ok(()),
     };
-    let Some(last) = evidence
-        .lines()
-        .rev()
-        .find(|l| l.trim_start().starts_with("[CONTRACT_FIRST_FORCED]"))
+    let Some(last) =
+        evidence.lines().rev().find(|l| l.trim_start().starts_with("[CONTRACT_FIRST_FORCED]"))
     else {
         return Ok(());
     };
@@ -109,7 +111,8 @@ pub fn check_forced_search(evidence: &str, action: &MotorAction) -> Result<()> {
     }
     // Recovery stops re-forcing after 3 lines; release the gate too, so an
     // unsatisfiable forced search cannot block every other search.
-    let forced_line = format!("[CONTRACT_FIRST_FORCED] search_code:{}:{}", expected_path, expected_query);
+    let forced_line =
+        format!("[CONTRACT_FIRST_FORCED] search_code:{}:{}", expected_path, expected_query);
     if evidence.lines().filter(|l| l.trim() == forced_line).count() >= 3 {
         return Ok(());
     }
@@ -286,7 +289,8 @@ impl ActionGate {
                     ));
                 }
 
-                let after_scheme = if lower.starts_with("https://") { &url[8..] } else { &url[7..] };
+                let after_scheme =
+                    if lower.starts_with("https://") { &url[8..] } else { &url[7..] };
                 let host_only = after_scheme.split(['/', '?', '#']).next().unwrap_or(after_scheme);
 
                 if host_only.trim().is_empty() {
@@ -473,7 +477,9 @@ mod p9_forced_cap_tests {
 mod forced_read_gate_tests {
     use super::*;
 
-    fn read(p: &str) -> MotorAction { MotorAction::ReadFile { path: p.into() } }
+    fn read(p: &str) -> MotorAction {
+        MotorAction::ReadFile { path: p.into() }
+    }
     const L: &str = "[CONTRACT_FIRST_FORCED] read_file:a.rs\n";
 
     #[test]

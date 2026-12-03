@@ -101,7 +101,6 @@ pub fn build_enhanced_mission(
                 || l.contains("[CRITIC_REPEAT_VETO]")
                 || l.contains("[STRATEGY_VIOLATION]")
                 || l.contains("[HALT_REJECTED")
-                || l.contains("[WRITE_CONFORMANCE_FAILED]")
         })
         .collect();
 
@@ -129,10 +128,8 @@ pub fn conformance_feedback(evidence: &str) -> String {
     for l in lines.iter().rev() {
         if let Some(rest) = l.strip_prefix("[WRITE_CONFORMANCE_FAILED]") {
             let r = rest.trim().to_string();
-            if !failures.contains(&r) {
+            if !r.is_empty() {
                 failures.push(r);
-            }
-            if failures.len() == 3 {
                 break;
             }
         }
@@ -146,7 +143,7 @@ pub fn conformance_feedback(evidence: &str) -> String {
         .filter(|&i| last_ok.is_none_or(|o| i > o))
         .map(|i| lines[i]);
 
-    if failures.len() < 3 {
+    if failures.len() < 2 {
         let last_progress = lines
             .iter()
             .rposition(|l| {
@@ -231,6 +228,15 @@ mod conformance_feedback_tests {
         assert!(f.contains("missing def get_metrics"));
         assert_eq!(f.matches("Defect ").count(), 1);
         assert!(f.contains("semicolons"));
+    }
+
+    #[test]
+    fn only_latest_conformance_failure_is_reported() {
+        let ev = "[WRITE_OK] a.py\n[WRITE_CONFORMANCE_FAILED] a.py: IndentationError on line 10\n[REPLACE_LINES_OK] a.py\n[WRITE_CONFORMANCE_FAILED] a.py: pytest check failed: AssertionError\n";
+        let f = conformance_feedback(ev);
+        assert!(f.contains("AssertionError"));
+        assert!(!f.contains("IndentationError"));
+        assert_eq!(f.matches("Defect ").count(), 1);
     }
 
     #[test]

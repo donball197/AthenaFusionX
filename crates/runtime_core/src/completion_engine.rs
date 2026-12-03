@@ -127,9 +127,7 @@ mod objective_classifier;
 pub(crate) use artifact_extractor::extract_required_artifact_paths;
 pub(crate) use command_parser::extract_required_command;
 pub(crate) use declared_criteria::extract_all_named_targets;
-use declared_criteria::{
-    declared_criteria_contract, detect_read_only, has_declared_bare_marker,
-};
+use declared_criteria::{declared_criteria_contract, detect_read_only, has_declared_bare_marker};
 pub(crate) use mission_scopes::MissionScopes;
 pub(crate) use objective_classifier::{
     any_word_unnegated, is_host_observation_objective, is_lineage_inherit_only_objective,
@@ -244,6 +242,21 @@ impl SubgoalCompletionEngine {
     ///
     /// Write/Patch conditions are deliberately excluded because this
     /// gate authorizes the transition INTO the output phase.
+    pub fn has_recon_conditions(contract: &SubgoalContract) -> bool {
+        contract.conditions.iter().any(|condition| {
+            !matches!(
+                condition,
+                CompletionCondition::WriteMarkerAcquired
+                    | CompletionCondition::PatchMarkerAcquired
+                    | CompletionCondition::PatchPathAcquired { .. }
+                    | CompletionCondition::WritePathAcquired { .. }
+                    | CompletionCondition::MinBeliefScore(_)
+                    | CompletionCondition::CommandMarkerAcquired
+                    | CompletionCondition::HaltDelivered
+            )
+        })
+    }
+
     pub fn reconnaissance_complete(
         contract: &SubgoalContract,
         local_evidence: &str,

@@ -100,7 +100,10 @@ impl CorticalLoop {
                         // retried until the turn budget is gone, so stop
                         // re-admitting the same command after 3 attempts.
                         if attempt_count >= 3
-                            && matches!(&action, AgentAction::ExecuteCommand { .. } | AgentAction::WriteFile { .. })
+                            && matches!(
+                                &action,
+                                AgentAction::ExecuteCommand { .. } | AgentAction::WriteFile { .. }
+                            )
                         {
                             self.log(format!(
                                 "\x1b[1;31m>> [ANTI-LOOP] Command [{}] already attempted {} times without satisfying its contract; vetoing further retries.\x1b[0m",
@@ -208,10 +211,9 @@ impl CorticalLoop {
                         "\x1b[1;36m>> [MIRROR] {} consecutive loop vetoes; requesting mirror delegation for `{}`.\x1b[0m",
                         stuck_count, target_art.path
                     ));
-                    session.local_evidence.push_str(&format!(
-                        "[MIRROR_DELEGATION_REQUESTED] {}\n",
-                        target_art.path
-                    ));
+                    session
+                        .local_evidence
+                        .push_str(&format!("[MIRROR_DELEGATION_REQUESTED] {}\n", target_art.path));
                     return AntiLoopOutcome::NeedsStrategize;
                 }
             }
@@ -223,10 +225,9 @@ impl CorticalLoop {
                         &session.local_evidence,
                         1.0,
                     );
-                let already_injected = crate::cortical::util::strip_read_bodies_for_markers(
-                    &session.local_evidence,
-                )
-                .contains("[STUCK_HALT_INJECTED]");
+                let already_injected =
+                    crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
+                        .contains("[STUCK_HALT_INJECTED]");
                 if recon_done && !already_injected {
                     self.log(
                         "\x1b[1;33m>> [STUCK NODE] Recon complete; injecting evidence-derived halt instead of failing.\x1b[0m"
@@ -296,7 +297,8 @@ fn is_state_sensitive(action: &AgentAction) -> bool {
 
 /// Number of physical mutation markers recorded so far in the session evidence.
 pub(crate) fn mutation_epoch(evidence: &str) -> usize {
-    evidence
+    let clean = crate::cortical::util::strip_read_bodies_for_markers(evidence);
+    clean
         .lines()
         .filter(|l| {
             l.trim_start()
@@ -305,7 +307,11 @@ pub(crate) fn mutation_epoch(evidence: &str) -> usize {
                 .map(|m| {
                     matches!(
                         m,
-                        "WRITE_OK" | "PATCH_FUNCTION_OK" | "DIFF_PATCH_OK" | "REPLACE_LINES_OK"
+                        "WRITE_OK"
+                            | "PATCH_FUNCTION_OK"
+                            | "DIFF_PATCH_OK"
+                            | "REPLACE_LINES_OK"
+                            | "WRITE_CONFORMANCE_FAILED"
                     ) || m.starts_with("ATOMIC_PATCH")
                         || m.starts_with("SYNTHESIZE")
                 })
@@ -500,9 +506,18 @@ fn is_retryable_rejected_halt(
     };
     // Skip the rejection line itself so its text cannot count as new evidence.
     let after = evidence[rej..].split_once('\n').map(|(_, rest)| rest).unwrap_or("");
-    ["[CMD_OK]", "[WRITE_OK]", "[READ_OK]", "[READ_CHUNK_OK]", "[READ_FUNCTION_OK]", "[SEARCH_CODE_OK]", "[SEARCH_CHECKED_OK]", "[TEST_OK]"]
-        .iter()
-        .any(|m| after.contains(m))
+    [
+        "[CMD_OK]",
+        "[WRITE_OK]",
+        "[READ_OK]",
+        "[READ_CHUNK_OK]",
+        "[READ_FUNCTION_OK]",
+        "[SEARCH_CODE_OK]",
+        "[SEARCH_CHECKED_OK]",
+        "[TEST_OK]",
+    ]
+    .iter()
+    .any(|m| after.contains(m))
 }
 
 #[cfg(test)]
@@ -548,7 +563,9 @@ mod halt_retry_tests {
 
     #[test]
     fn read_chunk_evidence_after_rejection_allows_retry() {
-        let ev = format!("{REJ}[READ_CHUNK_OK] File: src/lib.rs | Lines 1-50 of 100\nCONTENT:\nfn main() {{}}");
+        let ev = format!(
+            "{REJ}[READ_CHUNK_OK] File: src/lib.rs | Lines 1-50 of 100\nCONTENT:\nfn main() {{}}"
+        );
         assert!(is_retryable_rejected_halt(&halt(), 1, &ev));
     }
 

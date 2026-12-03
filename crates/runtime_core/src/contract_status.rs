@@ -95,9 +95,7 @@ fn action_would_satisfy(
         // which search_checked_satisfied() accepts as proof that
         // SearchCheckedAcquired{target:"<leaf>:<term>"} was checked.
         (A::SearchCode { .. }, C::SearchCheckedAcquired { target }) => {
-            crate::cortical::contract_advance::search_action_matches_target(
-                action, target,
-            )
+            crate::cortical::contract_advance::search_action_matches_target(action, target)
         }
         // Path-bound reads emit [READ_OK] / [READ_FUNCTION_OK] which
         // satisfies ReadPathAcquired{path}.
@@ -135,13 +133,9 @@ fn action_would_satisfy(
         (A::SynthesizeReport { output_path, .. }, C::WritePathAcquired { path: want }) => {
             crate::cortical::contract_advance::same_workspace_path(output_path, want)
         }
-        (A::AtomicPatch { patches, .. }, C::WritePathAcquired { path: want }) => {
-            patches.iter().any(|patch| {
-                crate::cortical::contract_advance::same_workspace_path(
-                    &patch.path, want,
-                )
-            })
-        }
+        (A::AtomicPatch { patches, .. }, C::WritePathAcquired { path: want }) => patches
+            .iter()
+            .any(|patch| crate::cortical::contract_advance::same_workspace_path(&patch.path, want)),
 
         // Any ExecuteCommand satisfies a bare command marker. The
         // stricter exact-command bypass at cortical_loop/critic.rs (REQUIRED-COMMAND BYPASS) fires earlier
@@ -161,7 +155,6 @@ fn action_would_satisfy(
         _ => false,
     }
 }
-
 
 #[cfg(test)]
 mod proposal_path_matching_tests {
@@ -207,9 +200,8 @@ mod proposal_path_matching_tests {
             _thought_process: None,
         };
 
-        let condition = CompletionCondition::WritePathAcquired {
-            path: "bins/other/src/target.rs".into(),
-        };
+        let condition =
+            CompletionCondition::WritePathAcquired { path: "bins/other/src/target.rs".into() };
 
         assert!(!action_would_satisfy(&action, &condition));
     }
@@ -273,9 +265,7 @@ mod command_execution_verified_advance_tests {
             _thought_process: None,
             confidence: 1.0,
         };
-        let cond = CompletionCondition::CommandExecutionVerified {
-            command: "pytest".into(),
-        };
+        let cond = CompletionCondition::CommandExecutionVerified { command: "pytest".into() };
         assert!(!action_would_satisfy(&action, &cond));
     }
 }

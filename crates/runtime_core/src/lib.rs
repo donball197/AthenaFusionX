@@ -1,4 +1,3 @@
-pub mod secrets_guard;
 pub mod agent_protocol;
 pub mod arbiter_agent;
 pub mod cli_utils;
@@ -40,6 +39,7 @@ pub mod proposal_sanitize;
 pub mod provider;
 pub mod router;
 pub mod runtime_metrics;
+pub mod secrets_guard;
 pub mod shared_state;
 pub mod sidecar_host;
 pub mod task_manager;
@@ -82,10 +82,10 @@ pub mod tools;
 pub use client::ApiClient;
 pub use config::NexusConfig;
 pub mod anti_loop;
-#[cfg(test)]
-mod forever_fix_dryrun;
 pub mod contract_status;
 pub mod epistemic_tuple;
+#[cfg(test)]
+mod forever_fix_dryrun;
 pub mod probabilistic_memory;
 pub mod sovereign_core;
 

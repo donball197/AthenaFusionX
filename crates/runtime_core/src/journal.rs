@@ -104,12 +104,7 @@ impl Journal {
         rec.prev_hash = self.prev_hash.clone();
         rec.seal();
         let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&self.path)?;
-        writeln!(
-            f,
-            "{}",
-            serde_json::to_string(&rec)
-                .map_err(|e| { std::io::Error::other(e) })?
-        )?;
+        writeln!(f, "{}", serde_json::to_string(&rec).map_err(|e| { std::io::Error::other(e) })?)?;
         self.prev_hash = rec.record_hash.clone();
         Ok(())
     }

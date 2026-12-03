@@ -77,12 +77,18 @@ impl CorticalLoop {
                 // producing the audit deliverable the contract itself demands.
                 let is_required_report_write = match &action {
                     AgentAction::WriteFile { _thought_process: None, path, .. }
-                    | AgentAction::SynthesizeReport { _thought_process: None, output_path: path, .. } => {
+                    | AgentAction::SynthesizeReport {
+                        _thought_process: None,
+                        output_path: path,
+                        ..
+                    } => {
                         let p = path.trim();
                         !p.ends_with(".rs")
-                            && session.contract.required_artifact_paths.iter().any(|a| {
-                                crate::evidence_paths::paths_equivalent(&a.path, p)
-                            })
+                            && session
+                                .contract
+                                .required_artifact_paths
+                                .iter()
+                                .any(|a| crate::evidence_paths::paths_equivalent(&a.path, p))
                     }
                     _ => false,
                 };
@@ -377,10 +383,7 @@ impl CorticalLoop {
             let objective = session.contract.objective.clone();
             let mut failures: Vec<String> = Vec::new();
             for p in mutation_paths.iter().filter(|p| {
-                p.ends_with(".py")
-                    || p.ends_with(".rs")
-                    || p.ends_with(".ts")
-                    || p.ends_with(".js")
+                p.ends_with(".py") || p.ends_with(".rs") || p.ends_with(".ts") || p.ends_with(".js")
             }) {
                 let content = match tokio::fs::read_to_string(p).await {
                     Ok(content) => content,
@@ -425,18 +428,15 @@ impl CorticalLoop {
                         ));
                     }
                     let lower = trimmed.to_ascii_lowercase();
-                    let todo_only = trimmed
-                        .lines()
-                        .filter(|l| !l.trim().is_empty())
-                        .all(|l| {
-                            let t = l.trim().to_ascii_lowercase();
-                            t.starts_with("// todo")
-                                || t.starts_with("# todo")
-                                || t.starts_with("/* todo")
-                                || t == "pass"
-                                || t.starts_with("unimplemented!")
-                                || t.starts_with("todo!")
-                        });
+                    let todo_only = trimmed.lines().filter(|l| !l.trim().is_empty()).all(|l| {
+                        let t = l.trim().to_ascii_lowercase();
+                        t.starts_with("// todo")
+                            || t.starts_with("# todo")
+                            || t.starts_with("/* todo")
+                            || t == "pass"
+                            || t.starts_with("unimplemented!")
+                            || t.starts_with("todo!")
+                    });
                     if todo_only && !trimmed.is_empty() {
                         defects.push(
                             "source deliverable is only TODO/unimplemented placeholders".into(),
@@ -452,10 +452,7 @@ impl CorticalLoop {
             // artifacts (.md files with END OF REPORT or .txt report files)
             // so fabricated citations, unverified absence claims, and thin
             // reports are caught at write time rather than at halt time.
-            for p in mutation_paths
-                .iter()
-                .filter(|p| p.ends_with(".md") || p.ends_with(".txt"))
-            {
+            for p in mutation_paths.iter().filter(|p| p.ends_with(".md") || p.ends_with(".txt")) {
                 let content = match tokio::fs::read_to_string(p).await {
                     Ok(content) => content,
                     Err(err) => {
@@ -474,10 +471,8 @@ impl CorticalLoop {
                     continue;
                 }
 
-                let report_defects = crate::cortical::halt_claims::halt_defects(
-                    &content,
-                    &session.local_evidence,
-                );
+                let report_defects =
+                    crate::cortical::halt_claims::halt_defects(&content, &session.local_evidence);
                 if !report_defects.is_empty() {
                     failures.push(format!(
                         "`{}`: report verification: {}",
@@ -498,10 +493,12 @@ impl CorticalLoop {
                         continue;
                     }
                     if let Ok(disk_content) = tokio::fs::read_to_string(path_part).await {
-                        let non_empty = disk_content.lines().filter(|l| !l.trim().is_empty()).count();
+                        let non_empty =
+                            disk_content.lines().filter(|l| !l.trim().is_empty()).count();
                         if non_empty >= 10 {
                             any_existing_multiline = true;
-                            let numbered = extract_numbered_failure_slices(&disk_content, fail, path_part);
+                            let numbered =
+                                extract_numbered_failure_slices(&disk_content, fail, path_part);
                             if !numbered.is_empty() {
                                 slice_blocks.push(format!(
                                     "[CONFORMANCE_FILE_SLICE] {}\n{}\n[END_CONFORMANCE_FILE_SLICE]",
@@ -542,8 +539,8 @@ impl CorticalLoop {
                             || line.contains("[WRITE_NOOP]")
                             || line.contains("[DIFF_PATCH_OK]")
                             || line.contains("[REPLACE_LINES_OK]"))
-                              && line.contains(path_part))
-                          || line.trim() == format!("[WRITE_ACCEPTED] {}", path_part);
+                            && line.contains(path_part))
+                            || line.trim() == format!("[WRITE_ACCEPTED] {}", path_part);
                         if !drop {
                             kept.push_str(line);
                             kept.push('\n');
@@ -586,7 +583,8 @@ impl CorticalLoop {
                         &strat_label,
                         crate::episodic::EpisodeOutcome::Stalled,
                         "cortical_loop",
-                    ).await;
+                    )
+                    .await;
                 }
                 let conformance_fails = session
                     .local_evidence
@@ -594,9 +592,9 @@ impl CorticalLoop {
                     .filter(|l| l.starts_with("[WRITE_CONFORMANCE_FAILED]"))
                     .count();
 
-                if conformance_fails >= 5 {
+                if conformance_fails >= 12 {
                     session.local_evidence.push_str(
-                        "[WRITE_CONFORMANCE_TERMINAL] Could not produce a conforming file after 5 attempts. No WRITE_OK or completion claim is authorized.\n",
+                        "[WRITE_CONFORMANCE_TERMINAL] Could not produce a conforming file after 12 attempts. No WRITE_OK or completion claim is authorized.\n",
                     );
                     return Ok(CortexState::Fail {
                         belief: 0.0,
@@ -670,8 +668,8 @@ impl CorticalLoop {
                     let mut kept = String::new();
                     for line in session.local_evidence.lines() {
                         let drop = ((line.contains("[WRITE_OK]") || line.contains("[WRITE_NOOP]"))
-                              && line.contains(p.as_str()))
-                          || line.trim() == format!("[WRITE_ACCEPTED] {}", p);
+                            && line.contains(p.as_str()))
+                            || line.trim() == format!("[WRITE_ACCEPTED] {}", p);
                         if !drop {
                             kept.push_str(line);
                             kept.push('\n');
@@ -750,17 +748,13 @@ impl CorticalLoop {
     }
 }
 
-
 fn extract_numbered_failure_slices(content: &str, details: &str, path: &str) -> String {
     let lines: Vec<&str> = content.lines().collect();
     if lines.is_empty() {
         return String::new();
     }
     let total = lines.len();
-    let basename = std::path::Path::new(path)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or(path);
+    let basename = std::path::Path::new(path).file_name().and_then(|s| s.to_str()).unwrap_or(path);
     let mut hit_lines: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
 
     for raw_line in details.lines() {
@@ -777,19 +771,45 @@ fn extract_numbered_failure_slices(content: &str, details: &str, path: &str) -> 
             }
             search_from += rel_idx + basename.len();
         }
-        if let Some(pos) = raw_line.find("line ") {
-            let digits: String = raw_line[pos + 5..]
-                .chars()
-                .take_while(|c| c.is_ascii_digit())
-                .collect();
+        let mut line_from = 0;
+        while let Some(rel) = raw_line[line_from..].find("line ") {
+            let pos = line_from + rel + 5;
+            let digits: String =
+                raw_line[pos..].chars().take_while(|c| c.is_ascii_digit()).collect();
             if let Ok(ln) = digits.parse::<usize>() {
                 if ln >= 1 && ln <= total {
                     hit_lines.insert(ln);
                 }
             }
+            line_from = pos;
         }
         if hit_lines.len() >= 5 {
             break;
+        }
+    }
+
+    if hit_lines.is_empty() {
+        for seg in details.split('|') {
+            let needle = seg.trim();
+            if needle.len() < 12
+                || needle.starts_with("^^^")
+                || needle.contains("SyntaxError:")
+                || needle.contains("IndentationError:")
+                || needle.contains("pytest check failed:")
+            {
+                continue;
+            }
+            for (idx, line) in lines.iter().enumerate() {
+                if line.contains(needle) {
+                    hit_lines.insert(idx + 1);
+                    if hit_lines.len() >= 5 {
+                        break;
+                    }
+                }
+            }
+            if hit_lines.len() >= 5 {
+                break;
+            }
         }
     }
 

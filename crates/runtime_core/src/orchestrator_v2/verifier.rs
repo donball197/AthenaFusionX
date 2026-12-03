@@ -135,11 +135,10 @@ impl Verifier {
                 continue;
             }
 
-            if trimmed.starts_with(END)
-                && in_lineage {
-                    in_lineage = false;
-                    continue;
-                }
+            if trimmed.starts_with(END) && in_lineage {
+                in_lineage = false;
+                continue;
+            }
 
             if !in_lineage {
                 own.push(line);

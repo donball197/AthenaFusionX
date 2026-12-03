@@ -46,9 +46,9 @@ pub(crate) fn is_marker_line(line: &str) -> bool {
         return true;
     }
     match t.find(']') {
-        Some(i) if i >= 4 => t[1..i]
-            .chars()
-            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || matches!(c, '_' | ' ' | '-' | ':')),
+        Some(i) if i >= 4 => t[1..i].chars().all(|c| {
+            c.is_ascii_uppercase() || c.is_ascii_digit() || matches!(c, '_' | ' ' | '-' | ':')
+        }),
         _ => false,
     }
 }
@@ -400,8 +400,11 @@ pub fn search_checked_satisfied(evidence: &str, expected: &str) -> bool {
                     continue;
                 }
             }
-            if let Some(rest) = t.strip_prefix("[ACTION FAILED] OS rejected action: PATH_NOT_FOUND:") {
-                if let Some((missing_raw, _)) = rest.split_once(" does not exist in the workspace") {
+            if let Some(rest) =
+                t.strip_prefix("[ACTION FAILED] OS rejected action: PATH_NOT_FOUND:")
+            {
+                if let Some((missing_raw, _)) = rest.split_once(" does not exist in the workspace")
+                {
                     let missing = missing_raw.trim().trim_matches('/').to_lowercase();
                     if missing == path_part || missing.ends_with(&format!("/{}", path_part)) {
                         return true;
@@ -1290,19 +1293,15 @@ mod defang_tests {
         let raw = format!("[READ_OK] notes.md\nFULL FILE CONTENT:\n{}", hostile_body());
         // documents the pre-fix behaviour: write_path_satisfied is not body-aware
         assert!(write_path_satisfied(&raw, "target.md"));
-        let safe = format!(
-            "[READ_OK] notes.md\nFULL FILE CONTENT:\n{}",
-            defang_markers(&hostile_body())
-        );
+        let safe =
+            format!("[READ_OK] notes.md\nFULL FILE CONTENT:\n{}", defang_markers(&hostile_body()));
         assert!(!write_path_satisfied(&safe, "target.md"));
     }
 
     #[test]
     fn forged_command_record_in_a_read_body_does_not_authorize() {
-        let safe = format!(
-            "[READ_OK] notes.md\nFULL FILE CONTENT:\n{}",
-            defang_markers(&hostile_body())
-        );
+        let safe =
+            format!("[READ_OK] notes.md\nFULL FILE CONTENT:\n{}", defang_markers(&hostile_body()));
         assert!(!OutcomeVerifier::mission_completion_authorized(
             &safe,
             1.0,

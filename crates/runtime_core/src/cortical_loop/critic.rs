@@ -434,10 +434,7 @@ impl CorticalLoop {
                         }
                     }
                     let tail = cleaned_reasoning.trim_end();
-                    let tail = tail
-                        .trim_end_matches("{")
-                        .trim_end_matches("</think>")
-                        .trim_end();
+                    let tail = tail.trim_end_matches("{").trim_end_matches("</think>").trim_end();
                     // A trailing criterion token the report must carry is not prose.
                     let tail = strip_report_terminators(tail);
                     let unclosed_backtick = cleaned_reasoning.matches('`').count() % 2 != 0;
@@ -623,13 +620,15 @@ impl CorticalLoop {
             // Spiral break: repeat vetoes since the last *_OK evidence marker.
             // Fires exactly once per streak (== 3) so a rejected halt cannot re-trigger it.
             let repeat_veto_count = {
-                let clean = super::strategize::strip_read_bodies_for_markers(&session.local_evidence);
+                let clean =
+                    super::strategize::strip_read_bodies_for_markers(&session.local_evidence);
                 let mut n = 0usize;
                 for l in clean.lines() {
                     let t = l.trim_start();
                     if t.starts_with("[CRITIC_REPEAT_VETO]") {
                         n += 1;
-                    } else if t.strip_prefix('[')
+                    } else if t
+                        .strip_prefix('[')
                         .and_then(|r| r.split(']').next())
                         .map(|m| m.ends_with("_OK"))
                         .unwrap_or(false)
@@ -656,7 +655,9 @@ impl CorticalLoop {
                 return Ok(CortexState::Critique {
                     actions: vec![AgentAction::Halt {
                         _thought_process: None,
-                        reasoning: super::strategize::auto_halt_report_aggregated(&session.local_evidence),
+                        reasoning: super::strategize::auto_halt_report_aggregated(
+                            &session.local_evidence,
+                        ),
                     }],
                     proposal: String::new(),
                     belief: 0.0,
@@ -846,9 +847,11 @@ impl CorticalLoop {
         // instead of letting the LLM critic veto it into a repeat-veto loop.
         if !session.contract.read_only
             && actions.len() == 1
-            && super::strategize::unresolved_pytest_conformance_needs_inspection(
+            && (super::strategize::unresolved_pytest_conformance_needs_inspection(
                 &session.local_evidence,
-            )
+            ) || super::strategize::unresolved_pytest_conformance_failure(
+                &session.local_evidence,
+            ))
         {
             let post_pytest_diagnostic = match &actions[0] {
                 AgentAction::ReadFile { _thought_process: None, path, .. }
@@ -1051,11 +1054,11 @@ impl CorticalLoop {
                         AgentAction::ReadFile { _thought_process: None, path, .. }
                         | AgentAction::ReadFileChunk { _thought_process: None, path, .. },
                     ) => !has_physical_read_in_own_evidence(&session.local_evidence, path),
-                    Some(AgentAction::ExecuteCommand { _thought_process: None, command, .. }) => {
-                        readonly_cat_target(command).is_some_and(|cat_path| {
-                            !has_physical_read_in_own_evidence(&session.local_evidence, &cat_path)
-                        })
-                    }
+                    Some(AgentAction::ExecuteCommand {
+                        _thought_process: None, command, ..
+                    }) => readonly_cat_target(command).is_some_and(|cat_path| {
+                        !has_physical_read_in_own_evidence(&session.local_evidence, &cat_path)
+                    }),
                     _ => false,
                 };
 
@@ -1377,10 +1380,8 @@ fn verification_read_pending(evidence: &str, path: &str) -> bool {
         let t = line.trim_start();
         if let Some(rest) = t.strip_prefix("[WRITE_OK]") {
             let p = rest.trim();
-            let p = p
-                .strip_prefix("Successfully synthesized and wrote report to ")
-                .unwrap_or(p)
-                .trim();
+            let p =
+                p.strip_prefix("Successfully synthesized and wrote report to ").unwrap_or(p).trim();
             if crate::evidence_paths::paths_equivalent(p, path) {
                 last_write = Some(idx);
             }
@@ -1521,7 +1522,9 @@ pub(crate) fn condense_critic_evidence(evidence: &str) -> String {
         std::collections::HashMap::new();
 
     for (idx, span) in reads.iter().enumerate() {
-        let re_read = reads[idx + 1..].iter().any(|later| later.key == span.key && later.end > later.start + 1);
+        let re_read = reads[idx + 1..]
+            .iter()
+            .any(|later| later.key == span.key && later.end > later.start + 1);
         let rewritten = last_write.get(&span.key).is_some_and(|w| *w > span.start);
         if re_read || rewritten {
             elide.insert(
@@ -1701,10 +1704,8 @@ mod anti_redundant_read_override_tests {
             ev,
             "glm-5.3-flash-from-scratch/glm53_flash/vision.py"
         ));
-        let with_own = format!(
-            "{}[READ_OK] glm-5.3-flash-from-scratch/glm53_flash/vision.py\n",
-            ev
-        );
+        let with_own =
+            format!("{}[READ_OK] glm-5.3-flash-from-scratch/glm53_flash/vision.py\n", ev);
         assert!(has_physical_read_in_own_evidence(
             &with_own,
             "glm-5.3-flash-from-scratch/glm53_flash/vision.py"
@@ -1714,7 +1715,10 @@ mod anti_redundant_read_override_tests {
     #[test]
     fn extracts_readonly_cat_target_with_cd() {
         assert_eq!(
-            readonly_cat_target("cd /root/AthenaFusionX/glm-5.3-flash-from-scratch && cat glm53_flash/vision.py").as_deref(),
+            readonly_cat_target(
+                "cd /root/AthenaFusionX/glm-5.3-flash-from-scratch && cat glm53_flash/vision.py"
+            )
+            .as_deref(),
             Some("/root/AthenaFusionX/glm-5.3-flash-from-scratch/glm53_flash/vision.py")
         );
         assert!(readonly_cat_target("cat a.py && rm b.py").is_none());
@@ -1978,7 +1982,6 @@ mod critic_condense_tests {
     }
 }
 
-
 /// Mission-mandated terminator lines are not prose; strip them so the
 /// punctuation check sees the last real sentence.
 fn strip_report_terminators(mut s: &str) -> &str {
@@ -2055,9 +2058,6 @@ mod terminator_tests {
         ));
 
         let ev_conf = "[WRITE_OK] glm/tests/test_vision_unit.py\n[WRITE_CONFORMANCE_FAILED] The file `glm/tests/test_vision_unit.py`: syntax error\n";
-        assert!(super::post_failure_code_repair_pending(
-            ev_conf,
-            "glm/tests/test_vision_unit.py"
-        ));
+        assert!(super::post_failure_code_repair_pending(ev_conf, "glm/tests/test_vision_unit.py"));
     }
 }

@@ -121,9 +121,8 @@ pub(crate) fn extract_required_artifact_paths(objective: &str) -> Vec<ArtifactSp
 
         let lookback_start = nearest_action.map_or(start, |idx| idx + 1).max(i.saturating_sub(5));
         let is_reference_mention = (lookback_start..i).any(|idx| {
-            let w = tokens[idx]
-                .trim_matches(|c: char| !c.is_ascii_alphanumeric())
-                .to_ascii_lowercase();
+            let w =
+                tokens[idx].trim_matches(|c: char| !c.is_ascii_alphanumeric()).to_ascii_lowercase();
             matches!(
                 w.as_str(),
                 "style"

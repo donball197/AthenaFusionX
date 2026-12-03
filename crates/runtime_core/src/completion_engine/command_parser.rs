@@ -23,9 +23,7 @@ pub(crate) fn extract_required_command(objective: &str) -> Option<String> {
         // 1. Backtick-delimited command on the same line/clause as "command".
         if let Some(start) = after.find('`') {
             let between = &after[..start];
-            if between.chars().count() <= 100
-                && !between.contains(". ")
-                && !between.contains('\n')
+            if between.chars().count() <= 100 && !between.contains(". ") && !between.contains('\n')
             {
                 let remainder = &after[start + 1..];
                 if let Some(close) = remainder.find('`') {
@@ -366,4 +364,3 @@ fn truncate_at_unquoted_stopper(line: &str, stoppers: &[&str]) -> String {
     }
     line.to_string()
 }
-

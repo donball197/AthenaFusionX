@@ -164,9 +164,8 @@ impl EpistemicEngine {
                             None
                         };
                         if let Some(tc) = thinking_cfg {
-                            if let Some(gen) = p
-                                .pointer_mut("/generationConfig")
-                                .and_then(|v| v.as_object_mut())
+                            if let Some(gen) =
+                                p.pointer_mut("/generationConfig").and_then(|v| v.as_object_mut())
                             {
                                 gen.entry("thinkingConfig").or_insert(tc);
                             } else if let Some(obj) = p.as_object_mut() {
@@ -177,9 +176,8 @@ impl EpistemicEngine {
                             }
                         }
                         if let Some(override_tokens) = max_tokens_override {
-                            if let Some(gen) = p
-                                .pointer_mut("/generationConfig")
-                                .and_then(|v| v.as_object_mut())
+                            if let Some(gen) =
+                                p.pointer_mut("/generationConfig").and_then(|v| v.as_object_mut())
                             {
                                 gen.insert(
                                     "maxOutputTokens".into(),
@@ -208,15 +206,15 @@ impl EpistemicEngine {
                         });
                         let ep_lower = model_endpoint.to_ascii_lowercase();
                         let effective_max_tokens = (if ep_lower.contains("nemotron-3-ultra")
-                                || ep_lower.contains("nemotron-3.5")
-                                || ep_lower.contains("laguna")
-                                || (model_endpoint.contains("Beam") && retries >= 1)
-                            {
-                                requested_max_tokens.max(16384)
-                            } else {
-                                requested_max_tokens
-                            })
-                            .saturating_mul(2u64.pow(retries.min(3) as u32));
+                            || ep_lower.contains("nemotron-3.5")
+                            || ep_lower.contains("laguna")
+                            || (model_endpoint.contains("Beam") && retries >= 1)
+                        {
+                            requested_max_tokens.max(16384)
+                        } else {
+                            requested_max_tokens
+                        })
+                        .saturating_mul(2u64.pow(retries.min(3) as u32));
 
                         let mut p = serde_json::json!({
                             "model": model_endpoint,
@@ -282,7 +280,9 @@ impl EpistemicEngine {
                         // use top-level reasoning_effort="low" (without enable_thinking:false,
                         // which strips reasoning_content to 0 tokens); others use template kwargs.
                         if resolved.provider_name == "nvidia" {
-                            if ep_lower.starts_with("z-ai/") || ep_lower.contains("nemotron-3-ultra") {
+                            if ep_lower.starts_with("z-ai/")
+                                || ep_lower.contains("nemotron-3-ultra")
+                            {
                                 p["reasoning_effort"] = serde_json::json!("low");
                             } else {
                                 p["reasoning_effort"] = serde_json::json!("low");
@@ -675,25 +675,20 @@ impl EpistemicEngine {
         };
 
         let starts_grep_cmd = |line: &str| {
-            line.trim_start()
-                .strip_prefix("[CMD_OK] Command: ")
-                .is_some_and(|cmd| {
-                    cmd.split(['|', '&', ';']).any(|seg| {
-                        let mut toks = seg.split_whitespace();
+            line.trim_start().strip_prefix("[CMD_OK] Command: ").is_some_and(|cmd| {
+                cmd.split(['|', '&', ';']).any(|seg| {
+                    let mut toks = seg.split_whitespace();
 
-                        matches!(toks.next(), Some("grep") | Some("rg"))
-                            && toks.any(|f| {
-                                f == "--line-number"
-                                    || (f.starts_with('-')
-                                        && !f.starts_with("--")
-                                        && f.contains('n'))
-                            })
-                    })
+                    matches!(toks.next(), Some("grep") | Some("rg"))
+                        && toks.any(|f| {
+                            f == "--line-number"
+                                || (f.starts_with('-') && !f.starts_with("--") && f.contains('n'))
+                        })
                 })
+            })
         };
 
-        let starts_pinned_region =
-            |line: &str| starts_read_region(line) || starts_grep_cmd(line);
+        let starts_pinned_region = |line: &str| starts_read_region(line) || starts_grep_cmd(line);
 
         let ends_region = |line: &str| {
             const ENDERS: &[&str] = &[
@@ -719,8 +714,7 @@ impl EpistemicEngine {
 
             let t = line.trim_start();
 
-            ENDERS.iter().any(|m| t.starts_with(m))
-                && !starts_pinned_region(t)
+            ENDERS.iter().any(|m| t.starts_with(m)) && !starts_pinned_region(t)
         };
 
         enum Seg {
@@ -739,9 +733,7 @@ impl EpistemicEngine {
                 while i < lines.len() {
                     let cur = lines[i];
 
-                    if !region.is_empty()
-                        && (ends_region(cur) || starts_pinned_region(cur))
-                    {
+                    if !region.is_empty() && (ends_region(cur) || starts_pinned_region(cur)) {
                         break;
                     }
 
@@ -1230,7 +1222,8 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
             crate::cortical_loop::strategize::unresolved_pytest_conformance_needs_inspection(
                 evidence_so_far,
             ) || strategy.contains("read_file/search_code");
-        let phase = if needs_pytest_inspection || strategy.starts_with("surgical_edit_or_inspect:") {
+        let phase = if needs_pytest_inspection || strategy.starts_with("surgical_edit_or_inspect:")
+        {
             crate::tools::schema::CognitivePhase::All
         } else if strategy.starts_with("write_file:")
             || strategy.starts_with("edit_or_write:")
@@ -1739,11 +1732,8 @@ OUTPUT ONLY VALID JSON: {{"critique": "", "confidence_modifier": <float from
     fn truncate_evidence_for_evaluator(action: &str, evidence: &str) -> String {
         let is_halt = action.trim_start().eq_ignore_ascii_case("halt")
             || evidence.trim_start().starts_with("[HALT]");
-        let (max_chars, head_chars, tail_chars) = if is_halt {
-            (12_000, 6_000, 6_000)
-        } else {
-            (2_500, 1_000, 1_500)
-        };
+        let (max_chars, head_chars, tail_chars) =
+            if is_halt { (12_000, 6_000, 6_000) } else { (2_500, 1_000, 1_500) };
         let n = evidence.chars().count();
         if n <= max_chars {
             evidence.to_string()
@@ -1913,9 +1903,9 @@ OUTPUT ONLY VALID JSON matching this schema:
         for (attempt_idx, slice) in attempt_slices.into_iter().enumerate() {
             text = Self::safe_api_call(client, api_key, slice, &payload).await?;
             stripped = Self::strip_thought_tags(&text);
-            if serde_json::from_str::<serde_json::Value>(extract_json_block(&sanitize_json_escapes(
-                &stripped,
-            )))
+            if serde_json::from_str::<serde_json::Value>(extract_json_block(
+                &sanitize_json_escapes(&stripped),
+            ))
             .is_ok()
             {
                 break;
@@ -2244,9 +2234,7 @@ NODE COMPLETION RULE: Every mandatory criterion must be physically evidenced."#;
         assert!(!visible.contains("Missing reads."));
         assert!(visible.contains("[READ_OK] anti_loop.rs"));
         assert!(visible.contains("pub fn keep_me() {}"));
-        assert!(visible.contains(
-            "[CMD_OK] this_is_source_text_not_a_command_marker"
-        ));
+        assert!(visible.contains("[CMD_OK] this_is_source_text_not_a_command_marker"));
         assert!(visible.contains("42: pub fn foo() {}"));
 
         let veto_gap = concat!(
@@ -2278,14 +2266,10 @@ NODE COMPLETION RULE: Every mandatory criterion must be physically evidenced."#;
             "fn other() {}\n",
         );
 
-        let noise = (0..120)
-            .map(|i| format!("noise {}", i))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let noise = (0..120).map(|i| format!("noise {}", i)).collect::<Vec<_>>().join("\n");
 
         let big = format!("head\n{cmd}{noise}\ntail");
-        let windowed =
-            EpistemicEngine::compress_preserving_reads(&big, 32, 32);
+        let windowed = EpistemicEngine::compress_preserving_reads(&big, 32, 32);
 
         assert!(
             windowed.contains("crates/a.rs:17: pub fn foo() {}"),

@@ -29,12 +29,10 @@ pub fn is_secret_path(path: &str) -> bool {
         return true;
     }
     if let Some(rest) = base.strip_prefix(".env.") {
-        const TEMPLATE_KINDS: &[&str] = &[
-            "example", "sample", "template", "dist", "defaults", "test", "tests", "ci",
-        ];
-        let is_template = TEMPLATE_KINDS
-            .iter()
-            .any(|k| rest == *k || rest.starts_with(&format!("{}.", k)));
+        const TEMPLATE_KINDS: &[&str] =
+            &["example", "sample", "template", "dist", "defaults", "test", "tests", "ci"];
+        let is_template =
+            TEMPLATE_KINDS.iter().any(|k| rest == *k || rest.starts_with(&format!("{}.", k)));
         if !is_template {
             return true;
         }

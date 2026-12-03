@@ -1,4 +1,3 @@
-
 #[test]
 fn residual_command_marker_does_not_block_recon_for_write_phase() {
     use crate::completion_engine::{

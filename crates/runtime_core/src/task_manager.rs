@@ -133,7 +133,9 @@ async fn send_task_inner(
             .into_iter()
             .map(|a| a.path)
             .collect();
-    for extra in crate::orchestrator_v2::planner::extract_write_targets_from_directive(raw_directive) {
+    for extra in
+        crate::orchestrator_v2::planner::extract_write_targets_from_directive(raw_directive)
+    {
         if !expected_paths.iter().any(|p| p == &extra) {
             expected_paths.push(extra);
         }

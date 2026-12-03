@@ -73,10 +73,8 @@ pub fn store_episode(episode: &Episode) {
     }
     let json = serde_json::to_string(episode).unwrap_or_default();
     use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(EPISODE_STORE_PATH)
+    if let Ok(mut f) =
+        std::fs::OpenOptions::new().create(true).append(true).open(EPISODE_STORE_PATH)
     {
         let _ = writeln!(f, "{}", json);
     }
@@ -100,7 +98,8 @@ pub async fn record_outcome(
             Ok(val) => val["data"][0]["embedding"]
                 .as_array()
                 .map(|a| {
-                    let raw: Vec<f32> = a.iter().filter_map(|v| v.as_f64().map(|f| f as f32)).collect();
+                    let raw: Vec<f32> =
+                        a.iter().filter_map(|v| v.as_f64().map(|f| f as f32)).collect();
                     l2_normalize(raw)
                 })
                 .unwrap_or_default(),
