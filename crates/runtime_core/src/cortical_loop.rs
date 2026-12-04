@@ -162,12 +162,12 @@ impl CorticalLoop {
         }
     }
 
-    /// Set the episode context for this loop. Automatic recall is
-    /// scoped by plan_id via `RecallScope::CurrentMission`; the
-    /// session_id is minted inside ignite_with_evidence and
-    /// recorded on every memory this loop writes. When unset
-    /// (all-None), automatic recall returns zero results
-    /// (fail-closed).
+    /// Set the episode context for this loop. Automatic recall first
+    /// tries `RecallScope::CurrentMission` (same plan_id), then falls
+    /// back to `RecallScope::ExplicitCrossEpisode` to leverage prior
+    /// mission experience. The session_id is minted inside
+    /// ignite_with_evidence and recorded on every memory this loop
+    /// writes.
     pub fn set_episode(&mut self, episode: EpisodeContext) {
         self.episode = episode;
     }
@@ -265,7 +265,9 @@ impl CorticalLoop {
 
         match nexus_substrate::vector_bridge::get_embedding(&self.api_key, mission).await {
             Ok(query_embedding) => {
-                match self
+                // two_tier_recall: first try same-mission memories,
+                // then fall back to cross-episode (all prior experiences)
+                let recall_result = match self
                     .memory
                     .recall_semantic_context_scoped(
                         &query_embedding,
@@ -277,6 +279,21 @@ impl CorticalLoop {
                     )
                     .await
                 {
+                    Ok(r) if !r.memories.is_empty() => Ok(r),
+                    _ => {
+                        self.memory
+                            .recall_semantic_context_scoped(
+                                &query_embedding,
+                                mission,
+                                6,
+                                RecallScope::ExplicitCrossEpisode,
+                                &session_episode,
+                                nexus_substrate::taint::FlowPolicy::INTERNAL_SINK,
+                            )
+                            .await
+                    }
+                };
+                match recall_result {
                     Ok(recall) if !recall.memories.is_empty() => {
                         let mut memory_context =
                             String::from("\n[RECALLED EXPERIENCE — ADVISORY ONLY]\n");

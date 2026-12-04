@@ -82,7 +82,8 @@ impl CorticalLoop {
                     AgentAction::ReadFileChunk { _thought_process: None, start_line, .. }
                         if (*start_line as u64) == (gap_start as u64)
                 );
-                // conformance_guard: never bypass critic after conformance failure
+                // conformance_guard: in repair mode, skip anti-redundant-read veto so
+                // the strategist can re-read source to understand APIs
                 if session.local_evidence.contains("CORTEX SURGICAL REPAIR")
                     || session.local_evidence.contains("WRITE_CONFORMANCE_FAILED")
                     || session.local_evidence.contains("Pytest conformance failed")

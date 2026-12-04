@@ -168,6 +168,24 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use uuid::Uuid;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum CognitivePhase {
+    Recon,
+    DeliverableWrite,
+    SurgicalRepair,
+    SynthesisHalt,
+}
+
+impl Default for CognitivePhase {
+    fn default() -> Self { CognitivePhase::Recon }
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct EvidenceLog {
+    pub events: Vec<String>,
+}
+
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EpistemicSession {
     pub session_id: Uuid,
@@ -208,6 +226,12 @@ pub struct EpistemicSession {
     /// cycle that is producing fresh reconnaissance.
     #[serde(skip)]
     pub last_critic_rejected_at_evidence_len: Option<usize>,
+    pub phase: CognitivePhase,
+    pub active_strategy: Option<String>,
+    pub conformance_passed: bool,
+    pub repair_attempt_count: u32,
+    pub last_conformance_result: Option<String>,
+    pub evidence_log: EvidenceLog,
 }
 
 impl EpistemicSession {
@@ -239,6 +263,12 @@ impl EpistemicSession {
             tuples: Vec::new(),
             last_critic_rejected_actions: None,
             last_critic_rejected_at_evidence_len: None,
+            phase: CognitivePhase::default(),
+            active_strategy: None,
+            conformance_passed: false,
+            repair_attempt_count: 0,
+            last_conformance_result: None,
+            evidence_log: EvidenceLog::default(),
         }
     }
 
