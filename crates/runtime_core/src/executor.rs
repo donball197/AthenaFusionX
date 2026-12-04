@@ -1659,7 +1659,7 @@ async fn py_syntax_error_for_edit(code: &str) -> Option<String> {
     let mut child = tokio::process::Command::new("python3")
         .args([
             "-c",
-            "import ast,sys\ntry:\n    ast.parse(sys.stdin.read())\nexcept SyntaxError as e:\n    print(f'{e.msg} at line {e.lineno}: {e.text}')\n    sys.exit(1)",
+            "import ast,sys\ntry:\n    compile(sys.stdin.read(), '<edit>', 'exec')\nexcept SyntaxError as e:\n    print(f'{e.msg} at line {e.lineno}: {e.text}')\n    sys.exit(1)",
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1674,5 +1674,18 @@ async fn py_syntax_error_for_edit(code: &str) -> Option<String> {
         None
     } else {
         Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+}
+
+#[cfg(test)]
+mod edit_gate_tests {
+    #[test]
+    fn edit_gate_rejects_broken_and_accepts_valid_python() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        assert!(rt.block_on(super::py_syntax_error_for_edit("def broken(: pass\n")).is_some());
+        assert!(rt
+            .block_on(super::py_syntax_error_for_edit("x = 1\nfrom __future__ import annotations\n"))
+            .is_some());
+        assert!(rt.block_on(super::py_syntax_error_for_edit("def ok():\n    return 1\n")).is_none());
     }
 }
