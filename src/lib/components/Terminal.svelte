@@ -1,4 +1,7 @@
 <script>
+    // ════════════════════════════════════════════════════════════
+    //  Terminal — Live log feed + directive input
+    // ════════════════════════════════════════════════════════════
     import { terminalState } from '$lib/core/store.svelte.js';
     import { tick } from 'svelte';
 
@@ -79,7 +82,7 @@
         {/if}
 
         {#if terminalState.logs.length === 0 && !terminalState.buffers?.GHOST_CORTEX}
-            <div class="term-idle">── NEXUS TERMINAL READY ── type a directive below ──</div>
+            <div class="term-idle">── ATHENAFUSIONX TERMINAL READY ── type a directive below ──</div>
         {/if}
     </div>
 
@@ -89,7 +92,7 @@
             bind:value={inputVal}
             onkeydown={onKey}
             class="term-inp"
-            placeholder="send directive to NEXUS..."
+            placeholder="send directive to AthenaFusionX..."
             autocomplete="off"
             spellcheck="false"
         />
@@ -99,7 +102,6 @@
 
 <style>
     .term-root { display:flex; flex-direction:column; height:100%; background:#000; font-family:'JetBrains Mono',monospace; }
-
     .term-hdr {
         flex:none; display:flex; align-items:center; gap:8px;
         height:26px; padding:0 10px;
@@ -114,11 +116,9 @@
     .term-actions { display:flex; gap:4px; }
     .t-btn { background:transparent; border:1px solid rgba(0,255,255,.1); color:rgba(0,255,255,.3); font-size:8px; padding:2px 7px; cursor:pointer; font-family:'JetBrains Mono',monospace; transition:all .12s; }
     .t-btn:hover { color:#22d3ee; border-color:rgba(0,255,255,.3); }
-
     .term-output { flex:1; overflow-y:auto; padding:8px 10px; }
     .term-output::-webkit-scrollbar { width:3px; }
     .term-output::-webkit-scrollbar-thumb { background:#1e3a4a; }
-
     .log-row { display:flex; gap:8px; padding:1px 0; font-size:10px; line-height:1.5; }
     .log-ts { flex:none; color:rgba(255,255,255,.18); font-size:9px; }
     .log-msg { flex:1; word-break:break-word; white-space:pre-wrap; }
@@ -142,9 +142,7 @@
     .ghost-txt { font-size:11px; color:#94a3b8; white-space:pre-wrap; }
     .cursor { color:#22d3ee; animation:blink .6s step-end infinite; }
     @keyframes blink { 0%,100%{opacity:1;} 50%{opacity:0;} }
-
     .term-idle { font-size:9px; color:rgba(0,255,255,.12); padding:14px 0; text-align:center; letter-spacing:.08em; }
-
     .term-inp-row {
         flex:none; display:flex; align-items:center; gap:6px;
         padding:6px 10px; border-top:1px solid rgba(0,255,255,.05);

@@ -1,17 +1,20 @@
 <script>
-    import { terminalState, layout, wsState } from '$lib/core/store.svelte.js';
+    // ════════════════════════════════════════════════════════════
+    //  GhostBlade — Right panel AI cortex + directive console
+    // ════════════════════════════════════════════════════════════
+    import { terminalState, layout, wsState, cortexState } from '$lib/core/store.svelte.js';
 
     let directive = $state('');
     let sending   = $state(false);
     let resonance = $state(0.5);
 
     const QUICK = [
-        { label: 'CARGO CHECK', d: 'run cargo check and show all errors' },
-        { label: 'NPM BUILD',   d: 'run npm run build in the ui directory' },
-        { label: 'AUDIT SRC',   d: 'audit all source files for security vulnerabilities' },
-        { label: 'SCAN TODOS',  d: 'find all TODO FIXME HACK and SUTURE comments' },
-        { label: 'LIST MEM',    d: 'list the 10 most recent memory strands' },
-        { label: 'LIST VAULT',  d: 'list all lazarus vault snapshots' },
+        { label: 'SUBSTRATE CHECK', d: 'inspect workspace files and report current system health' },
+        { label: 'LIST MEMORIES',   d: 'list the 10 most recent memory strands' },
+        { label: 'AUDIT SRC',       d: 'audit workspace source files for security vulnerabilities' },
+        { label: 'LAZARUS VAULT',   d: 'list all lazarus vault snapshots and their hashes' },
+        { label: 'SNAPSHOT MAIN',   d: 'take a lazarus snapshot of server.ts tagged manual' },
+        { label: 'SYSTEM VITALS',   d: 'analyze live CPU, RAM, and thermal substrate metrics' },
     ];
 
     async function fire() {
@@ -25,7 +28,7 @@
             await fetch('/api/task', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ directive: d })
+                body: JSON.stringify({ directive: d, model: cortexState.activeModel })
             });
         } catch(e) {
             terminalState.isGhostTyping = false;
@@ -44,7 +47,7 @@
     <div class="ghost-hdr">
         <div class="ghost-brand">
             <span class="ghost-icon">◈</span>
-            <span class="ghost-name">GHOST_CORTEX</span>
+            <span class="ghost-name">ATHENA_CORTEX</span>
         </div>
         <button class="ghost-close" onclick={() => layout.ghostVisible = false} title="Hide">×</button>
     </div>
@@ -134,7 +137,6 @@
         background: #03000f; border-left: 1px solid rgba(167,139,250,.12);
         overflow: hidden;
     }
-
     .ghost-hdr {
         flex: none; display: flex; align-items: center;
         height: 38px; padding: 0 10px;
@@ -167,7 +169,6 @@
     .stream-text { font-size: 10.5px; color: #c4b5fd; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
     .stream-cur { color: #a78bfa; animation: blink .6s step-end infinite; }
     @keyframes blink { 0%,100%{opacity:1;} 50%{opacity:0;} }
-
     .thinking { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 20px 0; }
     .think-dots { display: flex; gap: 5px; }
     .think-dots span { width: 6px; height: 6px; border-radius: 50%; background: #a78bfa; animation: td 1.2s infinite; }
@@ -175,7 +176,6 @@
     .think-dots span:nth-child(3) { animation-delay:.4s; }
     @keyframes td { 0%,80%,100%{opacity:.2;} 40%{opacity:1;} }
     .think-lbl { font-size: 8px; color: rgba(167,139,250,.3); letter-spacing: .15em; }
-
     .idle-state { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 20px 0; }
     .idle-icon  { font-size: 28px; color: rgba(167,139,250,.2); }
     .idle-title { font-size: 9px; font-weight: 900; color: rgba(167,139,250,.3); letter-spacing: .1em; }
@@ -189,7 +189,6 @@
         color: rgba(167,139,250,.3); margin-bottom: 6px;
     }
     .res-val { font-weight: 900; font-size: 9px; }
-
     .res-slider {
         width: 100%; height: 3px; appearance: none;
         background: linear-gradient(to right, #34d399, #fbbf24, #f87171);
@@ -201,7 +200,6 @@
         box-shadow: 0 0 6px rgba(167,139,250,.6);
     }
     .res-labels { display: flex; justify-content: space-between; font-size: 7px; color: rgba(167,139,250,.2); margin-top: 2px; }
-
     .quick-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; }
     .quick-btn {
         padding: 5px 4px; background: rgba(167,139,250,.06);
@@ -211,7 +209,6 @@
         font-family: 'JetBrains Mono', monospace; transition: all .12s;
     }
     .quick-btn:hover { background: rgba(167,139,250,.15); color: #a78bfa; }
-
     .dir-textarea {
         width: 100%; background: #000; border: 1px solid rgba(167,139,250,.2);
         color: #e2e8f0; font-family: 'JetBrains Mono', monospace; font-size: 10px;
@@ -221,7 +218,6 @@
     .dir-textarea:focus { border-color: rgba(167,139,250,.5); }
     .dir-textarea::placeholder { color: rgba(167,139,250,.2); font-size: 9px; }
     .dir-textarea:disabled { opacity: .5; }
-
     .fire-btn {
         width: 100%; padding: 8px;
         background: rgba(167,139,250,.12); border: 1px solid rgba(167,139,250,.3);

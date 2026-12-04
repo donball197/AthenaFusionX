@@ -1,5 +1,5 @@
 <script>
-    import { wsState, ide, layout, systemVitals } from '$lib/core/store.svelte.js';
+    import { wsState, ide, layout, systemVitals, cortexState } from '$lib/core/store.svelte.js';
 
     let path = $derived(ide.activeTab ?? '');
     let lang = $derived.by(() => {
@@ -17,9 +17,9 @@
             {wsState.ready ? '● ONLINE' : '● OFFLINE'}
         </span>
         <span class="sb-sep">│</span>
-        <span class="sb-item">NEXUS v4.2.3</span>
+        <span class="sb-item">ATHENAFUSIONX</span>
         <span class="sb-sep">│</span>
-        <span class="sb-item">NODE RUNTIME</span>
+        <span class="sb-item">{cortexState.activeModel}</span>
     </div>
 
     <div class="sb-center">
@@ -61,7 +61,7 @@
         padding: 0 8px; user-select: none; gap: 0;
     }
     .sb-left, .sb-right { display:flex; align-items:center; gap:5px; flex:none; }
-    .sb-center { flex:1; display:flex; align-items:center; justify-content:center; gap:6px; }
+    .sb-center { flex:1; display:flex; align-items:center; justify-content:center; gap:6px; min-width: 0; }
     .sb-item { color: rgba(255,255,255,.22); white-space: nowrap; }
     .sb-live { color: #34d399 !important; }
     .sb-dead { color: #f87171 !important; }

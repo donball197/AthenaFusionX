@@ -1,4 +1,7 @@
 <script>
+    // ════════════════════════════════════════════════════════════════
+    //  VitalsView — Fixed v2.0
+    // ════════════════════════════════════════════════════════════════
     import { onMount, onDestroy } from 'svelte';
     import { systemVitals } from '$lib/core/store.svelte.js';
 
@@ -20,8 +23,7 @@
             systemVitals.ram_gb       = d.ram_gb       ?? systemVitals.ram_gb;
             systemVitals.total_ram_gb = d.total_ram_gb ?? systemVitals.total_ram_gb;
             systemVitals.temperature  = d.temperature  ?? systemVitals.temperature;
-        } catch {
-        }
+        } catch {}
     }
 
     function pushHistory() {
@@ -72,10 +74,9 @@
 </script>
 
 <div style="display:flex;flex-direction:column;height:100%;padding:16px;gap:14px;background:#000;overflow-y:auto;font-family:'JetBrains Mono',monospace;">
-
     <div>
         <div style="font-size:12px;font-weight:900;letter-spacing:.2em;color:#22d3ee;text-shadow:0 0 12px rgba(34,211,238,.4);">SYSTEM_VITALS</div>
-        <div style="font-size:8px;color:rgba(0,255,255,.25);margin-top:2px;">REAL-TIME HARDWARE TELEMETRY // NODE.JS SUBSTRATE</div>
+        <div style="font-size:8px;color:rgba(0,255,255,.25);margin-top:2px;">REAL-TIME SUBSTRATE TELEMETRY // ATHENAFUSIONX</div>
     </div>
 
     <div style="display:flex;gap:10px;">
@@ -122,5 +123,4 @@
   resonance: (systemVitals.resonance      ||0).toFixed(4),
 }, null, 2)}</pre>
     </div>
-
 </div>

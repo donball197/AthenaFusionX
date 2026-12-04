@@ -1,31 +1,64 @@
 <script>
     import { onMount } from 'svelte';
+
     let memories = $state([]), loading = $state(true), searchQ = $state(''), purging = $state(false), confirmPurge = $state(false), msg = $state(''), expanded = $state(null);
-    async function load() { loading=true; try { const r=await fetch('/api/memories'); if(r.ok) memories=await r.json(); } finally { loading=false; } }
-    async function search() { if(!searchQ.trim()){load();return;} loading=true; try { const r=await fetch(`/api/memories/search?q=${encodeURIComponent(searchQ)}`); if(r.ok) memories=await r.json(); } finally { loading=false; } }
+
+    async function load() {
+        loading = true;
+        try {
+            const r = await fetch('/api/memories');
+            if (r.ok) memories = await r.json();
+        } finally {
+            loading = false;
+        }
+    }
+
+    async function search() {
+        if (!searchQ.trim()) { load(); return; }
+        loading = true;
+        try {
+            const r = await fetch(`/api/memories/search?q=${encodeURIComponent(searchQ)}`);
+            if (r.ok) memories = await r.json();
+        } finally {
+            loading = false;
+        }
+    }
+
     async function purge() {
         if (!confirmPurge) {
             confirmPurge = true;
-            setTimeout(() => { confirmPurge = false; }, 4000);
+            setTimeout(() => confirmPurge = false, 3500);
             return;
         }
         confirmPurge = false;
-        purging=true;
-        const r=await fetch('/api/memories/purge',{method:'DELETE'});
-        msg=r.ok?'Memory palace cleared.':'Purge failed.';
-        purging=false;
+        purging = true;
+        const r = await fetch('/api/memories/purge', { method: 'DELETE' });
+        msg = r.ok ? 'Memory palace cleared.' : 'Purge failed.';
+        purging = false;
         await load();
-        setTimeout(()=>msg='',3000);
+        setTimeout(() => msg = '', 3000);
     }
-    function ago(ts) { if(!ts) return ''; const d=new Date(ts), s=(Date.now()-d.getTime())/1000; return s<60?`${~~s}s ago`:s<3600?`${~~(s/60)}m ago`:`${~~(s/3600)}h ago`; }
-    function oc(o) { const m={'NEXUS_ARCHITECT':'#22d3ee','ALPHA-SCOUT':'#34d399','SelfHealingEngine':'#f87171'}; return m[o]??'#a78bfa'; }
+
+    function ago(ts) {
+        if (!ts) return '';
+        const d = new Date(ts), s = (Date.now() - d.getTime()) / 1000;
+        return s < 60 ? `${~~s}s ago` : s < 3600 ? `${~~(s / 60)}m ago` : `${~~(s / 3600)}h ago`;
+    }
+
+    function oc(o) {
+        const m = { 'NEXUS_ARCHITECT':'#22d3ee', 'ALPHA-SCOUT':'#34d399', 'SelfHealingEngine':'#f87171', 'LAZARUS_VAULT':'#fb923c' };
+        return m[o] ?? '#a78bfa';
+    }
+
     onMount(load);
 </script>
+
 <div class="mv" style="display:flex;flex-direction:column;height:100%;background:#020008;font-family:'JetBrains Mono',monospace;">
     <div style="flex:none;display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid rgba(167,139,250,.1);background:#04000f;">
         <div style="font-size:11px;font-weight:900;letter-spacing:.15em;color:#a78bfa;display:flex;align-items:center;gap:6px;">◈ MEMORY_PALACE</div>
         <div style="font-size:9px;color:rgba(167,139,250,.3);">{memories.length} STRANDS</div>
     </div>
+
     <div style="flex:none;padding:10px 12px;border-bottom:1px solid rgba(167,139,250,.06);">
         <div style="display:flex;gap:4px;margin-bottom:6px;">
             <input bind:value={searchQ} onkeydown={(e)=>e.key==='Enter'&&search()} placeholder="search memory..." style="flex:1;background:#000;border:1px solid rgba(167,139,250,.2);color:#c4b5fd;font-size:10px;padding:5px 8px;outline:none;font-family:'JetBrains Mono',monospace;" />
@@ -33,12 +66,13 @@
             <button onclick={load} style="background:rgba(167,139,250,.1);border:1px solid rgba(167,139,250,.2);color:#a78bfa;font-size:8px;font-weight:900;padding:0 10px;cursor:pointer;">ALL</button>
         </div>
         <div style="display:flex;align-items:center;gap:8px;">
-            <button onclick={purge} disabled={purging} style="background:transparent;border:1px solid rgba(248,113,113,.3);color:{confirmPurge ? '#f87171' : 'rgba(248,113,113,.6)'};font-size:8px;font-weight:900;padding:3px 10px;cursor:pointer;font-family:'JetBrains Mono',monospace;">
+            <button onclick={purge} disabled={purging} style="background:{confirmPurge?'rgba(248,113,113,.2)':'transparent'};border:1px solid rgba(248,113,113,.35);color:{confirmPurge?'#fca5a5':'rgba(248,113,113,.7)'};font-size:8px;font-weight:900;padding:3px 10px;cursor:pointer;font-family:'JetBrains Mono',monospace;">
                 {confirmPurge ? '⚠ CLICK AGAIN TO CONFIRM PURGE' : '⚠ PURGE ALL'}
             </button>
             {#if msg}<span style="font-size:9px;color:#34d399;">{msg}</span>{/if}
         </div>
     </div>
+
     <div style="flex:1;overflow-y:auto;padding:8px;">
         {#if loading}
             <div style="display:flex;flex-direction:column;align-items:center;gap:12px;padding:40px 0;color:rgba(167,139,250,.3);font-size:9px;letter-spacing:.1em;">

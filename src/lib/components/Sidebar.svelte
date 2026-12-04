@@ -1,4 +1,7 @@
 <script>
+    // ════════════════════════════════════════════════════════════
+    //  Sidebar — File tree + open/create controls
+    // ════════════════════════════════════════════════════════════
     import { onMount } from 'svelte';
     import { fileTreeTrigger } from '$lib/core/store.svelte.js';
 
@@ -111,6 +114,7 @@
         {#if files.length === 0 && !scanning}
             <div class="tree-empty">EMPTY DIRECTORY</div>
         {/if}
+
         {#each files.filter(f => f.is_dir) as d}
             <button class="tree-item dir-item" onclick={() => enterDir(d.path)} title={d.path}>
                 <span class="ti-icon">📁</span>
@@ -118,6 +122,7 @@
                 <span class="ti-arrow">›</span>
             </button>
         {/each}
+
         {#each files.filter(f => !f.is_dir) as f}
             <button
                 class="tree-item file-item"
@@ -140,7 +145,6 @@
         display: flex; flex-direction: column;
         height: 100%; background: #020208; overflow: hidden;
     }
-
     .path-bar {
         flex: none; display: flex; align-items: center; gap: 6px;
         padding: 5px 8px; border-bottom: 1px solid rgba(0,255,255,.05);
@@ -164,6 +168,7 @@
         flex: 1; background: #000; border: 1px solid rgba(0,255,255,.12);
         color: #22d3ee; font-size: 10px; padding: 4px 7px; outline: none;
         font-family: 'JetBrains Mono', monospace; transition: border-color .15s;
+        min-width: 0;
     }
     .create-inp:focus { border-color: rgba(0,255,255,.4); }
     .create-inp::placeholder { color: rgba(0,255,255,.2); }
@@ -185,7 +190,6 @@
     .tree-body::-webkit-scrollbar { width: 2px; }
     .tree-body::-webkit-scrollbar-thumb { background: #1e3a4a; }
     .tree-empty { padding: 16px 10px; font-size: 9px; color: #374151; font-style: italic; font-family:'JetBrains Mono',monospace; }
-
     .tree-item {
         display: flex; align-items: center; gap: 7px;
         width: 100%; text-align: left; padding: 4px 10px;
@@ -201,10 +205,9 @@
     .ti-icon { flex: none; font-size: 11px; }
     .ti-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .ti-arrow { flex: none; color: rgba(255,255,255,.15); font-size: 11px; }
-
     .refresh-bar {
         flex: none; width: 100%; padding: 5px;
-        background: transparent; border-top: 1px solid rgba(0,255,255,.04);
+        background: transparent; border: none; border-top: 1px solid rgba(0,255,255,.04);
         color: rgba(0,255,255,.18); font-size: 8px; font-weight: 900;
         letter-spacing: .12em; cursor: pointer; font-family:'JetBrains Mono',monospace;
         transition: all .12s;

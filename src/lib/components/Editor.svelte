@@ -27,7 +27,6 @@
                 })
             ]
         });
-
         view = new EditorView({
             state: startState,
             parent: container

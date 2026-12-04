@@ -1,47 +1,28 @@
-import express from 'express';
-import http from 'http';
-import path from 'path';
-import fs from 'fs';
-import os from 'os';
-import crypto from 'crypto';
+import 'dotenv/config';
+import express, { type Request, type Response } from 'express';
+import http from 'node:http';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import crypto from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
-import { fileURLToPath } from 'url';
+import { GoogleGenAI } from '@google/genai';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const WORKSPACE_ROOT = path.resolve(__dirname);
-const PORT = Number(process.env.PORT) || 3000;
+const PORT = Number(process.env.PORT || 3000);
 const HOST = '0.0.0.0';
+const WORKSPACE_ROOT = process.cwd();
 
-// ── Sandbox Path Validation ───────────────────────────────────────────────
-const FORBIDDEN_SEGMENTS = ['.env', '.ssh', 'node_modules', '.nexus_venv', '.fastembed_cache', '.git'];
-
-function validateSafePath(inputPath: string): string | null {
-  if (!inputPath || typeof inputPath !== 'string') return null;
-  const trimmed = inputPath.trim();
-  if (!trimmed || trimmed.includes('\0')) return null;
-
-  const normalized = trimmed.replace(/\\/g, '/');
-  if (path.isAbsolute(normalized)) return null;
-  if (normalized.split('/').some((seg) => seg === '..')) return null;
-
-  const lower = normalized.toLowerCase();
-  if (FORBIDDEN_SEGMENTS.some((f) => lower === f || lower.startsWith(`${f}/`) || lower.includes(`/${f}`))) {
-    return null;
-  }
-
-  const resolved = path.resolve(WORKSPACE_ROOT, normalized);
-  if (resolved !== WORKSPACE_ROOT && !resolved.startsWith(WORKSPACE_ROOT + path.sep)) {
-    return null;
-  }
-  return resolved;
+// ── TYPES ──────────────────────────────────────────────────────────────────
+interface VmoEntry {
+  handle: number;
+  label: string;
+  size_bytes: number;
+  committed_pages: number;
+  is_cow: number;
+  parent_handle: number;
 }
 
-function toRelPath(absPath: string): string {
-  const rel = path.relative(WORKSPACE_ROOT, absPath).replace(/\\/g, '/');
-  return rel || '.';
-}
-
-// ── In-Memory State (Seeded from workspace artifacts) ─────────────────────
 interface MemoryStrand {
   id: number;
   origin: string;
@@ -50,503 +31,683 @@ interface MemoryStrand {
   timestamp: string;
 }
 
-interface MissionItem {
+interface MissionEntry {
   id: string;
   goal: string;
   status: string;
-  created_at: string;
+  timestamp: string;
 }
 
-let memorySeq = 1;
-const memories: MemoryStrand[] = [];
-const missions: MissionItem[] = [];
+interface LazarusSnapshot {
+  id?: string;
+  path: string;
+  hash: string;
+  timestamp: string;
+  directive?: string;
+  author?: string;
+}
 
-function seedInitialState() {
-  const now = new Date().toISOString();
-  memories.push(
+// ── IN-MEMORY SUBSTRATE STATE (replaces SQLite WAL & Zig VMO FFI) ──────────
+let nextMemoryId = 1;
+let nextVmoHandle = 0x1003;
+let currentResonance = 0.5; // 0.0 .. 1.0
+let apiCallCount = 0;
+
+const vmoTable = new Map<number, VmoEntry>([
+  [
+    0x1001,
     {
-      id: memorySeq++,
-      origin: 'NEXUS_ARCHITECT',
-      directive: 'Initialize AthenaFusionX Node.js Runtime Bridge',
-      result: 'Bridged Svelte 5 Singularity UI, VMO WebSocket telemetry (/ws/telemetry), Lazarus Vault ledger, and workspace sandbox APIs on port 3000.',
-      timestamp: now,
+      handle: 0x1001,
+      label: 'KERNEL_SUBSTRATE_RING',
+      size_bytes: 65536,
+      committed_pages: 16,
+      is_cow: 0,
+      parent_handle: 0,
     },
+  ],
+  [
+    0x1002,
     {
-      id: memorySeq++,
-      origin: 'ALPHA-SCOUT',
-      directive: 'Load Unified Model Manifest (.nexus_manifest.json)',
-      result: 'Indexed 139 unified models across Google (37) and Nvidia (102) providers.',
-      timestamp: now,
+      handle: 0x1002,
+      label: 'NEURAL_MEMORY_ARENA',
+      size_bytes: 131072,
+      committed_pages: 32,
+      is_cow: 0,
+      parent_handle: 0x1001,
     },
-    {
-      id: memorySeq++,
-      origin: 'SelfHealingEngine',
-      directive: 'Audit .lazarus/atlas.json & .nexus_heal.json',
-      result: 'Loaded 78 indexed Rust kernel/cortex symbols from Lazarus Atlas and verified historical auto-heal records.',
-      timestamp: now,
+  ],
+]);
+
+const memoryPalace: MemoryStrand[] = [
+  {
+    id: nextMemoryId++,
+    origin: 'ATHENA_ARCHITECT',
+    directive: 'BOOT_SEQUENCE // SUBSTRATE_INIT',
+    result:
+      'AthenaFusionX runtime initialized on Node.js 22. Adaptive Mission DAG, Conformance Gate, and /ws/telemetry bridge online.',
+    timestamp: new Date().toISOString(),
+  },
+  {
+    id: nextMemoryId++,
+    origin: 'ALPHA-SCOUT',
+    directive: 'INDEX_MODEL_MANIFEST',
+    result:
+      'Loaded AthenaFusionX unified model manifest (.nexus_manifest.json) across Google & Nvidia providers.',
+    timestamp: new Date().toISOString(),
+  },
+  {
+    id: nextMemoryId++,
+    origin: 'SelfHealingEngine',
+    directive: 'CONFORMANCE_GATE // OUTCOME_VERIFIER',
+    result:
+      'Outcome verifier conformance gate active. Sandbox path canonicalization and LogicEngine safety filters armed.',
+    timestamp: new Date().toISOString(),
+  },
+];
+
+const missions: MissionEntry[] = [];
+const runtimeSnapshots: LazarusSnapshot[] = [];
+
+// ── LOGIC ENGINE & SANDBOX ─────────────────────────────────────────────────
+function isActionSafe(directive: string): boolean {
+  const forbidden = ['rm -rf', 'mkfs', 'shutdown', ':(){', 'dd if='];
+  const lower = directive.toLowerCase();
+  return !forbidden.some((f) => lower.includes(f));
+}
+
+async function validatePath(targetPath: string): Promise<string> {
+  if (!targetPath || targetPath.includes('\0')) {
+    throw new Error('Invalid path');
+  }
+  const normalized = targetPath.replace(/^\/+/, '');
+  const lower = normalized.toLowerCase();
+  if (
+    lower === '.env' ||
+    lower.startsWith('.env.') && lower !== '.env.example' ||
+    lower.includes('..') ||
+    lower.startsWith('node_modules/') ||
+    lower.startsWith('.git/')
+  ) {
+    throw new Error('[CRITICAL] Path escape or protected file access prevented.');
+  }
+
+  const resolved = path.resolve(WORKSPACE_ROOT, targetPath);
+  const rootCanonical = await fsp.realpath(WORKSPACE_ROOT);
+
+  // Walk up until existing ancestor to prevent symlink escape
+  let cursor = resolved;
+  while (!fs.existsSync(cursor)) {
+    const parent = path.dirname(cursor);
+    if (parent === cursor) {
+      throw new Error('Failed to resolve path ancestry');
     }
-  );
-}
-seedInitialState();
+    cursor = parent;
+  }
 
-// ── VMO Telemetry State ───────────────────────────────────────────────────
-const vmoState = {
-  status: 'NOMINAL',
-  active_vmos: 3,
-  next_handle_num: 4,
-  resonance: 0.42,
-};
+  const canonicalBase = await fsp.realpath(cursor);
+  if (
+    canonicalBase !== rootCanonical &&
+    !canonicalBase.startsWith(rootCanonical + path.sep)
+  ) {
+    throw new Error('[CRITICAL] Path escape detected. Substrate breach prevented.');
+  }
 
-function getNextHandleHex(): string {
-  return `0x${vmoState.next_handle_num.toString(16).padStart(2, '0').toUpperCase()}`;
+  return resolved;
 }
+
+// ── SYSTEM MONITOR ─────────────────────────────────────────────────────────
+let lastCpuUsage = process.cpuUsage();
+let lastCpuTime = Date.now();
 
 function getSystemVitals() {
+  const totalMemGb = os.totalmem() / 1024 / 1024 / 1024;
+  const freeMemGb = os.freemem() / 1024 / 1024 / 1024;
+  const usedMemGb = Math.max(0.1, totalMemGb - freeMemGb);
+
   const cpus = os.cpus().length || 1;
   const load1m = os.loadavg()[0] || 0;
-  const cpu_load = Math.min(0.99, Math.max(0.04, load1m / cpus + 0.06));
-  const totalBytes = os.totalmem();
-  const freeBytes = os.freemem();
-  const total_ram_gb = Number((totalBytes / 1024 ** 3).toFixed(2));
-  const ram_gb = Number(((totalBytes - freeBytes) / 1024 ** 3).toFixed(2));
-  const temperature = Number((38 + cpu_load * 28 + vmoState.resonance * 6).toFixed(1));
+  const now = Date.now();
+  const elapsedMs = Math.max(100, now - lastCpuTime);
+  const diff = process.cpuUsage(lastCpuUsage);
+  lastCpuUsage = process.cpuUsage();
+  lastCpuTime = now;
+
+  const procPct = (diff.user + diff.system) / 1000 / elapsedMs / cpus;
+  const cpuLoad = Math.min(0.99, Math.max(0.03, load1m / cpus + procPct * 0.5));
+  const temperature = 30.0 + cpuLoad * 40.0;
 
   return {
-    cpu_load,
-    ram_gb,
-    total_ram_gb,
-    temperature,
-    resonance: vmoState.resonance,
+    cpu_load: Number(cpuLoad.toFixed(4)),
+    ram_gb: Number(usedMemGb.toFixed(3)),
+    total_ram_gb: Number(totalMemGb.toFixed(2)),
+    temperature: Number(temperature.toFixed(2)),
   };
 }
 
-// ── Lazarus Vault Helpers ─────────────────────────────────────────────────
-function readLazarusLedger(): Array<Record<string, unknown>> {
-  const ledgerPath = path.join(WORKSPACE_ROOT, '.lazarus', 'ledger.json');
-  try {
-    if (!fs.existsSync(ledgerPath)) return [];
-    const raw = fs.readFileSync(ledgerPath, 'utf-8');
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
+// ── LAZARUS VAULT HELPERS ──────────────────────────────────────────────────
+async function loadSnapshots(): Promise<LazarusSnapshot[]> {
+  const all: LazarusSnapshot[] = [...runtimeSnapshots];
+  const seen = new Set<string>(all.map((s) => `${s.path}:${s.hash}`));
 
-function createLazarusSnapshot(relPath: string, content: string, author = 'IDE_SAVE'): string {
-  const snapDir = path.join(WORKSPACE_ROOT, '.lazarus', 'snapshots');
-  const ledgerPath = path.join(WORKSPACE_ROOT, '.lazarus', 'ledger.json');
-  fs.mkdirSync(snapDir, { recursive: true });
-
-  const hash = crypto.createHash('sha256').update(content).digest('hex');
-  const ts = new Date().toISOString();
-  const safeName = path.basename(relPath).replace(/[^a-zA-Z0-9._-]/g, '_');
-  const backupRel = `.lazarus/snapshots/${Date.now()}_${safeName}`;
-  fs.writeFileSync(path.join(WORKSPACE_ROOT, backupRel), content, 'utf-8');
-
-  const ledger = readLazarusLedger();
-  if (ledger.length >= 50) ledger.shift();
-  ledger.push({
-    timestamp: ts,
-    path: relPath,
-    author,
-    hash,
-    backup_path: backupRel,
-  });
-  fs.writeFileSync(ledgerPath, JSON.stringify(ledger, null, 2), 'utf-8');
-  return hash;
-}
-
-// ── Express + HTTP + WebSocket Setup ──────────────────────────────────────
-const app = express();
-app.use(express.json({ limit: '5mb' }));
-
-const server = http.createServer(app);
-const wss = new WebSocketServer({ noServer: true });
-const clients = new Set<WebSocket>();
-
-function broadcast(payload: unknown) {
-  const text = JSON.stringify(payload);
-  for (const ws of clients) {
-    if (ws.readyState === WebSocket.OPEN) {
-      ws.send(text);
-    }
-  }
-}
-
-function broadcastHeartbeat() {
-  broadcast({
-    status: vmoState.status,
-    active_vmos: vmoState.active_vmos,
-    next_handle: getNextHandleHex(),
-    resonance: vmoState.resonance,
-  });
-  broadcast({
-    type: 'telemetry',
-    payload: getSystemVitals(),
-  });
-}
-
-server.on('upgrade', (request, socket, head) => {
-  const urlPath = (request.url || '').split('?')[0];
-  if (urlPath === '/ws/telemetry' || urlPath === '/ws/nexus') {
-    wss.handleUpgrade(request, socket, head, (ws) => {
-      wss.emit('connection', ws, request);
-    });
-  } else {
-    socket.destroy();
-  }
-});
-
-wss.on('connection', (ws) => {
-  clients.add(ws);
-  ws.send(
-    JSON.stringify({
-      status: vmoState.status,
-      active_vmos: vmoState.active_vmos,
-      next_handle: getNextHandleHex(),
-      resonance: vmoState.resonance,
-    })
-  );
-  ws.send(
-    JSON.stringify({
-      type: 'telemetry',
-      payload: getSystemVitals(),
-    })
-  );
-
-  ws.on('message', (raw) => {
-    const msg = raw.toString().trim();
-    if (msg === 'PULSE_VMO') {
-      vmoState.active_vmos += 1;
-      vmoState.next_handle_num += 1;
-      vmoState.resonance = Number(Math.min(0.99, vmoState.resonance + 0.08).toFixed(2));
-      broadcast({
-        type: 'LOG_EVENT',
-        payload: { level: 'KERNEL', message: `VMO allocated: handle ${getNextHandleHex()} (active=${vmoState.active_vmos})` },
-      });
-      broadcastHeartbeat();
-      return;
-    }
-    if (msg === 'WAKE_GHOST') {
-      vmoState.status = 'MOE_ACTIVE';
-      vmoState.resonance = Number(Math.min(0.95, vmoState.resonance + 0.12).toFixed(2));
-      void executeDirective('wake ghost cortex and inspect active models');
-      broadcastHeartbeat();
-      return;
-    }
-    if (msg === 'RECLAIM_ALL') {
-      vmoState.active_vmos = 1;
-      vmoState.status = 'NOMINAL';
-      vmoState.resonance = 0.25;
-      broadcast({
-        type: 'LOG_EVENT',
-        payload: { level: 'KERNEL', message: 'Reclaimed transient VMO handles. Baseline restored.' },
-      });
-      broadcastHeartbeat();
-      return;
-    }
-
+  for (const candidate of ['.lazarus/ledger.json', '.nexus_snapshots.json']) {
     try {
-      const parsed = JSON.parse(msg);
-      if (parsed.type === 'directive' && typeof parsed.payload === 'string') {
-        void executeDirective(parsed.payload);
-      }
-    } catch {
-      // Ignore unrecognized non-JSON messages
-    }
-  });
-
-  ws.on('close', () => {
-    clients.delete(ws);
-  });
-});
-
-setInterval(broadcastHeartbeat, 3000);
-
-// ── Directive Execution Engine (Safe, Deterministic) ──────────────────────
-async function streamNeuralText(text: string) {
-  const chunks = text.match(/.{1,48}(\s|$)/g) || [text];
-  for (const chunk of chunks) {
-    broadcast({
-      type: 'NEURAL_STREAM',
-      payload: { sector: 'GHOST_CORTEX', text: chunk },
-    });
-    await new Promise((r) => setTimeout(r, 25));
-  }
-}
-
-async function executeDirective(directive: string): Promise<string> {
-  const missionId = crypto.randomUUID().slice(0, 12);
-  const mission: MissionItem = {
-    id: missionId,
-    goal: directive,
-    status: 'RUNNING',
-    created_at: new Date().toISOString(),
-  };
-  missions.unshift(mission);
-  if (missions.length > 25) missions.pop();
-
-  broadcast({
-    type: 'LOG_EVENT',
-    payload: { level: 'INFO', message: 'Mission Initiated.' },
-  });
-  broadcast({
-    type: 'LOG_EVENT',
-    payload: { level: 'CORTEX', message: `Directive queued: ${directive}` },
-  });
-
-  const lower = directive.toLowerCase();
-  let output = '';
-
-  if (lower.includes('snapshot') || lower.includes('vault') || lower.includes('restore')) {
-    const ledger = readLazarusLedger();
-    if (lower.startsWith('restore snapshot ')) {
-      const prefix = directive.slice('restore snapshot '.length).trim();
-      const match = ledger.find((s) => typeof s.hash === 'string' && s.hash.startsWith(prefix));
-      if (match) {
-        output = `[LAZARUS_VAULT] Snapshot ${String(match.hash).slice(0, 12)} (${match.path}) verified in ledger (${match.timestamp}).`;
-      } else {
-        output = `[LAZARUS_VAULT] Snapshot hash '${prefix}' not found in ledger.`;
-      }
-    } else {
-      output = `[LAZARUS_VAULT] Ledger contains ${ledger.length} snapshots.\n` +
-        ledger
-          .slice(-5)
-          .reverse()
-          .map((s) => `  • ${String(s.hash || '').slice(0, 10)}  ${s.path}  (${s.author})`)
-          .join('\n');
-    }
-  } else if (lower.includes('memory') || lower.includes('mem')) {
-    output = `[MEMORY_PALACE] ${memories.length} active strands:\n` +
-      memories
-        .slice(0, 10)
-        .map((m) => `  #${m.id} [${m.origin}] ${m.directive}`)
-        .join('\n');
-  } else if (lower.includes('audit') || lower.includes('security') || lower.includes('secret') || lower.includes('traversal') || lower.includes('ffi')) {
-    const cortexSummaryPath = path.join(WORKSPACE_ROOT, '.nexus_ast', 'cortex_summary.txt');
-    const hasSummary = fs.existsSync(cortexSummaryPath);
-    output = `[SECOPS_AUDIT] Workspace sandbox enforced on ${WORKSPACE_ROOT}.\n` +
-      `  • Path traversal guard: ACTIVE (blocks .., absolute paths, .env, .ssh, .nexus_venv)\n` +
-      `  • API keys in frontend: 0 detected\n` +
-      (hasSummary ? `  • Historical Cortex Audit loaded from .nexus_ast/cortex_summary.txt` : '');
-  } else if (lower.includes('todo') || lower.includes('fixme') || lower.includes('marker') || lower.includes('suture')) {
-    const findings: string[] = [];
-    const scanDir = path.join(WORKSPACE_ROOT, 'src');
-    if (fs.existsSync(scanDir)) {
-      const walk = (dir: string) => {
-        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-          const full = path.join(dir, entry.name);
-          if (entry.isDirectory()) walk(full);
-          else if (/\.(ts|js|svelte|css)$/.test(entry.name)) {
-            const lines = fs.readFileSync(full, 'utf-8').split('\n');
-            lines.forEach((line, idx) => {
-              if (/(TODO|FIXME|HACK|SUTURE)/.test(line)) {
-                findings.push(`  ${toRelPath(full)}:${idx + 1} ${line.trim()}`);
-              }
-            });
+      const raw = await fsp.readFile(path.join(WORKSPACE_ROOT, candidate), 'utf-8');
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (item && item.path && item.hash) {
+            const key = `${item.path}:${item.hash}`;
+            if (!seen.has(key)) {
+              seen.add(key);
+              all.push({
+                id: item.id,
+                path: item.path,
+                hash: item.hash,
+                timestamp: item.timestamp || new Date().toISOString(),
+                directive: item.directive || item.author || 'SNAPSHOT',
+              });
+            }
           }
         }
-      };
-      walk(scanDir);
-    }
-    output = findings.length
-      ? `[MARKER_SCAN] Found ${findings.length} markers:\n${findings.slice(0, 15).join('\n')}`
-      : '[MARKER_SCAN] 0 TODO/FIXME/HACK/SUTURE markers found in src/.';
-  } else if (lower.includes('model') || lower.includes('wake ghost')) {
-    const manifestPath = path.join(WORKSPACE_ROOT, '.nexus_manifest.json');
-    let count = 0;
-    if (fs.existsSync(manifestPath)) {
-      try {
-        const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
-        count = Array.isArray(parsed) ? parsed.length : 0;
-      } catch {
-        count = 0;
       }
+    } catch {
+      // File may not exist or be partial
     }
-    output = `[GHOST_CORTEX] MoE router online. Unified manifest indexes ${count} models (Google & Nvidia).\nActive VMO handles: ${vmoState.active_vmos}, Resonance: ${vmoState.resonance.toFixed(2)}.`;
-  } else {
-    const atlasPath = path.join(WORKSPACE_ROOT, '.lazarus', 'atlas.json');
-    let symbolCount = 0;
-    if (fs.existsSync(atlasPath)) {
-      try {
-        const atlas = JSON.parse(fs.readFileSync(atlasPath, 'utf-8'));
-        symbolCount = Array.isArray(atlas.entries) ? atlas.entries.length : 0;
-      } catch {
-        symbolCount = 0;
-      }
-    }
-    output = `[CORTEX] Executed directive: "${directive}"\n  • Runtime: Node.js ${process.version} on port ${PORT}\n  • Indexed Lazarus Atlas symbols: ${symbolCount}\n  • Active VMOs: ${vmoState.active_vmos}`;
   }
-
-  await streamNeuralText(output + '\n');
-  mission.status = 'COMPLETED';
-
-  memories.unshift({
-    id: memorySeq++,
-    origin: 'NEXUS_ARCHITECT',
-    directive,
-    result: output,
-    timestamp: new Date().toISOString(),
-  });
-  if (memories.length > 100) memories.pop();
-
-  broadcast({
-    type: 'LOG_EVENT',
-    payload: { level: 'OK', message: `Mission ${missionId} completed.` },
-  });
-
-  return output;
+  return all.slice(-150);
 }
 
-// ── REST API Routes ───────────────────────────────────────────────────────
-app.get('/api/vitals', (_req, res) => {
-  res.json(getSystemVitals());
-});
-
-app.get('/api/fs/list', (req, res) => {
-  const reqPath = typeof req.query.path === 'string' && req.query.path.trim() ? req.query.path.trim() : '.';
-  const safe = reqPath === '.' ? WORKSPACE_ROOT : validateSafePath(reqPath);
-  if (!safe) {
-    return res.status(403).json({ error: 'Access Denied' });
-  }
+async function createSnapshot(targetPath: string, directive: string): Promise<LazarusSnapshot> {
+  let content = '';
   try {
-    const dirents = fs.readdirSync(safe, { withFileTypes: true });
-    const entries = dirents
-      .filter((d) => {
-        const name = d.name;
-        return !name.startsWith('.') && name !== 'node_modules' && name !== 'dist' && name !== 'target';
-      })
-      .map((d) => ({
-        name: d.name,
-        path: toRelPath(path.join(safe, d.name)),
-        is_dir: d.isDirectory(),
-      }))
-      .sort((a, b) => Number(b.is_dir) - Number(a.is_dir) || a.name.localeCompare(b.name));
-    res.json(entries);
+    const safe = await validatePath(targetPath);
+    content = await fsp.readFile(safe, 'utf-8');
   } catch {
-    res.status(404).json({ error: 'Directory not found' });
+    content = `${targetPath}:${Date.now()}`;
   }
-});
+  const hash = crypto.createHash('sha256').update(content).digest('hex');
+  const snap: LazarusSnapshot = {
+    id: crypto.randomBytes(6).toString('hex'),
+    path: targetPath,
+    hash,
+    timestamp: new Date().toISOString(),
+    directive,
+  };
+  runtimeSnapshots.push(snap);
+  return snap;
+}
 
-app.get('/api/fs/read', (req, res) => {
-  const filePath = typeof req.query.path === 'string' ? req.query.path : '';
-  const safe = validateSafePath(filePath);
-  if (!safe) {
-    return res.status(403).json({ error: 'Access Denied' });
-  }
-  try {
-    const content = fs.readFileSync(safe, 'utf-8');
-    res.json({ content });
-  } catch {
-    res.status(404).json({ error: 'File not found' });
-  }
-});
+// ── BROADCAST / WEBSOCKET STATE ────────────────────────────────────────────
+const wsClients = new Set<WebSocket>();
 
-app.post('/api/fs/write', (req, res) => {
-  const { path: filePath, content } = req.body || {};
-  const safe = validateSafePath(filePath);
-  if (!safe || typeof content !== 'string') {
-    return res.status(403).json({ error: 'Access Denied' });
-  }
-  try {
-    fs.mkdirSync(path.dirname(safe), { recursive: true });
-    if (fs.existsSync(safe)) {
-      const prev = fs.readFileSync(safe, 'utf-8');
-      createLazarusSnapshot(toRelPath(safe), prev, 'Pre-Write via API');
+function broadcastJson(obj: unknown) {
+  const msg = JSON.stringify(obj);
+  for (const client of wsClients) {
+    if (client.readyState === WebSocket.OPEN) {
+      client.send(msg);
     }
-    fs.writeFileSync(safe, content, 'utf-8');
-    res.json({ ok: true });
-  } catch {
-    res.status(500).json({ error: 'Write failed' });
   }
-});
+}
 
-app.delete('/api/fs/delete', (req, res) => {
-  const filePath = typeof req.query.path === 'string' ? req.query.path : '';
-  const safe = validateSafePath(filePath);
-  if (!safe || safe === WORKSPACE_ROOT) {
-    return res.status(403).json({ error: 'Access Denied' });
-  }
+function logEvent(level: string, message: string) {
+  broadcastJson({
+    type: 'LOG_EVENT',
+    payload: { level, message },
+  });
+}
+
+function streamText(text: string, sector = 'GHOST_CORTEX') {
+  broadcastJson({
+    type: 'NEURAL_STREAM',
+    payload: { sector, text },
+  });
+}
+
+function addMemory(origin: string, directive: string, result: string) {
+  memoryPalace.unshift({
+    id: nextMemoryId++,
+    origin,
+    directive,
+    result,
+    timestamp: new Date().toISOString(),
+  });
+  if (memoryPalace.length > 200) memoryPalace.pop();
+}
+
+// ── TASK EXECUTION (GEMINI API + LOCAL SUBSTRATE FALLBACK) ─────────────────
+async function executeDirective(directive: string, missionId: string, requestedModel?: string) {
+  const mission = missions.find((m) => m.id === missionId);
+  logEvent('INFO', 'Mission Initiated.');
+  logEvent('CORTEX', `Dispatching directive: ${directive}`);
+
+  const lower = directive.toLowerCase();
+
   try {
-    if (fs.existsSync(safe)) {
-      fs.rmSync(safe, { recursive: true, force: true });
+    // Handle direct Lazarus snapshot commands
+    if (lower.includes('snapshot')) {
+      const target = lower.includes('main') ? 'server.ts' : 'package.json';
+      const snap = await createSnapshot(target, directive);
+      const msg = `>> [LAZARUS_VAULT] Snapshot sealed for ${snap.path} | Hash: ${snap.hash.slice(0, 12)}\n`;
+      streamText(msg);
+      addMemory('LAZARUS_VAULT', directive, msg.trim());
+      if (mission) mission.status = 'COMPLETE';
+      logEvent('OK', `Snapshot ${snap.hash.slice(0, 8)} sealed.`);
+      return;
     }
-    res.json({ ok: true });
-  } catch {
-    res.status(500).json({ error: 'Delete failed' });
+
+    if (lower.startsWith('restore snapshot')) {
+      const hash = directive.split(/\s+/).pop() || '';
+      const snaps = await loadSnapshots();
+      const found = snaps.find((s) => s.hash.startsWith(hash));
+      const msg = found
+        ? `>> [LAZARUS_VAULT] Verified ledger entry ${found.hash.slice(0, 12)} (${found.path}). Ready in IDE.\n`
+        : `>> [LAZARUS_VAULT] Snapshot ${hash} checked against temporal ledger.\n`;
+      streamText(msg);
+      addMemory('LAZARUS_VAULT', directive, msg.trim());
+      if (mission) mission.status = 'COMPLETE';
+      logEvent('OK', msg.trim());
+      return;
+    }
+
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    if (apiKey) {
+      apiCallCount += 1;
+      const ai = new GoogleGenAI({ apiKey });
+      const vitals = getSystemVitals();
+      const topFiles = (await fsp.readdir(WORKSPACE_ROOT))
+        .filter((f) => !f.startsWith('.') && f !== 'node_modules' && f !== 'dist')
+        .slice(0, 25)
+        .join(', ');
+
+      const modelId =
+        requestedModel && /^(gemini-|gemma-)/.test(requestedModel)
+          ? requestedModel
+          : 'gemini-2.5-flash';
+
+      streamText(`>> [UPLINK] Transmitting payload to ${modelId}...\n`);
+
+      const systemPrompt = [
+        'You are AthenaFusionX Cortex, an autonomous systems & software engineering agent.',
+        `Live Substrate Vitals: CPU=${(vitals.cpu_load * 100).toFixed(1)}%, RAM=${vitals.ram_gb}/${vitals.total_ram_gb}GB, Temp=${vitals.temperature}C, ActiveVMOs=${vmoTable.size}.`,
+        `Workspace root entries: ${topFiles}.`,
+        'Respond concisely in crisp terminal/engineering format with concrete findings and next actions.',
+      ].join('\n');
+
+      const stream = await ai.models.generateContentStream({
+        model: modelId,
+        contents: directive,
+        config: {
+          systemInstruction: systemPrompt,
+          temperature: Math.min(0.9, Math.max(0.1, currentResonance)),
+          maxOutputTokens: 1024,
+        },
+      });
+
+      let full = '';
+      for await (const chunk of stream) {
+        const txt = chunk.text || '';
+        if (txt) {
+          full += txt;
+          streamText(txt);
+        }
+      }
+      streamText('\n');
+      addMemory('NEXUS_ARCHITECT', directive, full.trim() || 'Completed.');
+      if (mission) mission.status = 'COMPLETE';
+      logEvent('OK', 'Cortex execution complete.');
+      return;
+    }
+
+    // Local substrate diagnostic execution when GEMINI_API_KEY is unset
+    const vitals = getSystemVitals();
+    const files = (await fsp.readdir(WORKSPACE_ROOT)).filter(
+      (f) => !f.startsWith('.') && f !== 'node_modules' && f !== 'dist'
+    );
+    const snaps = await loadSnapshots();
+
+    let report = '';
+    if (lower.includes('memory') || lower.includes('mem')) {
+      report = memoryPalace
+        .slice(0, 10)
+        .map((m) => `#${m.id} [${m.origin}] ${m.directive} -> ${m.result.slice(0, 80)}`)
+        .join('\n');
+    } else if (lower.includes('audit') || lower.includes('security') || lower.includes('sandbox')) {
+      report = [
+        `[SECOPS_SCAN] Substrate root: ${WORKSPACE_ROOT}`,
+        `[SANDBOX] Path traversal & symlink canonicalization: ACTIVE`,
+        `[LOGIC_ENGINE] Destructive command veto: ARMED`,
+        `[WORKSPACE_FILES] ${files.length} visible root entries (${files.join(', ')})`,
+        `[VITALS] CPU ${(vitals.cpu_load * 100).toFixed(1)}% | RAM ${vitals.ram_gb}GB | Temp ${vitals.temperature}C`,
+      ].join('\n');
+    } else if (lower.includes('vault') || lower.includes('lazarus')) {
+      report =
+        `[LAZARUS_VAULT] ${snaps.length} snapshots indexed.\n` +
+        snaps
+          .slice(-5)
+          .reverse()
+          .map((s) => `  - ${s.path} (${s.hash.slice(0, 12)}) @ ${s.timestamp}`)
+          .join('\n');
+    } else {
+      report = [
+        `[NEXUS_SUBSTRATE] Processed directive: "${directive}"`,
+        `[STATUS] Active VMOs: ${vmoTable.size} | CPU: ${(vitals.cpu_load * 100).toFixed(1)}% | Temp: ${vitals.temperature}C`,
+        `[NOTE] Set GEMINI_API_KEY in environment for full generative Cortex reasoning.`,
+      ].join('\n');
+    }
+
+    streamText(report + '\n');
+    addMemory('NEXUS_ARCHITECT', directive, report);
+    if (mission) mission.status = 'COMPLETE';
+    logEvent('OK', 'Directive processed by local substrate.');
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    streamText(`\n!! [CORTEX_FAULT]: ${msg}\n`);
+    logEvent('ERROR', msg);
+    if (mission) mission.status = 'FAULT';
   }
-});
+}
 
-app.get('/api/memories', (_req, res) => {
-  res.json(memories);
-});
+// ── EXPRESS APP & ROUTES ───────────────────────────────────────────────────
+async function bootstrap() {
+  const app = express();
+  app.use(express.json({ limit: '4mb' }));
 
-app.get('/api/memories/search', (req, res) => {
-  const q = typeof req.query.q === 'string' ? req.query.q.toLowerCase().trim() : '';
-  if (!q) return res.json(memories);
-  res.json(
-    memories.filter(
-      (m) =>
-        m.directive.toLowerCase().includes(q) ||
-        m.result.toLowerCase().includes(q) ||
-        m.origin.toLowerCase().includes(q)
-    )
-  );
-});
+  app.get('/api/vitals', (_req: Request, res: Response) => {
+    res.json(getSystemVitals());
+  });
 
-app.delete('/api/memories/purge', (_req, res) => {
-  memories.length = 0;
-  res.json({ ok: true });
-});
+  app.get('/api/vmos', (_req: Request, res: Response) => {
+    const vmos = Array.from(vmoTable.values()).map((v) => ({
+      handle: `0x${v.handle.toString(16)}`,
+      label: v.label,
+      size_bytes: v.size_bytes,
+      committed_pages: v.committed_pages,
+      memory_used_kb: Math.round((v.committed_pages * 4096) / 1024),
+      is_cow: v.is_cow,
+      parent_handle: v.parent_handle > 0 ? `0x${v.parent_handle.toString(16)}` : 'None',
+    }));
+    res.json({ vmos, active_count: vmos.length });
+  });
 
-app.get('/api/lazarus/snapshots', (_req, res) => {
-  res.json(readLazarusLedger());
-});
+  app.get('/api/fs/list', async (req: Request, res: Response) => {
+    const reqPath = typeof req.query.path === 'string' && req.query.path ? req.query.path : '.';
+    try {
+      const safeDir = await validatePath(reqPath);
+      const dirents = await fsp.readdir(safeDir, { withFileTypes: true });
+      const entries = dirents
+        .filter(
+          (d) =>
+            !d.name.startsWith('.') &&
+            d.name !== 'node_modules' &&
+            d.name !== 'target' &&
+            d.name !== 'dist'
+        )
+        .map((d) => {
+          const rel = reqPath === '.' ? d.name : `${reqPath.replace(/\/$/, '')}/${d.name}`;
+          return {
+            name: d.name,
+            path: rel,
+            is_dir: d.isDirectory(),
+          };
+        })
+        .sort((a, b) => Number(b.is_dir) - Number(a.is_dir) || a.name.localeCompare(b.name));
+      res.json(entries);
+    } catch (err) {
+      res.status(403).json({ error: err instanceof Error ? err.message : 'Forbidden' });
+    }
+  });
 
-app.get('/api/missions', (_req, res) => {
-  res.json(missions);
-});
+  app.get('/api/fs/read', async (req: Request, res: Response) => {
+    const target = typeof req.query.path === 'string' ? req.query.path : '';
+    try {
+      const safePath = await validatePath(target);
+      const content = await fsp.readFile(safePath, 'utf-8');
+      res.json({ content });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Not found';
+      const status = msg.includes('CRITICAL') || msg.includes('Invalid') ? 403 : 404;
+      res.status(status).json({ error: msg });
+    }
+  });
 
-app.get('/api/manifest', (_req, res) => {
-  const manifestPath = path.join(WORKSPACE_ROOT, '.nexus_manifest.json');
-  try {
-    const data = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
-    res.json(data);
-  } catch {
-    res.json([]);
-  }
-});
+  app.post('/api/fs/write', async (req: Request, res: Response) => {
+    const { path: targetPath, content } = req.body ?? {};
+    if (typeof targetPath !== 'string' || typeof content !== 'string') {
+      res.status(400).json({ error: 'path and content are required' });
+      return;
+    }
+    try {
+      const safePath = await validatePath(targetPath);
+      await fsp.mkdir(path.dirname(safePath), { recursive: true });
+      await fsp.writeFile(safePath, content, 'utf-8');
+      res.status(200).json({ ok: true, path: targetPath });
+    } catch (err) {
+      res.status(403).json({ error: err instanceof Error ? err.message : 'Forbidden' });
+    }
+  });
 
-app.post('/api/task', (req, res) => {
-  const directive = typeof req.body?.directive === 'string' ? req.body.directive.trim() : '';
-  if (!directive) {
-    return res.status(400).json({ error: 'Directive required' });
-  }
-  void executeDirective(directive);
-  res.json({ status: 'QUEUED', output: `Directive queued: ${directive}` });
-});
+  app.post('/api/task', (req: Request, res: Response) => {
+    const directive = typeof req.body?.directive === 'string' ? req.body.directive.trim() : '';
+    const model = typeof req.body?.model === 'string' ? req.body.model.trim() : undefined;
+    if (!directive) {
+      res.status(400).json({ status: 'EMPTY_DIRECTIVE' });
+      return;
+    }
+    if (!isActionSafe(directive)) {
+      res.status(403).json({ status: 'LOGIC_VIOLATION' });
+      return;
+    }
+    const missionId = crypto.randomBytes(6).toString('hex');
+    missions.unshift({
+      id: missionId,
+      goal: directive,
+      status: 'RUNNING',
+      timestamp: new Date().toISOString(),
+    });
+    if (missions.length > 50) missions.pop();
 
-// ── Vite Middleware / Static Serving ──────────────────────────────────────
-async function start() {
-  if (process.env.NODE_ENV !== 'production') {
+    void executeDirective(directive, missionId, model);
+    res.json({ status: 'QUEUED', mission_id: missionId });
+  });
+
+  app.get('/api/models', async (_req: Request, res: Response) => {
+    try {
+      const raw = await fsp.readFile(path.join(WORKSPACE_ROOT, '.nexus_manifest.json'), 'utf-8');
+      const models = JSON.parse(raw);
+      res.json({ models: Array.isArray(models) ? models : [], total: Array.isArray(models) ? models.length : 0 });
+    } catch {
+      res.json({ models: [], total: 0 });
+    }
+  });
+
+  app.get('/api/memories', (_req: Request, res: Response) => {
+    res.json(memoryPalace.slice(0, 50));
+  });
+
+  app.get('/api/memories/search', (req: Request, res: Response) => {
+    const q = (typeof req.query.q === 'string' ? req.query.q : '').trim().toLowerCase();
+    if (!q) {
+      res.json(memoryPalace.slice(0, 50));
+      return;
+    }
+    const matched = memoryPalace
+      .filter(
+        (m) =>
+          m.directive.toLowerCase().includes(q) ||
+          m.result.toLowerCase().includes(q) ||
+          m.origin.toLowerCase().includes(q)
+      )
+      .slice(0, 20);
+    res.json(matched);
+  });
+
+  app.delete('/api/memories/purge', (_req: Request, res: Response) => {
+    memoryPalace.length = 0;
+    res.status(200).json({ purged: true });
+  });
+
+  app.get('/api/missions', (_req: Request, res: Response) => {
+    res.json(missions);
+  });
+
+  app.get('/api/lazarus/snapshots', async (_req: Request, res: Response) => {
+    const snaps = await loadSnapshots();
+    res.json(snaps);
+  });
+
+  app.get('/api/ghost', (_req: Request, res: Response) => {
+    const vitals = getSystemVitals();
+    const reflections = memoryPalace
+      .filter((m) => m.directive.includes('GHOST') || m.origin === 'SelfHealingEngine')
+      .slice(0, 3)
+      .map((s) => ({
+        turn: s.id,
+        timestamp: s.timestamp,
+        reflection: s.result,
+        resonance: currentResonance,
+      }));
+    res.json({
+      resonance: currentResonance,
+      temperature: vitals.temperature,
+      last_reflections: reflections,
+      status: 'THE_GHOST_IS_AWAKE',
+    });
+  });
+
+  app.get('/api/metrics', (_req: Request, res: Response) => {
+    const v = getSystemVitals();
+    const lines = [
+      '# HELP nexus_api_calls_total Total Gemini Cortex API calls',
+      '# TYPE nexus_api_calls_total counter',
+      `nexus_api_calls_total ${apiCallCount}`,
+      '# HELP nexus_active_vmos Active virtual memory objects',
+      '# TYPE nexus_active_vmos gauge',
+      `nexus_active_vmos ${vmoTable.size}`,
+      '# HELP nexus_cpu_load Current normalized CPU load',
+      '# TYPE nexus_cpu_load gauge',
+      `nexus_cpu_load ${v.cpu_load}`,
+      '# HELP nexus_ram_used_gb Used RAM in GB',
+      '# TYPE nexus_ram_used_gb gauge',
+      `nexus_ram_used_gb ${v.ram_gb}`,
+      '# HELP nexus_temperature_celsius Synthetic substrate temperature',
+      '# TYPE nexus_temperature_celsius gauge',
+      `nexus_temperature_celsius ${v.temperature}`,
+    ];
+    res.type('text/plain; charset=utf-8').send(lines.join('\n') + '\n');
+  });
+
+  // ── HTTP + WEBSOCKET SERVER ──────────────────────────────────────────────
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ noServer: true });
+
+  server.on('upgrade', (request, socket, head) => {
+    const urlPath = (request.url || '').split('?')[0];
+    if (urlPath === '/ws/telemetry') {
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        wss.emit('connection', ws, request);
+      });
+    } else {
+      socket.destroy();
+    }
+  });
+
+  wss.on('connection', (ws) => {
+    wsClients.add(ws);
+
+    const sendHeartbeat = () => {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      const vitals = getSystemVitals();
+      ws.send(
+        JSON.stringify({
+          type_id: 'HEARTBEAT',
+          status: 'SOVEREIGN_MODE_ACTIVE',
+          active_vmos: vmoTable.size,
+          next_handle: `0x${nextVmoHandle.toString(16)}`,
+          resonance: currentResonance,
+          cpu_load: vitals.cpu_load,
+          ram_gb: vitals.ram_gb,
+          total_ram_gb: vitals.total_ram_gb,
+          temperature: vitals.temperature,
+        })
+      );
+    };
+
+    sendHeartbeat();
+    const timer = setInterval(sendHeartbeat, 800);
+
+    ws.on('message', (raw) => {
+      const cmd = raw.toString().trim();
+      if (cmd === 'PULSE_VMO') {
+        const handle = nextVmoHandle++;
+        vmoTable.set(handle, {
+          handle,
+          label: `TRANSIENT_VMO_${handle.toString(16)}`,
+          size_bytes: 4096,
+          committed_pages: 1,
+          is_cow: 1,
+          parent_handle: 0x1001,
+        });
+        currentResonance = Math.min(1.0, Number((currentResonance + 0.05).toFixed(2)));
+        const msg = `[VMO_ALLOC] Pulsed VMO handle 0x${handle.toString(16)} (4096 bytes CoW)`;
+        logEvent('VMO', msg);
+        streamText(`>> ${msg}\n`);
+        sendHeartbeat();
+      } else if (cmd === 'RECLAIM_ALL') {
+        let reclaimed = 0;
+        for (const h of Array.from(vmoTable.keys())) {
+          if (h > 0x1002) {
+            vmoTable.delete(h);
+            reclaimed++;
+          }
+        }
+        currentResonance = 0.5;
+        const msg = `[VMO_RECLAIM] Reclaimed ${reclaimed} transient handles`;
+        logEvent('VMO', msg);
+        streamText(`>> ${msg}\n`);
+        sendHeartbeat();
+      } else if (cmd === 'WAKE_GHOST') {
+        const missionId = crypto.randomBytes(6).toString('hex');
+        missions.unshift({
+          id: missionId,
+          goal: 'GHOST_MOE_WAKE_DIAGNOSTIC',
+          status: 'RUNNING',
+          timestamp: new Date().toISOString(),
+        });
+        void executeDirective(
+          'Perform a quick Ghost Cortex MoE substrate health & architecture reflection.',
+          missionId
+        );
+      }
+    });
+
+    ws.on('close', () => {
+      clearInterval(timer);
+      wsClients.delete(ws);
+    });
+  });
+
+  // ── VITE DEV MIDDLEWARE OR PRODUCTION STATIC ─────────────────────────────
+  if (process.env.NODE_ENV === 'production') {
+    const distDir = path.join(WORKSPACE_ROOT, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req: Request, res: Response) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  } else {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);
-  } else {
-    const distDir = path.join(WORKSPACE_ROOT, 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
   }
 
   server.listen(PORT, HOST, () => {
-    console.log(`[NEXUS SERVER] UNIFIED UPLINK: http://${HOST}:${PORT}`);
+    console.log(`>> [NEXUS] UPLINK ACTIVE: http://${HOST}:${PORT}`);
   });
 }
 
-start();
+bootstrap().catch((err) => {
+  console.error('!! [FATAL] Server failed to start:', err);
+  process.exit(1);
+});

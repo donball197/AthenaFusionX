@@ -19,11 +19,11 @@
     }
 
     const OPS = [
-        {l:'SECURITY AUDIT', d:'audit all source files for security vulnerabilities unsafe blocks and hardcoded secrets', c:'#f87171'},
+        {l:'SECURITY AUDIT', d:'audit all workspace source files for security vulnerabilities unsafe blocks and hardcoded secrets', c:'#f87171'},
         {l:'PATH TRAVERSAL', d:'check all file path handling code for directory traversal vulnerabilities', c:'#fb923c'},
-        {l:'DEPENDENCY SCAN', d:'check dependencies for known vulnerable versions', c:'#fbbf24'},
+        {l:'DEPENDENCY SCAN', d:'check package.json dependencies for known vulnerable versions', c:'#fbbf24'},
         {l:'SECRET SCANNER', d:'scan all source files for hardcoded secrets API keys or passwords', c:'#a78bfa'},
-        {l:'FFI AUDIT', d:'audit all unsafe and extern C and Zig FFI bindings for memory safety issues', c:'#22d3ee'},
+        {l:'IPC & WS AUDIT', d:'audit WebSocket telemetry and API endpoints for input validation safety', c:'#22d3ee'},
         {l:'SANDBOX VERIFY', d:'verify the sandbox path validation logic cannot be bypassed', c:'#34d399'},
     ];
 </script>
@@ -71,7 +71,4 @@
         </div>
     </div>
 </div>
-
-<style>
-    @keyframes spin { to { transform: rotate(360deg); } }
-</style>
+<style>@keyframes spin { to { transform: rotate(360deg); } }</style>

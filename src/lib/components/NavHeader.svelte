@@ -1,13 +1,17 @@
 <script>
+    // ════════════════════════════════════════════════════════════
+    //  NavHeader — Top navigation bar with live vitals
+    // ════════════════════════════════════════════════════════════
     import { onMount, onDestroy } from 'svelte';
     import { layout, wsState, systemVitals } from '$lib/core/store.svelte.js';
 
-    let { activeNav = $bindable('WORKSPACE') } = $props();
+    let { activeNav = $bindable('ATHENA_OS') } = $props();
 
     const TABS = [
-        { id: 'NEXUS_OS',  color: '#00ffff' },
+        { id: 'ATHENA_OS', color: '#00ffff' },
         { id: 'IDE',       color: '#22d3ee' },
         { id: 'WORKSPACE', color: '#34d399' },
+        { id: 'MODELS',    color: '#38bdf8' },
         { id: 'VITALS',    color: '#fb923c' },
         { id: 'MEMORY',    color: '#a78bfa' },
         { id: 'SECOPS',    color: '#f87171' },
@@ -16,16 +20,16 @@
     ];
 
     let clockTime = $state(new Date().toLocaleTimeString('en-US', { hour12: false }));
-    let clockTimer;
+    let clockInterval;
 
     onMount(() => {
-        clockTimer = setInterval(() => {
+        clockInterval = setInterval(() => {
             clockTime = new Date().toLocaleTimeString('en-US', { hour12: false });
         }, 1000);
     });
 
     onDestroy(() => {
-        clearInterval(clockTimer);
+        clearInterval(clockInterval);
     });
 
     let tempColor = $derived(
@@ -45,9 +49,9 @@
             <span></span><span></span><span></span>
         </button>
         <div class="brand">
-            <span class="brand-n">NEXUS</span>
+            <span class="brand-n">ATHENA</span>
             <span class="brand-s">://</span>
-            <span class="brand-v">SINGULARITY</span>
+            <span class="brand-v">FUSION_X</span>
             <span class="brand-dot" class:dot-live={wsState.ready}></span>
         </div>
     </div>
@@ -111,7 +115,6 @@
     }
 
     .nav-left { display:flex; align-items:center; gap:10px; flex:none; min-width:180px; }
-
     .hamburger {
         display: flex; flex-direction: column; gap: 4px;
         background: none; border: none; cursor: pointer; padding: 4px;
@@ -122,7 +125,6 @@
         display: block; width: 18px; height: 1.5px;
         background: #22d3ee; border-radius: 1px;
     }
-
     .brand { display:flex; align-items:center; gap:4px; }
     .brand-n {
         font-size: 12px; font-weight: 900; font-style: italic;
@@ -153,7 +155,6 @@
         height: 100%;
         overflow: hidden;
     }
-
     .nav-tab {
         padding: 0 11px;
         background: transparent; border: none;
@@ -185,7 +186,6 @@
     .metric { font-size: 9px; font-weight: 700; font-family:'JetBrains Mono',monospace; white-space:nowrap; }
     .metric-sep { color: rgba(255,255,255,.1); font-size:9px; }
     .clock { font-size: 9px; color: rgba(255,255,255,.25); font-family:'JetBrains Mono',monospace; }
-
     .ws-pill {
         font-size: 8px; font-weight: 900; letter-spacing:.06em;
         padding: 2px 7px;
@@ -197,7 +197,6 @@
         color: #34d399; border-color: rgba(52,211,153,.4);
         text-shadow: 0 0 6px rgba(52,211,153,.5);
     }
-
     .ghost-toggle {
         background: rgba(167,139,250,.1); border: 1px solid rgba(167,139,250,.2);
         color: #a78bfa; font-size: 13px; width: 26px; height: 26px;
