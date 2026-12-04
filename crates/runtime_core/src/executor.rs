@@ -1066,7 +1066,23 @@ impl RoboticExecutor {
                 new_lines.push(replacement.as_str());
                 new_lines.extend(after);
 
-                tokio::fs::write(&safe_path, new_lines.join("\n")).await?;
+                let new_content = new_lines.join("\n");
+                if safe_path.extension().and_then(|e| e.to_str()) == Some("py")
+                    && py_syntax_error_for_edit(&content).await.is_none()
+                {
+                    if let Some(err) = py_syntax_error_for_edit(&new_content).await {
+                        let lo = start_idx.saturating_sub(2);
+                        let hi = std::cmp::min(end_idx_actual + 3, lines.len());
+                        let ctx: Vec<String> = (lo..hi)
+                            .map(|i| format!("{:>5}| {}", i + 1, lines[i]))
+                            .collect();
+                        return Ok(format!(
+                            "[REPLACE_LINES_REJECTED] {} lines {}-{} NOT applied (file unchanged): result would not parse as Python: {}\nCurrent file lines {}-{} (exact; any earlier edit shifts numbers):\n{}",
+                            path, start_line, end_line, err, lo + 1, hi, ctx.join("\n")
+                        ));
+                    }
+                }
+                tokio::fs::write(&safe_path, new_content).await?;
                 *self.action_cache.lock().await = crate::memory_cortex::ActionCache::new();
                 Ok(format!(
                     "[REPLACE_LINES_OK] Replaced lines {}-{} in {}",
@@ -1631,5 +1647,32 @@ mod marker_hygiene_tests {
         assert!(write_target_is_fresh(&name, std::time::UNIX_EPOCH));
         let future = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
         assert!(!write_target_is_fresh(&name, future));
+    }
+}
+
+
+/// Returns the syntax error text if `code` does not parse as Python.
+/// Returns None when it parses, or when python3 cannot be run (gate disabled).
+async fn py_syntax_error_for_edit(code: &str) -> Option<String> {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+    let mut child = tokio::process::Command::new("python3")
+        .args([
+            "-c",
+            "import ast,sys\ntry:\n    ast.parse(sys.stdin.read())\nexcept SyntaxError as e:\n    print(f'{e.msg} at line {e.lineno}: {e.text}')\n    sys.exit(1)",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    if let Some(mut si) = child.stdin.take() {
+        si.write_all(code.as_bytes()).await.ok()?;
+    }
+    let out = child.wait_with_output().await.ok()?;
+    if out.status.success() {
+        None
+    } else {
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 }

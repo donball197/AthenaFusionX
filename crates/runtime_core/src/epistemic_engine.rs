@@ -1372,8 +1372,8 @@ Examples:
 - execute_command:<command> -> emit execute_command with that exact command.
 - write_file:<path> -> emit write_file for that exact path.
 - edit_or_write:<path> -> prefer replace_lines or diff_patch if the file exists; otherwise write_file.
-- surgical_edit:<path> -> emit replace_lines or diff_patch for that exact path (do NOT use write_file).
-- surgical_edit_or_inspect:<path> -> emit replace_lines or diff_patch for that exact path, or read_file/search_code if an ImportError/AttributeError requires inspecting imported modules (do NOT use write_file).
+- surgical_edit:<path> -> emit diff_patch (preferred: line numbers go stale after any edit) or replace_lines for that exact path (do NOT use write_file).
+- surgical_edit_or_inspect:<path> -> emit diff_patch (preferred: line numbers go stale after any edit) or replace_lines for that exact path, or read_file/search_code if an ImportError/AttributeError requires inspecting imported modules (do NOT use write_file).
 - synthesize_report:<path> -> emit the required report action.
 
 Do NOT substitute a different tool merely because another tool appears more useful for the ORIGINAL DIRECTIVE.
