@@ -131,7 +131,52 @@ impl OutcomeVerifier {
                     // sentence, not a bare path, so exact-equality against
                     // the remainder of the line would reject a write that
                     // physically succeeded.
-                    crate::evidence_markers::write_path_satisfied(local_evidence, expected)
+                    let write_ok_found =
+                        crate::evidence_markers::write_path_satisfied(local_evidence, expected);
+                    if !write_ok_found {
+                        false
+                    } else {
+                        // CONFORMANCE_GATE: a [WRITE_OK] is superseded when a
+                        // WRITE_CONFORMANCE_FAILED appears after it in the
+                        // evidence stream. Prevents DAG completion while the
+                        // artifact is still failing its verification (e.g.
+                        // pytest reports N failed after a write).
+                        //
+                        // Line-anchored scan: only lines that literally START
+                        // with the marker are counted, so forged markers inside
+                        // read bodies or conformance output are ignored. We do
+                        // NOT use strip_read_bodies_for_markers here because it
+                        // treats WRITE_CONFORMANCE_FAILED output as a body and
+                        // strips the subsequent [WRITE_OK] line.
+                        let (mut last_ok, mut last_fail) = (None, None);
+                        let mut offset = 0usize;
+                        for line in local_evidence.split('\n') {
+                            if line.starts_with("[WRITE_OK]")
+                                || line.starts_with("[WRITE_NOOP]")
+                                || line.starts_with("[DIFF_PATCH_OK]")
+                                || line.starts_with("[REPLACE_LINES_OK]")
+                            {
+                                last_ok = Some(offset);
+                            } else if line.starts_with("[WRITE_CONFORMANCE_FAILED]")
+                                || line.starts_with(">> [WRITE CONFORMANCE]")
+                            {
+                                last_fail = Some(offset);
+                            }
+                            offset += line.len() + 1;
+                        }
+                        let stale = match (last_ok, last_fail) {
+                            (Some(ok), Some(fail)) => fail > ok,
+                            (None, Some(_)) => true,
+                            _ => false,
+                        };
+                        if stale {
+                            tracing::warn!(
+                                "[CONFORMANCE_GATE] {} superseded by WRITE_CONFORMANCE_FAILED; blocking completion",
+                                expected
+                            );
+                        }
+                        !stale
+                    }
                 }
                 CompletionCondition::PatchMarkerAcquired => {
                     crate::evidence_markers::has_patch_satisfied_marker(&own_evidence)
@@ -432,6 +477,33 @@ mod tests {
             1.0,
             &conditions
         ));
+    }
+
+    #[test]
+    fn conformance_gate_blocks_completion_after_failure() {
+        let conditions = vec![CompletionCondition::WritePathAcquired {
+            path: "glm-5.3-flash-from-scratch/tests/test_vision_unit.py".into(),
+        }];
+
+        // WRITE_OK followed by conformance failure -> must block.
+        let evidence_fail = concat!(
+            "[WRITE_OK] glm-5.3-flash-from-scratch/tests/test_vision_unit.py\n",
+            ">> [WRITE CONFORMANCE] [WRITE_CONFORMANCE_FAILED] pytest check failed: 2 failed, 34 passed\n",
+        );
+        assert!(
+            !OutcomeVerifier::mission_completion_authorized(evidence_fail, 1.0, &conditions),
+            "WRITE_CONFORMANCE_FAILED after WRITE_OK must block completion"
+        );
+
+        // Conformance failure followed by fresh WRITE_OK -> must authorize.
+        let evidence_recovered = concat!(
+            "[WRITE_CONFORMANCE_FAILED] pytest check failed: 2 failed, 34 passed\n",
+            "[WRITE_OK] glm-5.3-flash-from-scratch/tests/test_vision_unit.py\n",
+        );
+        assert!(
+            OutcomeVerifier::mission_completion_authorized(evidence_recovered, 1.0, &conditions),
+            "fresh WRITE_OK after conformance failure must authorize"
+        );
     }
 
     #[test]

@@ -130,6 +130,23 @@ pub fn classify_duplicate(
         }
     }
 
+    if let AgentAction::ReadFileChunk { path, start_line, .. } = action {
+        let marker = format!("[READ_CHUNK_OK] File: {} | Lines {}-", path, start_line);
+        if let Some(last_chunk) = evidence.rfind(&marker) {
+            let last_mut = [
+                evidence.rfind(&format!("[WRITE_OK] {}", path)),
+                evidence.rfind(&format!("[REPLACE_LINES_OK] {}", path)),
+                evidence.rfind(&format!("[DIFF_PATCH_OK] {}", path)),
+            ]
+            .into_iter()
+            .flatten()
+            .max();
+            if last_mut.is_none_or(|m| m < last_chunk) {
+                return FilterOutcome::FilterAndDecay;
+            }
+        }
+    }
+
     // CORTEXFIX: satisfied whole-file read -- never re-admit it.
     if let AgentAction::ReadFile { path, .. } = action {
         let already = crate::outcome_verifier::OutcomeVerifier::mission_completion_authorized(

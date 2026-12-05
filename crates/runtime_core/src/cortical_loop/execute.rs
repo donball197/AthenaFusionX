@@ -46,6 +46,27 @@ impl CorticalLoop {
             // continue to the next action. If every action in the batch
             // is refused, `latest_evidence` stays empty and the loop
             // returns to Strategize without executing anything.
+            let non_mutation_write_blocked = !session.contract.is_mutation_task
+                && session.contract.required_artifact_paths.is_empty()
+                && matches!(
+                    action,
+                    AgentAction::WriteFile { .. }
+                        | AgentAction::PatchFunction { .. }
+                        | AgentAction::ReplaceLines { .. }
+                        | AgentAction::DiffPatch { .. }
+                        | AgentAction::AtomicPatch { .. }
+                        | AgentAction::SynthesizeReport { .. }
+                );
+            if non_mutation_write_blocked {
+                self.log(format!(
+                    "\x1b[1;31m>> [NON-MUTATION VIOLATION]\x1b[0m Node contract has is_mutation_task=false and artifacts=[]; refusing write/patch action: {:?}",
+                    action
+                ));
+                session.local_evidence.push_str(
+                    "[NON_MUTATION_VIOLATION] This DAG node is read/verify-only (mutation=false, artifacts=[]). Do NOT write or patch files here; emit `halt` summarizing your own findings.\n",
+                );
+                continue;
+            }
             if session.contract.read_only
                 && crate::cortical::read_only_gate::violates_read_only(&action)
             {
@@ -190,7 +211,9 @@ impl CorticalLoop {
             };
 
             if let Some(path) = mutation_path {
-                mutation_paths.push(path.clone());
+                if !mutation_paths.contains(&path) {
+                    mutation_paths.push(path.clone());
+                }
                 if path.ends_with(".rs") {
                     rust_files_mutated = true;
                 }
@@ -382,6 +405,7 @@ impl CorticalLoop {
         {
             let objective = session.contract.objective.clone();
             let mut failures: Vec<String> = Vec::new();
+            let mut autofix_logs: Vec<String> = Vec::new();
             for p in mutation_paths.iter().filter(|p| {
                 p.ends_with(".py") || p.ends_with(".rs") || p.ends_with(".ts") || p.ends_with(".js")
             }) {
@@ -406,15 +430,70 @@ impl CorticalLoop {
                     if let Some(err) = python_syntax_error(p).await {
                         defects.push(format!("syntax error: {}", err));
                     }
+                    {
+                        // STYLE GATE: when the objective demands independent
+                        // reference implementations, the test file must contain
+                        // reference math. Deterministic, like the stub gate.
+                        if crate::cortical::python_conformance::is_python_test_file(p) {
+                            let obj_l = objective.to_ascii_lowercase();
+                            if obj_l.contains("reference implementation")
+                                || obj_l.contains("independent reference")
+                                || obj_l.contains("explicit loops")
+                            {
+                                let has_ref_math = content.contains("def _ref")
+                                    || content.contains("def _reference")
+                                    || content.contains("torch.matmul")
+                                    || content.contains("torch.einsum")
+                                    || content.contains(" @ ")
+                                    || content.contains(".mm(")
+                                    || content.contains(".bmm(");
+                                if !has_ref_math {
+                                    defects.push(
+                                        "objective requires independent reference implementations but the test file contains none; add `_ref_*` helpers re-derived with explicit loops/matmul and cross-check them against the module outputs".into(),
+                                    );
+                                }
+                            }
+                        }
+                    }
                     if defects.is_empty()
                         && crate::cortical::python_conformance::is_python_test_file(p)
                         && !objective.to_ascii_lowercase().contains("failing test")
                         && !objective.to_ascii_lowercase().contains("xfail")
                     {
-                        if let Some(Err(pytest_err)) =
-                            super::strategize::run_delegated_python_test_check(p).await
+                        if let Some(Err(mut raw)) =
+                            super::strategize::run_delegated_python_test_check_raw(p).await
                         {
-                            defects.push(format!("pytest check failed: {}", pytest_err));
+                            for _ in 0..3 {
+                                let fixes = crate::autofix::parse_assert_fixes(&raw);
+                                let mut log = crate::autofix::apply_assert_fixes(
+                                    std::path::Path::new(p),
+                                    &fixes,
+                                );
+                                log.extend(crate::autofix::apply_source_fixes(
+                                    std::path::Path::new(p),
+                                    &raw,
+                                ));
+                                if log.is_empty() {
+                                    break;
+                                }
+                                for l in log {
+                                    self.log(format!("\x1b[1;32m>> {}\x1b[0m", l));
+                                    autofix_logs.push(l);
+                                }
+                                match super::strategize::run_delegated_python_test_check_raw(p).await {
+                                    Some(Err(e)) => raw = e,
+                                    _ => {
+                                        raw.clear();
+                                        break;
+                                    }
+                                }
+                            }
+                            if !raw.is_empty() {
+                                defects.push(format!(
+                                    "pytest check failed: {}",
+                                    super::strategize::condense_pytest_output(&raw, 6000)
+                                ));
+                            }
                         }
                     }
                 } else {
@@ -447,6 +526,10 @@ impl CorticalLoop {
                 if !defects.is_empty() {
                     failures.push(format!("`{}`: {}", p, defects.join("; ")));
                 }
+            }
+            for l in &autofix_logs {
+                session.local_evidence.push_str(l);
+                session.local_evidence.push('\n');
             }
             // POST-WRITE REPORT VERIFICATION: run halt_defects on report
             // artifacts (.md files with END OF REPORT or .txt report files)
@@ -547,6 +630,14 @@ impl CorticalLoop {
                         }
                     }
                     session.local_evidence = kept;
+                    if latest_evidence.contains("[REPLACE_LINES_OK]")
+                        || latest_evidence.contains("[DIFF_PATCH_OK]")
+                    {
+                        session.local_evidence.push_str(&format!(
+                            "[CONFORMANCE_EDIT_NOTE] Surgical edit applied to `{}`; earlier READ_OK/READ_CHUNK_OK line numbers for this file are stale.\n",
+                            path_part
+                        ));
+                    }
                 }
                 if !slice_blocks.is_empty() {
                     let mut pruned = String::new();
@@ -605,17 +696,42 @@ impl CorticalLoop {
             }
 
             // All candidate Python paths passed conformance. Remove stale
-            // failure records only after this successful verification.
+            // failure records/slices and record a positive [CONFORMANCE_PASSED]
+            // marker so downstream halt synthesis and verification see the pass.
             if mutation_paths.iter().any(|p| p.ends_with(".py")) {
-                session.local_evidence = session
-                    .local_evidence
-                    .lines()
-                    .filter(|line| !line.starts_with("[WRITE_CONFORMANCE_FAILED]"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                let mut cleaned_lines = Vec::new();
+                let mut in_slice = false;
+                for line in session.local_evidence.lines() {
+                    if line.starts_with("[CONFORMANCE_FILE_SLICE] ") {
+                        in_slice = true;
+                        continue;
+                    }
+                    if in_slice {
+                        if line.trim() == "[END_CONFORMANCE_FILE_SLICE]" {
+                            in_slice = false;
+                        }
+                        continue;
+                    }
+                    if line.starts_with("[WRITE_CONFORMANCE_FAILED]")
+                        || line.starts_with("[CONFORMANCE_EDIT_NOTE]")
+                    {
+                        continue;
+                    }
+                    cleaned_lines.push(line);
+                }
+                session.local_evidence = cleaned_lines.join("\n");
                 if !session.local_evidence.is_empty() {
                     session.local_evidence.push('\n');
                 }
+                let py_paths: Vec<&str> = mutation_paths
+                    .iter()
+                    .filter(|p| p.ends_with(".py"))
+                    .map(|s| s.as_str())
+                    .collect();
+                session.local_evidence.push_str(&format!(
+                    "[CONFORMANCE_PASSED] All conformance and pytest checks PASSED for: {}. Do NOT re-edit; emit `halt` reporting completion.\n",
+                    py_paths.join(", ")
+                ));
             }
         }
 

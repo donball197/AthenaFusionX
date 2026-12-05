@@ -349,7 +349,10 @@ impl CorticalLoop {
 
         if let Some(evidence) = ancestor_evidence {
             if !evidence.trim().is_empty() {
-                context_chunks.push(format!("\n[ANCESTOR NODE EVIDENCE]\n{}", evidence));
+                let (clean_anc, _) = inherit_physical_evidence(evidence.trim());
+                if !clean_anc.trim().is_empty() {
+                    context_chunks.push(format!("\n[ANCESTOR NODE EVIDENCE]\n{}", clean_anc));
+                }
             }
         }
         let world_context =
@@ -399,6 +402,24 @@ impl CorticalLoop {
             &world_context,
         )
         .await?;
+        // FILTER: drop hypotheses that re-read files already fully read
+        // in this node's evidence. The strategist should explore NEW files.
+        let hypotheses: Vec<String> = hypotheses
+            .into_iter()
+            .filter(|h| {
+                if let Some(path) = h.strip_prefix("read_file:") {
+                    let marker = format!("[READ_OK] {}", path.trim());
+                    let already_read = session.local_evidence.contains(&marker);
+                    if already_read {
+                        self.log(format!(
+                            "\x1b[90m  -> Skipped already-read: {}\x1b[0m", h
+                        ));
+                        return false;
+                    }
+                }
+                true
+            })
+            .collect();
 
         // HYPOTHESIS SELECTION DETERMINISM:
         //

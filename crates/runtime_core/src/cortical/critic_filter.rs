@@ -228,7 +228,7 @@ impl CorticalLoop {
                 let already_injected =
                     crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
                         .contains("[STUCK_HALT_INJECTED]");
-                if recon_done && !already_injected {
+                if recon_done && !already_injected && !session.contract.is_mutation_task && session.contract.required_artifact_paths.is_empty() {
                     self.log(
                         "\x1b[1;33m>> [STUCK NODE] Recon complete; injecting evidence-derived halt instead of failing.\x1b[0m"
                             .to_string(),
@@ -242,6 +242,40 @@ impl CorticalLoop {
                             &session.local_evidence,
                         ),
                     }]);
+                }
+                // STUCK-FORCED-REREAD: if stuck during conformance repair,
+                // inject a forced re-read of the failing file instead of
+                // failing the node. The strategist's file-state model is
+                // stale after patches; a re-read breaks the spiral.
+                {
+                    let already_reread = crate::cortical::util::strip_read_bodies_for_markers(
+                        &session.local_evidence,
+                    )
+                    .contains("[STUCK_FORCED_REREAD]");
+                    if !already_reread
+                        && session.local_evidence.contains("[WRITE_CONFORMANCE_FAILED]")
+                    {
+                        let failing_path = session
+                            .local_evidence
+                            .lines()
+                            .find(|l| l.starts_with("[WRITE_CONFORMANCE_FAILED]"))
+                            .and_then(|l| {
+                                l.find('`').and_then(|i| {
+                                    l[i + 1..].find('`').map(|j| l[i + 1..i + 1 + j].to_string())
+                                })
+                            });
+                        if let Some(path) = failing_path {
+                            self.log(format!(
+                                "\x1b[1;33m>> [STUCK FORCED REREAD] Stuck during conformance repair; forcing re-read of `{}`.\x1b[0m",
+                                path
+                            ));
+                            session.local_evidence.push_str(&format!(
+                                "[STUCK_FORCED_REREAD] Stuck during conformance repair. The next action MUST be read_file:{} to see the current file state. Do NOT propose any diff_patch until you have re-read the file.\n",
+                                path
+                            ));
+                            return AntiLoopOutcome::NeedsStrategize;
+                        }
+                    }
                 }
                 self.log(format!(
                     "\x1b[1;31m>> [STUCK NODE] {} all-duplicate proposal batches with no new evidence. Failing node early.\x1b[0m",

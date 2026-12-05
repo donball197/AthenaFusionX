@@ -123,6 +123,18 @@ pub fn extract_actions(response: &str) -> Result<Vec<AgentAction>> {
         return Ok(actions);
     }
 
+    // Fix 2b: OpenAI tool_calls envelope: {"tool_calls": [{...}, {...}]}.
+    // The strategist sometimes wraps its action array in a tool_calls key.
+    // Unwrap the inner array and recurse through the full pipeline.
+    if text.starts_with('{') && text.contains("\"tool_calls\"") {
+        if let Ok(wrapper) = serde_json::from_str::<serde_json::Value>(text) {
+            if let Some(calls) = wrapper.get("tool_calls").and_then(|c| c.as_array()) {
+                let inner = serde_json::to_string(calls).unwrap_or_default();
+                return extract_actions(&inner);
+            }
+        }
+    }
+
     // 1. Raw write artifact intercept
     if text.contains("[WRITE_FILE_TARGET]:") && text.contains("[WRITE_FILE_CONTENT]:") {
         if let Some(target_start) = text.find("[WRITE_FILE_TARGET]:") {

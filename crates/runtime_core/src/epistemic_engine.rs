@@ -1248,7 +1248,7 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
         let evidence_limit: usize = std::env::var("NEXUS_STRATEGIST_EVIDENCE_CHARS")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(24000);
+            .unwrap_or(64000);
         // Keep a compact index of completed reads/writes/commands above the
         // pruned tail so the Strategist does not forget earlier READ_OK files
         // and burn turns re-proposing them into [LOOP_VETO].
@@ -1300,20 +1300,61 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
                 .chars()
                 .skip(evidence_so_far.chars().count().saturating_sub(evidence_limit))
                 .collect();
+            let mut pinned_failures = String::new();
+            if !tail.contains("=================================== FAILURES ===================================")
+            {
+                if let Some(pos) = evidence_so_far.rfind("[WRITE_CONFORMANCE_FAILED]") {
+                    let snippet: String = evidence_so_far[pos..].chars().take(7000).collect();
+                    pinned_failures.push_str("[PINNED LATEST CONFORMANCE / PYTEST FAILURE]\n");
+                    pinned_failures.push_str(&snippet);
+                    pinned_failures.push_str("\n[END PINNED FAILURE]\n\n");
+                }
+            }
+            if !tail.contains("[CONFORMANCE_FILE_SLICE]") {
+                if let Some(s_pos) = evidence_so_far.rfind("[CONFORMANCE_FILE_SLICE]") {
+                    let end_pos = evidence_so_far[s_pos..]
+                        .find("[END_CONFORMANCE_FILE_SLICE]")
+                        .map(|rel| s_pos + rel + "[END_CONFORMANCE_FILE_SLICE]".len())
+                        .unwrap_or_else(|| evidence_so_far.len());
+                    let slice_snip: String = evidence_so_far[s_pos..end_pos].chars().take(3000).collect();
+                    pinned_failures.push_str(&slice_snip);
+                    pinned_failures.push_str("\n\n");
+                }
+            }
             format!(
-                "{}[... EARLIER HISTORY PRUNED FOR CONTEXT BUDGET ...]\n\n{}",
-                index_block, tail
+                "{}{}[... EARLIER HISTORY PRUNED FOR CONTEXT BUDGET ...]\n\n{}",
+                index_block, pinned_failures, tail
             )
         } else {
             evidence_so_far.to_string()
         };
 
+        let (tool_ability_line, large_file_rules) = if strategy.starts_with("surgical_edit:")
+            || strategy.starts_with("diff_patch:")
+            || strategy.starts_with("replace_lines:")
+            || strategy.starts_with("patch_function:")
+        {
+            (
+                "- TOOL ABILITY: Surgical repair mode active. Emit `replace_lines` or `diff_patch` directly using `[CONFORMANCE_FILE_SLICE]` and pytest errors (`read_file_chunk`/`read_file` are disabled in this mode).",
+                "CRITICAL SURGICAL REPAIR RULES (MANDATORY):\n1. `read_file_chunk` and `read_file` are NOT available in this strategy. Do NOT ask to read more of the file and do NOT demand >= 90% coverage.\n2. Fix ONLY the failing lines shown in `[CONFORMANCE_FILE_SLICE]` and pytest output already in EVIDENCE GATHERED SO FAR.\n3. You MUST end your response with a valid JSON array containing `replace_lines` or `diff_patch` actions right now (never plain prose without JSON).",
+            )
+        } else if strategy.starts_with("surgical_edit_or_inspect:") {
+            (
+                "- TOOL ABILITY: Surgical repair or targeted inspect mode. Prefer `replace_lines` or `diff_patch`; only use `read_file_chunk` or `search_code` if a required line or module definition is missing from evidence.",
+                "CRITICAL SURGICAL REPAIR RULES (MANDATORY):\n1. You do NOT need >= 90% coverage of a deliverable file before repairing failing tests. Prefer `replace_lines` or `diff_patch` using `[CONFORMANCE_FILE_SLICE]` and pytest errors.\n2. Only call `read_file_chunk` on an unread line range if a specific failing test is missing from evidence, and NEVER re-read a range already in `[COMPLETED EVIDENCE INDEX]` or vetoed by `[LOOP_VETO]` -- UNLESS the file has been modified by a prior patch (look for `[DIFF_PATCH_OK]`, `[REPLACE_LINES_OK]`, or `[CONFORMANCE_EDIT_NOTE]` after the last read). After a mutation, the file content has changed and re-reading is MANDATORY before proposing another edit.\n3. Always end your response with a valid JSON action array.",
+            )
+        } else {
+            (
+                "- TOOL ABILITY: For large files use `read_file_chunk` (up to 600 lines per call) or `search_code`.",
+                "CRITICAL MULTI-PASS RULES FOR LARGE FILES (MANDATORY):\n1. Never declare the analysis complete after reading only one chunk.\n2. Always track progress explicitly in your reasoning:\n   \"Lines read so far: X–Y / Total Z. Coverage: XX%\"\n3. Continue requesting the next chunk until you have read ≥ 90% of the target file\n   OR you can clearly prove the remaining unread portion is irrelevant.\n4. Only after the above condition is met may you emit a halt / final_answer.\n5. Use chunks of up to 600 lines. Never re-read a file or range already present in the evidence or [COMPLETED EVIDENCE INDEX].",
+            )
+        };
         let prompt = format!(
             r#"You are Athena's Strategist, a high-capability reasoning model.
 PHYSICAL PROFILE & ABILITIES:
 - PLATFORM: Cloud-hosted heavy model with a large context window.
 - CONTEXT LIMIT: Large. Evidence history is provided in full. Never truncate your final report.
-- TOOL ABILITY: For large files use `read_file_chunk` (up to 600 lines per call) or `search_code`.
+{}
 
 CRITICAL RULE [NODE SCOPING]: Your deliverable is exactly what OBJECTIVE
 and MANDATORY NODE SUCCESS CRITERIA describe. Steps in ROOT DIRECTIVE
@@ -1328,14 +1369,7 @@ MANDATORY NODE SUCCESS CRITERIA. If you are on `halt`, deliver the halt
 text for your own node now, with no reference to other nodes.
 
 
-CRITICAL MULTI-PASS RULES FOR LARGE FILES (MANDATORY):
-1. Never declare the analysis complete after reading only one chunk.
-2. Always track progress explicitly in your reasoning:
-   "Lines read so far: X–Y / Total Z. Coverage: XX%"
-3. Continue requesting the next chunk until you have read ≥ 90% of the target file
-   OR you can clearly prove the remaining unread portion is irrelevant.
-4. Only after the above condition is met may you emit a halt / final_answer.
-5. Use chunks of up to 600 lines. Never re-read a file or range already present in the evidence or [COMPLETED EVIDENCE INDEX].
+{}
 
 - COMPLETION PROTOCOL: When your analysis or recon is complete, DO NOT output markdown and DO NOT attempt to rewrite the file. You MUST output a JSON `halt` action and place your complete final explanation in the "reasoning" field. If the mission specifies an output format (for example ROOT_CAUSE / TRACE / FIX), the reasoning field MUST use exactly those labeled sections, each containing concrete findings with file and line references; never write only a statement that the analysis is complete. Wrap every function, struct and symbol name you cite in backticks. Wrap every function, struct and symbol name you cite in backticks.
 
@@ -1414,7 +1448,7 @@ Do not expose or reproduce your internal reasoning or tool-protocol
 deliberation in any action argument. For write_file, the "content" argument
 must contain only the requested artifact. The native tool call is the
 authoritative action representation."#,
-            mission, strategy, world_context, bounded_evidence
+            tool_ability_line, large_file_rules, mission, strategy, world_context, bounded_evidence
         );
 
         let is_open_halt_strategy = strategy.starts_with("halt:");
@@ -1733,7 +1767,7 @@ OUTPUT ONLY VALID JSON: {{"critique": "", "confidence_modifier": <float from
         let is_halt = action.trim_start().eq_ignore_ascii_case("halt")
             || evidence.trim_start().starts_with("[HALT]");
         let (max_chars, head_chars, tail_chars) =
-            if is_halt { (12_000, 6_000, 6_000) } else { (2_500, 1_000, 1_500) };
+            if is_halt { (12_000, 6_000, 6_000) } else { (8_000, 4_000, 4_000) };
         let n = evidence.chars().count();
         if n <= max_chars {
             evidence.to_string()
@@ -1769,6 +1803,7 @@ ACTION TAKEN: {}
 EVIDENCE GATHERED:
 {}
 Does this evidence represent meaningful partial progress? CRITICAL ANTI-HALLUCINATION RULE: Evaluate ONLY the exact ACTION TAKEN and its EVIDENCE. Do NOT award points for unexecuted steps mentioned in the STRATEGY. FAILED ACTIONS MUST NEVER RECEIVE A POSITIVE MODIFIER. An OS/command failure (non-zero exit status, PATH_NOT_FOUND) is NEGATIVE evidence even if the failure provides useful diagnostic information. Diagnostic usefulness does not constitute task progress. Apply a negative modifier (e.g. -0.15 to -0.30).
+ELISION RULE: '[... EVIDENCE ELIDED FOR EVALUATOR ...]' is inserted ONLY by the evaluator prompt-budget harness and NEVER indicates a partial or truncated read by the agent. When ACTION TAKEN is read_file or read_file_chunk and EVIDENCE GATHERED begins with [READ_OK] or [READ_CHUNK_OK], score it as a complete physical read and NEVER penalize for '[... EVIDENCE ELIDED FOR EVALUATOR ...]'.
 NEGATIVE SPACE RULE: For read-only audits, surveys, or artifact checks, a clean [SEARCH_CODE_OK] returning 'No code matches found in specified path.' IS valid deterministic negative-space evidence and MUST receive a small positive modifier (0.05 to 0.15), NEVER negative. Only use 0.0 (never negative) if the objective explicitly requires finding existing target code to WRITE or UPDATE a file and came up empty.
 HALT RULE: If ACTION TAKEN is 'halt', ONLY give a positive modifier if the halt actually fulfills ALL parts of the STRATEGY/objective and EVIDENCE GATHERED proves every required check or artifact succeeded. NEVER give a positive modifier if the halt reasoning admits an unmet criterion, a gate refusal, a missing check, inability to verify, or placeholder text (such as "No top-level declarations matched") -- score those negative (-0.15 to -0.30). Note: '[... EVIDENCE ELIDED FOR EVALUATOR ...]' is a prompt-budget ellipsis inserted by the evaluator harness, NOT truncation of the agent's halt output -- never penalize for it.
 MUTATION RULE: A successful mutating command (write, patch, mv, rm, mkdir, synthesize_report, etc.) with [CMD_OK] and no stdout is genuine positive progress, not neutral reconnaissance -- do not score it 0.0 solely for lacking output.

@@ -213,11 +213,15 @@ impl CorticalLoop {
             crate::completion_engine::SubgoalCompletionEngine::has_recon_conditions(
                 &session.contract,
             );
+        let pytest_inspect_pending =
+            unresolved_pytest_conformance_needs_inspection(&session.local_evidence);
+        let pytest_failure_unresolved =
+            unresolved_pytest_conformance_failure(&session.local_evidence);
         let write_phase_ready = Self::write_phase_ready(
             &session.contract,
             &unwritten_targets,
             recon_ready || !has_recon_conditions,
-        ) && coverage_gaps_closed;
+        ) && (coverage_gaps_closed || pytest_inspect_pending || pytest_failure_unresolved);
 
         // DETERMINISTIC PHASE TRANSITION:
         //
@@ -257,10 +261,24 @@ impl CorticalLoop {
         let requires_structured_deliverable_early =
             crate::completion_engine::requires_semantic_verification(&session.contract.objective)
                 || !deliverable_contract_defects(&session.contract.objective, "").is_empty();
-        let pytest_inspect_pending =
-            unresolved_pytest_conformance_needs_inspection(&session.local_evidence);
-        let pytest_failure_unresolved =
-            unresolved_pytest_conformance_failure(&session.local_evidence);
+        let read_loop_vetoed_since_edit = {
+            let clean = strip_read_bodies_for_markers(&session.local_evidence);
+            let lines: Vec<&str> = clean.lines().collect();
+            let last_edit_or_fail = lines
+                .iter()
+                .rposition(|l| {
+                    let t = l.trim_start();
+                    t.starts_with("[WRITE_CONFORMANCE_FAILED]")
+                        || t.starts_with("[REPLACE_LINES_OK]")
+                        || t.starts_with("[DIFF_PATCH_OK]")
+                })
+                .unwrap_or(0);
+            lines.iter().skip(last_edit_or_fail).any(|l| {
+                let t = l.trim_start();
+                t.starts_with("[LOOP_VETO]")
+                    && (t.contains("read_file_chunk:") || t.contains("read_file:"))
+            })
+        };
         let mut active_strategy = if write_phase_ready && pytest_inspect_pending {
             let target_existing_multiline = unwritten_targets.first().is_some_and(|target| {
                 !target.ends_with(".md")
@@ -300,7 +318,7 @@ impl CorticalLoop {
                 && prior_attempt
                 && !requires_structured_deliverable_early
             {
-                if pytest_failure_unresolved {
+                if pytest_failure_unresolved && !read_loop_vetoed_since_edit {
                     format!("surgical_edit_or_inspect:{}", target)
                 } else {
                     format!("surgical_edit:{}", target)
@@ -607,16 +625,42 @@ impl CorticalLoop {
                         .map(|c| c.lines().filter(|l| !l.trim().is_empty()).count() >= 10)
                         .unwrap_or(false);
                 if prior_attempt && existing_multiline {
-                    // DEADLOCK BREAKER: 3+ strategy violations means the lock itself blocks progress.
+                    // DEADLOCK BREAKER: 3+ strategy violations OR 3+ critic
+                    // vetoes since last progress means the lock blocks repair.
                     let violation_count = strategy_violation_count(&session.local_evidence);
-                    if violation_count >= 3 {
+                    let clean_ev = strip_read_bodies_for_markers(&session.local_evidence);
+                    let vetoes_since_progress = {
+                        let lines: Vec<&str> = clean_ev.lines().collect();
+                        let last_ok = lines.iter()
+                            .rposition(|l| {
+                                let t = l.trim_start();
+                                t.starts_with("[WRITE_OK]")
+                                    || t.starts_with("[REPLACE_LINES_OK]")
+                                    || t.starts_with("[DIFF_PATCH_OK]")
+                                    || t.starts_with("[CMD_OK]")
+                                    || t.starts_with("[READ_CHUNK_OK]")
+                                    || t.starts_with("[READ_OK]")
+                            })
+                            .unwrap_or(0);
+                        lines.iter()
+                            .skip(last_ok)
+                            .filter(|l| {
+                                let t = l.trim_start();
+                                t.starts_with("[CRITIC_VETO]")
+                                    || t.starts_with("[CRITIC_REPEAT_VETO]")
+                            })
+                            .count()
+                    };
+                    if violation_count >= 3 || vetoes_since_progress >= 3 {
                         active_strategy = String::new();
                         self.log(format!(
-                            "\x1b[1;33m>> [DEADLOCK BREAKER]\x1b[0m {} strategy violations detected; releasing strategy lock on `{}`.",
-                            violation_count, target_path
+                            "\x1b[1;33m>> [DEADLOCK BREAKER]\x1b[0m {} strategy violations / {} critic vetoes since progress; releasing strategy lock on `{}`.",
+                            violation_count, vetoes_since_progress, target_path
                         ));
                     } else {
-                        active_strategy = if pytest_inspect_pending || pytest_failure_unresolved {
+                        active_strategy = if (pytest_inspect_pending || pytest_failure_unresolved)
+                            && !read_loop_vetoed_since_edit
+                        {
                             format!("surgical_edit_or_inspect:{}", target_path)
                         } else {
                             format!("surgical_edit:{}", target_path)
@@ -732,6 +776,41 @@ impl CorticalLoop {
         // deliverable is never interrupted by a read directive.
         let coverage_gap =
             session.coverage.largest_interior_gap().or_else(|| session.coverage.largest_gap());
+
+        // COVERAGE GAP ESCAPE: when a gap exists and the strategy is locked
+        // to surgical_edit, temporarily allow a read_file_chunk of the gap
+        // range so the strategist can close the recon gap before continuing
+        // repair. Only fires if the gap hasn't been addressed.
+        if !pytest_inspect_pending && !pytest_failure_unresolved {
+            if let Some((gap_s, gap_e)) = coverage_gap {
+                let gap_target = session
+                    .coverage
+                    .current_path()
+                    .map(|p| p.to_string())
+                    .unwrap_or_default();
+                let is_write_deliverable = session
+                    .contract
+                    .required_artifact_paths
+                    .iter()
+                    .any(|a| crate::evidence_paths::paths_equivalent(&a.path, &gap_target));
+                if active_strategy.starts_with("surgical_edit")
+                    && !gap_target.is_empty()
+                    && !is_write_deliverable
+                {
+                    let already_got_gap = session.local_evidence.contains(&format!(
+                        "[READ_CHUNK_OK] File: {} | Lines {}-",
+                        gap_target, gap_s
+                    ));
+                    if !already_got_gap {
+                        active_strategy = format!("read_file_chunk:{}", gap_target);
+                        self.log(format!(
+                            "\x1b[1;33m>> [COVERAGE GAP ESCAPE]\x1b[0m Gap {}-{} of {}; overriding surgical lock to read gap range first.",
+                            gap_s, gap_e, gap_target
+                        ));
+                    }
+                }
+            }
+        }
 
         // A pinned `read_file:<path>` strategy narrows the strategist's native tool set to
         // read_file only, so a COVERAGE MANDATE that demands read_file_chunk cannot be
@@ -953,12 +1032,16 @@ impl CorticalLoop {
                 if looks_truncated {
                     let tail: String = trimmed[trimmed.floor_char_boundary(trimmed.len().saturating_sub(30))..].to_string();
                     let digest = auto_halt_report_gate_pass(&session.local_evidence);
+                    // Preserve the strategist's diagnosis (first 200 chars)
+                    // before the digest replacement
+                    let prefix = &trimmed[..trimmed.floor_char_boundary(trimmed.len().min(200))];
+                    let combined = format!("{}\n\n[TRUNCATION DIGEST]\n{}", prefix, digest);
                     self.log(format!(
-                        "\x1b[1;33m>> [HALT TRUNCATION AUTO-FIX]\x1b[0m Halt ends with '{}...'; replacing with digest ({} chars).",
+                        "\x1b[1;33m>> [HALT TRUNCATION AUTO-FIX]\x1b[0m Halt ends with '{}...'; preserving diagnosis prefix + digest ({} chars).",
                         tail,
-                        digest.len()
+                        combined.len()
                     ));
-                    *reasoning = digest;
+                    *reasoning = combined;
                 }
             }
         }
@@ -1200,19 +1283,35 @@ impl CorticalLoop {
             if let (Some((gap_s, gap_e)), Some(gap_path)) =
                 (coverage_gap, session.coverage.current_path().map(|p| p.to_string()))
             {
-                let gap_len = (gap_e as i64 - gap_s as i64 + 1).clamp(1, 400);
-                if let Ok(fallback) = serde_json::from_value::<AgentAction>(serde_json::json!({
-                    "type": "read_file_chunk",
-                    "path": gap_path,
-                    "start_line": gap_s,
-                    "max_lines": gap_len,
-                    "reasoning": "Deterministic coverage fallback after repeated strategist parse faults."
-                })) {
-                    self.log(format!(
-                        "\x1b[1;36m>> [CORTEX] Strategist failed to emit a parsable action twice; issuing the ledger-mandated read_file_chunk {}-{} of `{}` directly.\x1b[0m",
-                        gap_s, gap_e, gap_path
-                    ));
-                    actions.push(fallback);
+                let clean_fb = strip_read_bodies_for_markers(&session.local_evidence);
+                let gap_already_tried = clean_fb.contains(&format!(
+                    "[READ_CHUNK_OK] File: {} | Lines {}-",
+                    gap_path, gap_s
+                )) || clean_fb.contains(&format!(
+                    "read_file_chunk:{}:{}@",
+                    gap_path, gap_s
+                ));
+                if !gap_already_tried {
+                    let gap_len = (gap_e as i64 - gap_s as i64 + 1).clamp(1, 400);
+                    if let Ok(fallback) = serde_json::from_value::<AgentAction>(serde_json::json!({
+                        "type": "read_file_chunk",
+                        "path": gap_path,
+                        "start_line": gap_s,
+                        "max_lines": gap_len,
+                        "reasoning": "Deterministic coverage fallback after repeated strategist parse faults."
+                    })) {
+                        active_strategy = format!("read_file_chunk:{}", gap_path);
+                        let c = strip_read_bodies_for_markers(&session.local_evidence);
+                        let skip = c.contains(&format!("[READ_CHUNK_OK] File: {} | Lines {}-", gap_path, gap_s)) || c.contains(&format!("read_file_chunk:{}:{}@", gap_path, gap_s));
+                        if !skip {
+                            active_strategy = format!("read_file_chunk:{}", gap_path);
+                            self.log(format!(
+                                "\x1b[1;36m>> [CORTEX] Strategist failed to emit a parsable action twice; issuing the ledger-mandated read_file_chunk {}-{} of `{}` directly.\x1b[0m",
+                                gap_s, gap_e, gap_path
+                            ));
+                            actions.push(fallback);
+                        }
+                    }
                 }
             }
         }
@@ -1845,15 +1944,33 @@ impl CorticalLoop {
             return None;
         }
         let evidence: String = session.local_evidence.chars().take(70_000).collect();
+        // Optional per-project ground truth: nearest `.coder_grounding.md` above the target.
+        let grounding: String = {
+            let mut found = String::new();
+            let mut cur = std::path::absolute(path).ok();
+            for _ in 0..5 {
+                cur = cur.and_then(|p| p.parent().map(|q| q.to_path_buf()));
+                let Some(dir) = cur.clone() else { break };
+                if let Ok(t) = std::fs::read_to_string(dir.join(".coder_grounding.md")) {
+                    found = format!(
+                        "GROUND TRUTH (verified against the code; do not contradict):\n{}\n\n",
+                        t.trim()
+                    );
+                    break;
+                }
+            }
+            found
+        };
         let mut feedback =
             format!("The previous attempt had these defects:\n- {}\n", first_defects.join("\n- "));
         for attempt in 0..3usize {
             let slice = &models[attempt.min(models.len() - 1)..];
             let prompt = format!(
-                "Write the complete contents of `{path}`.\nOUTPUT RULES: output ONLY raw Python source, starting with the first line of the file. No prose, no markdown fences, no explanation.\n\nOBJECTIVE:\n{obj}\n\n{feedback}\nEVIDENCE (source files already read):\n{evidence}\n",
+                "Write the complete contents of `{path}`.\nOUTPUT RULES: output ONLY raw Python source, starting with the first line of the file. No prose, no markdown fences, no explanation.\n\nOBJECTIVE:\n{obj}\n\n{grounding}{feedback}\nEVIDENCE (source files already read):\n{evidence}\n",
                 path = path,
                 obj = session.contract.objective,
                 feedback = feedback,
+                grounding = grounding,
                 evidence = evidence
             );
             let raw = match EpistemicEngine::coder_complete(
@@ -1957,7 +2074,7 @@ async fn py_ast_check(code: &str) -> Result<(), String> {
     }
 }
 
-pub(super) async fn run_delegated_python_test_check(path: &str) -> Option<Result<(), String>> {
+pub(super) async fn run_delegated_python_test_check_raw(path: &str) -> Option<Result<(), String>> {
     if !is_python_test_file(path) {
         return None;
     }
@@ -1997,7 +2114,14 @@ pub(super) async fn run_delegated_python_test_check(path: &str) -> Option<Result
         combined.push('\n');
         combined.push_str(&stderr);
     }
-    Some(Err(condense_pytest_output(&combined, 6000)))
+    Some(Err(combined))
+}
+
+pub(super) async fn run_delegated_python_test_check(path: &str) -> Option<Result<(), String>> {
+    match run_delegated_python_test_check_raw(path).await {
+        Some(Err(raw)) => Some(Err(condense_pytest_output(&raw, 6000))),
+        other => other,
+    }
 }
 
 pub(crate) fn unresolved_pytest_conformance_needs_inspection(evidence: &str) -> bool {
@@ -2051,7 +2175,7 @@ pub(crate) fn unresolved_pytest_conformance_failure(evidence: &str) -> bool {
     }
 }
 
-fn condense_pytest_output(raw: &str, max_bytes: usize) -> String {
+pub(super) fn condense_pytest_output(raw: &str, max_bytes: usize) -> String {
     let capped_lines: Vec<String> = raw
         .lines()
         .map(|l| {

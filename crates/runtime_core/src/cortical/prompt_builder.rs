@@ -195,7 +195,7 @@ pub fn conformance_feedback(evidence: &str) -> String {
             || f.contains("[CONFORMANCE_FILE_SLICE]")
     });
     if surgical_mode {
-        out.push_str("\nFIX REQUIREMENTS:\n- The file already exists on disk: use surgical `replace_lines` or `diff_patch` on ONLY the failing lines\n- Do NOT rewrite the whole file with `write_file`\n- Address EVERY defect listed above\n");
+        out.push_str("\nFIX REQUIREMENTS:\n- The file already exists on disk: use surgical `replace_lines` or `diff_patch` on ONLY the failing lines\n- Emit at most ONE `replace_lines` action per turn (multiple `replace_lines` in one turn shift line numbers), or use `diff_patch` for multiple independent hunks\n- Do NOT rewrite the whole file with `write_file`\n- Address EVERY defect listed above\n- When writing assertions on token counts, masking boundaries, or shapes, include a brief index-tracing comment showing which input indices map to which output positions\n- Before asserting on output shapes or constructor parameters, verify against the actual source signatures in evidence; do NOT guess API semantics\n");
     } else {
         out.push_str("\nFIX REQUIREMENTS:\n- Write the COMPLETE file in ONE write_file call\n- Address EVERY defect listed above\n");
     }

@@ -858,7 +858,7 @@ impl RoboticExecutor {
                 // Tiny chunks make large-file audits unfinishable, so enforce
                 // a floor and a cap.
                 let start_idx = start_line.saturating_sub(1);
-                let max_lines = max_lines.clamp(250, 800);
+                let max_lines = max_lines.clamp(1, 800);
 
                 if start_idx >= total_lines {
                     return Ok(format!(
@@ -1156,7 +1156,40 @@ impl RoboticExecutor {
             MotorAction::DiffPatch { path, search, replace } => {
                 let safe_path = sanitize(&path)?;
                 let original = tokio::fs::read_to_string(&safe_path).await?;
-                let patched = crate::diff::DiffEngine::apply(&original, &search, &replace)?;
+                let patched = crate::diff::DiffEngine::apply(&original, &search, &replace)
+                    .map_err(|e| {
+                        // PRE-FLIGHT CONTEXT: show current file content near
+                        // the search target so the strategist can see what
+                        // the file actually looks like after prior patches.
+                        let search_lines: Vec<&str> = search
+                            .lines()
+                            .map(|l| l.trim())
+                            .filter(|l| !l.is_empty())
+                            .collect();
+                        let source_lines: Vec<&str> = original.lines().collect();
+                        let mut ctx = String::new();
+                        for (i, src_line) in source_lines.iter().enumerate() {
+                            let src_trimmed = src_line.trim();
+                            if search_lines.iter().any(|s| *s == src_trimmed) {
+                                let start = i.saturating_sub(15);
+                                let end = (i + 16).min(source_lines.len());
+                                for (j, l) in source_lines[start..end].iter().enumerate() {
+                                    ctx.push_str(&format!("{:4} | {}\n", start + j + 1, l));
+                                }
+                                break;
+                            }
+                        }
+                        if ctx.is_empty() {
+                            let end = 30.min(source_lines.len());
+                            for (j, l) in source_lines[..end].iter().enumerate() {
+                                ctx.push_str(&format!("{:4} | {}\n", j + 1, l));
+                            }
+                        }
+                        anyhow::anyhow!(
+                            "{}\n\n[CURRENT_FILE_STATE]\n{}\n\nSearch block is stale after a prior patch. Re-read the file and propose a corrected search block.",
+                            e, ctx
+                        )
+                    })?;
                 tokio::fs::write(&safe_path, &patched).await?;
                 _dist.broadcast_file_shift(&path, "diff_patch");
                 *self.action_cache.lock().await = crate::memory_cortex::ActionCache::new();
