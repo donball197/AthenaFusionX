@@ -419,6 +419,10 @@ fn main() -> Result<()> {
             };
             let mut sandbox_modified_files: Vec<PathBuf> = Vec::new();
 
+            {
+                let (h, m) = nexus_ast_tool::query_cache::QueryCache::global().stats();
+                eprintln!(">>> [QUERY_CACHE] hits={h} misses={m}");
+            }
             if findings.is_empty() {
                 println!(
                     "==> [Security Auditor] No obvious dangerous sinks found. Codebase looks clean!"
