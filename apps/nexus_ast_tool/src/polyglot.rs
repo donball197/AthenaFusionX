@@ -733,10 +733,16 @@ impl PolyglotScanner {
                 let is_suppressed = if sink_start < source_lines.len() {
                     let check_start = sink_start.saturating_sub(1);
                     source_lines[check_start..=sink_start].iter().any(|line| {
-                        (line.contains("nexus-ignore")
-                            || line.contains("nosemgrep")
-                            || line.contains("#[allow("))
-                            && (line.contains(rule_id) || line.contains("all"))
+                        let Some(pos) =
+                            line.find("nexus-ignore").or_else(|| line.find("nosemgrep"))
+                        else {
+                            return false;
+                        };
+                        let rest = &line[pos..];
+                        let has_word_all = rest
+                            .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+                            .any(|tok| tok == "all");
+                        rest.contains(rule_id) || has_word_all
                     })
                 } else {
                     false
@@ -1043,13 +1049,24 @@ impl PolyglotScanner {
                 i += 1;
             }
 
-            if closed && args.len() > 1 {
-                for arg in &args[1..] {
-                    if !Self::is_valid_php_lvalue_ref(arg) {
-                        return Err(format!(
-                            "PHP RUNTIME ERROR: bind_param() requires variable references, not expression '{}' — assign it to a local $var first",
-                            arg
-                        ));
+            let is_procedural = patch[..open_idx].ends_with("mysqli_stmt_bind_param(");
+            let is_method = patch[..open_idx].ends_with("->bind_param(");
+            if closed && (is_procedural || is_method) {
+                let ref_start = if is_procedural { 2 } else { 1 };
+                if is_procedural && !args.is_empty() && !Self::is_valid_php_lvalue_ref(args[0]) {
+                    return Err(format!(
+                        "PHP RUNTIME ERROR: mysqli_stmt_bind_param() first arg must be a statement variable, got '{}'",
+                        args[0]
+                    ));
+                }
+                if args.len() > ref_start {
+                    for arg in &args[ref_start..] {
+                        if !Self::is_valid_php_lvalue_ref(arg) {
+                            return Err(format!(
+                                "PHP RUNTIME ERROR: bind_param() requires variable references, not expression '{}' — assign it to a local $var first",
+                                arg
+                            ));
+                        }
                     }
                 }
             }

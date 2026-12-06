@@ -194,31 +194,38 @@ pub fn extract_actions(response: &str) -> Result<Vec<AgentAction>> {
 
     // 3. Strict JSON boundary discovery (Do NOT match pseudo-text like [TOOL]:
     //    or marker brackets like `[READ_OK]` inside a top-level `{...}` object's string fields).
-    let arr_start = extracted
-        .find("[{")
-        .or_else(|| extracted.find("[\n"))
-        .or_else(|| extracted.find("[\""))
-        .or_else(|| extracted.find("[ \""))
-        .or_else(|| extracted.find('['));
-    let obj_start = extracted.find("{\"").or_else(|| extracted.find("{\n"));
+    fn find_json_array_start(s: &str) -> Option<usize> {
+        for (i, b) in s.bytes().enumerate() {
+            if b == b'[' {
+                let rest = s[i + 1..].trim_start();
+                if rest.starts_with('{') || rest.starts_with(']') {
+                    return Some(i);
+                }
+            }
+        }
+        None
+    }
+
+    fn find_json_object_start(s: &str) -> Option<usize> {
+        for (i, b) in s.bytes().enumerate() {
+            if b == b'{' {
+                let rest = s[i + 1..].trim_start();
+                if rest.starts_with('"') || rest.starts_with('}') {
+                    return Some(i);
+                }
+            }
+        }
+        None
+    }
+
+    let arr_start = find_json_array_start(extracted);
+    let obj_start = find_json_object_start(extracted);
 
     let json_str = match (extracted.starts_with('{'), obj_start, arr_start) {
-        (true, _, _) => match (extracted.find('{'), extracted.rfind('}')) {
-            (Some(s), Some(e)) if e >= s => &extracted[s..=e],
-            _ => return Err(anyhow::anyhow!("No JSON boundaries found in model output.")),
-        },
-        (false, Some(os), Some(as_)) if os < as_ => match extracted.rfind('}') {
-            Some(e) if e >= os => &extracted[os..=e],
-            _ => return Err(anyhow::anyhow!("No JSON boundaries found in model output.")),
-        },
-        (false, Some(os), None) => match extracted.rfind('}') {
-            Some(e) if e >= os => &extracted[os..=e],
-            _ => return Err(anyhow::anyhow!("No JSON boundaries found in model output.")),
-        },
-        (false, _, Some(as_)) => match extracted.rfind(']') {
-            Some(e) if e >= as_ => &extracted[as_..=e],
-            _ => return Err(anyhow::anyhow!("No JSON boundaries found in model output.")),
-        },
+        (true, _, _) => extracted,
+        (false, Some(os), Some(as_)) if os < as_ => &extracted[os..],
+        (false, Some(os), None) => &extracted[os..],
+        (false, _, Some(as_)) => &extracted[as_..],
         _ => return Err(anyhow::anyhow!("No JSON boundaries found in model output.")),
     };
 

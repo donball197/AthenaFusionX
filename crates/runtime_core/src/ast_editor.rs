@@ -1,6 +1,8 @@
 use anyhow::{Context, Result};
 use nexus_ast_tool::mutation::{MutationStrategy, ReplaceFunctionBody};
+use nexus_ast_tool::polyglot::SupportedLanguage;
 use std::fs;
+use std::path::Path;
 
 pub struct AstEditor;
 
@@ -12,8 +14,13 @@ impl AstEditor {
         let source = fs::read_to_string(path)
             .with_context(|| format!("AstEditor failed to read source file at '{}'", path))?;
 
-        let strategy = ReplaceFunctionBody;
-        let patched = strategy.apply(&source, function_name, new_body).map_err(|e| {
+        let target_path = Path::new(path);
+        let patched = if SupportedLanguage::from_path(target_path).is_some() {
+            ReplaceFunctionBody::apply_for_path(target_path, &source, function_name, new_body)
+        } else {
+            ReplaceFunctionBody.apply(&source, function_name, new_body)
+        }
+        .map_err(|e| {
             anyhow::anyhow!(
                 "AstEditor failed to patch function '{}' in '{}': {}",
                 function_name,

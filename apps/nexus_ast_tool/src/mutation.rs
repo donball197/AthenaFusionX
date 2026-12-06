@@ -254,22 +254,49 @@ fn find_rust_function_body(source: &str, symbol: &str) -> MutationResult<(usize,
 /// re-nested inside the target function.
 fn extract_python_payload_body(payload: &str) -> String {
     let trimmed = payload.trim();
-    let lines: Vec<&str> = trimmed.lines().collect();
-    if lines.is_empty() {
+    if trimmed.is_empty() {
         return payload.to_string();
     }
-
-    let first = lines[0].trim_start();
-    let is_full_def = first.starts_with("def ") || first.starts_with("async def ");
-    if !is_full_def {
+    let language = SupportedLanguage::Python.tree_sitter_language();
+    let mut parser = Parser::new();
+    if parser.set_language(&language).is_err() {
         return payload.to_string();
     }
+    let Some(tree) = parser.parse(trimmed, None) else {
+        return payload.to_string();
+    };
+    if tree.root_node().has_error() {
+        return payload.to_string();
+    }
+    let Ok(query) = crate::query_cache::cached(
+        &language,
+        "python",
+        "(function_definition body: (block) @body)",
+    ) else {
+        return payload.to_string();
+    };
+    let mut cursor = QueryCursor::new();
+    let mut matches = cursor.matches(&query, tree.root_node(), trimmed.as_bytes());
+    let Some(body_node) = matches
+        .next()
+        .and_then(|m| m.captures.first())
+        .map(|c| c.node)
+    else {
+        return payload.to_string();
+    };
 
-    let body_lines: Vec<&str> = lines.iter().skip(1).copied().collect();
+    let mut start = body_node.start_byte();
+    let end = body_node.end_byte();
+    if let Some(nl) = trimmed[..start].rfind('\n') {
+        let line_start = nl + 1;
+        if trimmed[line_start..start].chars().all(|c| c == ' ' || c == '\t') {
+            start = line_start;
+        }
+    }
+    let body_lines: Vec<&str> = trimmed[start..end].lines().collect();
     if body_lines.iter().all(|l| l.trim().is_empty()) {
         return "pass".to_string();
     }
-
     let min_indent = body_lines
         .iter()
         .filter(|l| !l.trim().is_empty())

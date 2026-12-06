@@ -229,8 +229,6 @@ pub fn native_tool_name_for_strategy(strategy: &str) -> Option<&'static str> {
         Some("synthesize_report")
     } else if strategy == "halt" || strategy.starts_with("halt:") {
         Some("halt")
-    } else if strategy.starts_with("surgical_edit:") {
-        Some("replace_lines")
     } else {
         None
     }
@@ -252,11 +250,18 @@ pub fn tool_declarations_for_strategy(
     // They must not fall through to the unrestricted phase tool set, and
     // must not be forced to one arbitrary tool by the single-tool resolver.
     let allowed_tools: Option<&[&str]> = if strategy.starts_with("surgical_edit_or_inspect:") {
-        Some(&["read_file", "read_file_chunk", "search_code", "replace_lines", "diff_patch"])
+        Some(&[
+            "read_file",
+            "read_file_chunk",
+            "search_code",
+            "replace_lines",
+            "diff_patch",
+            "patch_function",
+        ])
     } else if strategy.starts_with("surgical_edit:") {
-        Some(&["replace_lines", "diff_patch", "search_code"])
+        Some(&["replace_lines", "diff_patch", "patch_function", "search_code"])
     } else if strategy.starts_with("edit_or_write:") {
-        Some(&["replace_lines", "diff_patch", "write_file"])
+        Some(&["replace_lines", "diff_patch", "patch_function", "write_file"])
     } else {
         None
     };
@@ -331,17 +336,45 @@ pub fn tool_declarations_for_phase(phase: CognitivePhase) -> Vec<FunctionDeclara
 
 pub fn parse_tool_call(tool_name: &str, args: &serde_json::Value) -> Result<AgentAction, String> {
     let get_str = |field: &str| -> Result<String, String> {
-        args.get(field)
-            .and_then(|v| v.as_str())
+        if field == "reasoning" {
+            return Ok(args
+                .get("reasoning")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string());
+        }
+        let val = args.get(field).or_else(|| {
+            if field == "path" {
+                args.get("filepath")
+            } else {
+                None
+            }
+        });
+        val.and_then(|v| v.as_str())
             .map(|s| s.to_string())
             .ok_or_else(|| format!("Missing or invalid field '{}' in tool call args", field))
     };
 
     let get_int = |field: &str| -> Result<usize, String> {
-        args.get(field)
-            .and_then(|v| v.as_u64())
-            .map(|n| n as usize)
-            .ok_or_else(|| format!("Missing or invalid integer field '{}'", field))
+        let Some(v) = args.get(field) else {
+            return Err(format!("Missing or invalid integer field '{}'", field));
+        };
+        if let Some(n) = v.as_u64() {
+            return Ok(n as usize);
+        }
+        if let Some(f) = v.as_f64() {
+            if f >= 0.0 {
+                return Ok(f as usize);
+            }
+        }
+        if let Some(s) = v.as_str() {
+            if let Ok(f) = s.trim().parse::<f64>() {
+                if f >= 0.0 {
+                    return Ok(f as usize);
+                }
+            }
+        }
+        Err(format!("Missing or invalid integer field '{}'", field))
     };
 
     match tool_name {
@@ -455,27 +488,60 @@ pub fn parse_tool_call(tool_name: &str, args: &serde_json::Value) -> Result<Agen
     }
 }
 
-pub fn extract_tool_call_from_response(
+pub fn extract_tool_calls_from_response(
     response_json: &serde_json::Value,
-) -> Result<AgentAction, String> {
-    if let Some(fc) = response_json.pointer("/candidates/0/content/parts/0/functionCall") {
-        let name = fc["name"].as_str().ok_or("Gemini tool call missing 'name'")?;
-        let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
-        return parse_tool_call(name, &args);
+) -> Result<Vec<AgentAction>, String> {
+    if let Some(parts) =
+        response_json.pointer("/candidates/0/content/parts").and_then(|v| v.as_array())
+    {
+        let mut actions = Vec::new();
+        for part in parts {
+            if let Some(fc) = part.get("functionCall") {
+                let name = fc["name"].as_str().ok_or("Gemini tool call missing 'name'")?;
+                let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
+                actions.push(parse_tool_call(name, &args)?);
+            }
+        }
+        if !actions.is_empty() {
+            return Ok(actions);
+        }
     }
 
-    if let Some(tc) = response_json.pointer("/choices/0/message/tool_calls/0") {
-        let name = tc
-            .pointer("/function/name")
-            .and_then(|v| v.as_str())
-            .ok_or("OpenAI tool call missing function name")?;
-        let args_str = tc.pointer("/function/arguments").and_then(|v| v.as_str()).unwrap_or("{}");
-        let args: serde_json::Value = serde_json::from_str(args_str)
-            .map_err(|e| format!("Failed to parse tool arguments JSON string: {}", e))?;
-        return parse_tool_call(name, &args);
+    if let Some(calls) =
+        response_json.pointer("/choices/0/message/tool_calls").and_then(|v| v.as_array())
+    {
+        let mut actions = Vec::new();
+        for tc in calls {
+            let name = tc
+                .pointer("/function/name")
+                .and_then(|v| v.as_str())
+                .ok_or("OpenAI tool call missing function name")?;
+            let args_val = tc.pointer("/function/arguments");
+            let args: serde_json::Value = match args_val {
+                Some(serde_json::Value::String(s)) => serde_json::from_str(s)
+                    .map_err(|e| format!("Failed to parse tool arguments JSON string: {}", e))?,
+                Some(v @ serde_json::Value::Object(_)) => v.clone(),
+                _ => json!({}),
+            };
+            actions.push(parse_tool_call(name, &args)?);
+        }
+        if !actions.is_empty() {
+            return Ok(actions);
+        }
     }
 
     Err("No native tool call found in model response payload.".to_string())
+}
+
+pub fn extract_tool_call_from_response(
+    response_json: &serde_json::Value,
+) -> Result<AgentAction, String> {
+    extract_tool_calls_from_response(response_json).and_then(|mut actions| {
+        actions
+            .drain(..)
+            .next()
+            .ok_or_else(|| "No native tool call found in model response payload.".to_string())
+    })
 }
 
 #[cfg(test)]
@@ -495,7 +561,7 @@ mod surgical_strategy_tool_tests {
     fn surgical_edit_exposes_only_patch_tools() {
         assert_eq!(
             names(CognitivePhase::Execution, "surgical_edit:pkg/tests/test_module.py"),
-            vec!["diff_patch".to_string(), "replace_lines".to_string()]
+            vec!["diff_patch".to_string(), "patch_function".to_string(), "replace_lines".to_string()]
         );
     }
 
@@ -505,6 +571,7 @@ mod surgical_strategy_tool_tests {
             names(CognitivePhase::All, "surgical_edit_or_inspect:pkg/tests/test_module.py"),
             vec![
                 "diff_patch".to_string(),
+                "patch_function".to_string(),
                 "read_file".to_string(),
                 "read_file_chunk".to_string(),
                 "replace_lines".to_string(),
@@ -517,7 +584,7 @@ mod surgical_strategy_tool_tests {
     fn surgical_strategies_are_not_forced_to_one_native_tool() {
         assert_eq!(
             native_tool_name_for_strategy("surgical_edit:pkg/tests/test_module.py"),
-            Some("replace_lines")
+            None
         );
         assert_eq!(
             native_tool_name_for_strategy("surgical_edit_or_inspect:pkg/tests/test_module.py"),

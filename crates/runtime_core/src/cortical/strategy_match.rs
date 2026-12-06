@@ -220,19 +220,24 @@ pub fn action_matches_strategy(strategy: &str, action: &AgentAction) -> bool {
     }
 
     if let Some(expected_path) = strategy.strip_prefix("edit_or_write:") {
-        return matches!(
-            action,
+        return match action {
             AgentAction::DiffPatch { path, .. }
-                | AgentAction::ReplaceLines { path, .. }
-                | AgentAction::WriteFile { path, .. }
-                if same_path(path, expected_path)
-        );
+            | AgentAction::ReplaceLines { path, .. }
+            | AgentAction::WriteFile { path, .. } => same_path(path, expected_path),
+            AgentAction::PatchFunction { path, function_name, .. } => {
+                same_path(path, expected_path) && !function_name.trim().is_empty()
+            }
+            _ => false,
+        };
     }
 
     if let Some(expected_path) = strategy.strip_prefix("surgical_edit:") {
         return match action {
             AgentAction::DiffPatch { path, .. } | AgentAction::ReplaceLines { path, .. } => {
                 same_path(path, expected_path)
+            }
+            AgentAction::PatchFunction { path, function_name, .. } => {
+                same_path(path, expected_path) && !function_name.trim().is_empty()
             }
             AgentAction::SearchCode { .. } => true,
             _ => false,
@@ -243,6 +248,9 @@ pub fn action_matches_strategy(strategy: &str, action: &AgentAction) -> bool {
         return match action {
             AgentAction::DiffPatch { path, .. } | AgentAction::ReplaceLines { path, .. } => {
                 same_path(path, expected_path)
+            }
+            AgentAction::PatchFunction { path, function_name, .. } => {
+                same_path(path, expected_path) && !function_name.trim().is_empty()
             }
             AgentAction::ReadFile { .. }
             | AgentAction::ReadFileChunk { .. }

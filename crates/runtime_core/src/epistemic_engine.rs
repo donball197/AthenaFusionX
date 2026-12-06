@@ -1,7 +1,7 @@
 #![allow(warnings)]
 use crate::json_parser::sanitize_json_escapes;
 use crate::provider::{resolve_provider, AuthStyle};
-use crate::tools::schema::{all_tool_declarations, extract_tool_call_from_response};
+use crate::tools::schema::{all_tool_declarations, extract_tool_call_from_response, extract_tool_calls_from_response};
 use anyhow::{anyhow, Result};
 use nexus_strategy_algorithms::{DirectiveInputs, DirectiveStrategyCompiler};
 use reqwest::Client;
@@ -414,9 +414,29 @@ impl EpistemicEngine {
                     _ => {}
                 }
 
-                if let Ok(action) = extract_tool_call_from_response(&body) {
-                    if let Ok(json_str) = serde_json::to_string(&vec![action]) {
-                        return Ok(json_str);
+                match extract_tool_calls_from_response(&body) {
+                    Ok(actions) => {
+                        if let Ok(json_str) = serde_json::to_string(&actions) {
+                            return Ok(json_str);
+                        }
+                    }
+                    Err(e) => {
+                        let had_native_call = body
+                            .pointer("/choices/0/message/tool_calls")
+                            .and_then(|v| v.as_array())
+                            .is_some_and(|a| !a.is_empty())
+                            || body
+                                .pointer("/candidates/0/content/parts")
+                                .and_then(|v| v.as_array())
+                                .is_some_and(|parts| {
+                                    parts.iter().any(|p| p.get("functionCall").is_some())
+                                });
+                        if had_native_call {
+                            eprintln!(
+                                "[TOOL_CALL_EXTRACT_ERR] model={} err={}",
+                                model_endpoint, e
+                            );
+                        }
                     }
                 }
 
@@ -1335,13 +1355,13 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
             || strategy.starts_with("patch_function:")
         {
             (
-                "- TOOL ABILITY: Surgical repair mode active. Emit `replace_lines`, `diff_patch`, or `search_code` directly using `[CONFORMANCE_FILE_SLICE]` and pytest errors (`read_file_chunk`/`read_file` are disabled in this mode; use `search_code` on defining modules if a signature or shape is unclear).",
-                "CRITICAL SURGICAL REPAIR RULES (MANDATORY):\n1. `read_file_chunk` and `read_file` are NOT available in this strategy (use `search_code` only if you need a defining module signature). Do NOT demand >= 90% coverage.\n2. Fix failing tests by editing assertion AND setup lines in the enclosing function. NEVER revert or toggle back an earlier change just because a subsequent line in the same test now fails; keep fixed lines and fix only the remaining broken line or another failing test. You may batch multiple `diff_patch` actions in one JSON array.\n3. You MUST end your response with a valid JSON array containing `replace_lines`, `diff_patch`, or `search_code` actions right now (never plain prose without JSON).",
+                "- TOOL ABILITY: Surgical repair mode active. Emit `patch_function` (AST-based; supply the COMPLETE function including its `def`/`fn` signature), `diff_patch`, `replace_lines`, or `search_code` directly using `[CONFORMANCE_FILE_SLICE]` and pytest errors (`read_file_chunk`/`read_file` are disabled; do NOT search files already in `[READ_OK]`).",
+                "CRITICAL SURGICAL REPAIR RULES (MANDATORY):\n1. `read_file_chunk` and `read_file` are NOT available in this strategy (do NOT demand >= 90% coverage, and do NOT call `search_code` on a file already read in `[READ_OK]`).\n2. Fix failing tests by editing assertion AND setup lines in the enclosing function (`patch_function` replaces the entire function cleanly via AST if `new_body` starts with `def <name>(...):`, or batch multiple `diff_patch` actions). NEVER revert an earlier fix just because a later line fails.\n3. You MUST emit a tool call or valid JSON array containing `patch_function`, `diff_patch`, `replace_lines`, or `search_code` right now (never plain prose without JSON/tool call).",
             )
         } else if strategy.starts_with("surgical_edit_or_inspect:") {
             (
-                "- TOOL ABILITY: Surgical repair or targeted inspect mode. Prefer `replace_lines` or `diff_patch`; only use `read_file_chunk` or `search_code` if a required line or module definition is missing from evidence.",
-                "CRITICAL SURGICAL REPAIR RULES (MANDATORY):\n1. You do NOT need >= 90% coverage of a deliverable file before repairing failing tests. Prefer `replace_lines` or `diff_patch` using `[CONFORMANCE_FILE_SLICE]` and pytest errors. If a prior edit on the same range was vetoed as duplicate, widen the target range or edit the enclosing function setup.\n2. Only call `read_file_chunk` on an unread line range if a specific failing test is missing from evidence, and NEVER re-read a range already in `[COMPLETED EVIDENCE INDEX]` or vetoed by `[LOOP_VETO]` -- UNLESS the file has been modified by a prior patch (look for `[DIFF_PATCH_OK]`, `[REPLACE_LINES_OK]`, or `[CONFORMANCE_EDIT_NOTE]` after the last read). After a mutation, the file content has changed and re-reading is MANDATORY before proposing another edit.\n3. Always end your response with a valid JSON action array.",
+                "- TOOL ABILITY: Surgical repair or targeted inspect mode. Prefer `patch_function` (complete `def`/`fn` item), `diff_patch`, or `replace_lines`; only use `read_file_chunk` or `search_code` if a required line or unread module definition is missing from evidence.",
+                "CRITICAL SURGICAL REPAIR RULES (MANDATORY):\n1. You do NOT need >= 90% coverage of a deliverable file before repairing failing tests. Prefer `patch_function` (complete function with signature) or `diff_patch` using `[CONFORMANCE_FILE_SLICE]` and pytest errors. If a prior edit was vetoed as duplicate, widen the target range or replace the full function via `patch_function`.\n2. Only call `read_file_chunk` on an unread line range if a failing test is missing from evidence, and NEVER re-read or search a file/range already in `[READ_OK]` / `[COMPLETED EVIDENCE INDEX]` or vetoed by `[LOOP_VETO]` -- UNLESS modified by a prior patch (`[DIFF_PATCH_OK]`, `[PATCH_FUNCTION_OK]`, `[REPLACE_LINES_OK]`).\n3. Always end your response with a valid JSON action array or tool call.",
             )
         } else {
             (
@@ -1406,8 +1426,8 @@ Examples:
 - execute_command:<command> -> emit execute_command with that exact command.
 - write_file:<path> -> emit write_file for that exact path.
 - edit_or_write:<path> -> prefer replace_lines or diff_patch if the file exists; otherwise write_file.
-- surgical_edit:<path> -> emit diff_patch (preferred: line numbers go stale after any edit) or replace_lines for that exact path (do NOT use write_file).
-- surgical_edit_or_inspect:<path> -> emit diff_patch (preferred: line numbers go stale after any edit) or replace_lines for that exact path, or read_file/search_code if an ImportError/AttributeError requires inspecting imported modules (do NOT use write_file).
+- surgical_edit:<path> -> emit patch_function (complete function including signature), diff_patch (preferred for small hunks), or replace_lines for that exact path (do NOT use write_file).
+- surgical_edit_or_inspect:<path> -> emit patch_function, diff_patch, or replace_lines for that exact path, or read_file_chunk/search_code only if unread source context is needed (do NOT use write_file).
 - synthesize_report:<path> -> emit the required report action.
 
 Do NOT substitute a different tool merely because another tool appears more useful for the ORIGINAL DIRECTIVE.

@@ -94,7 +94,7 @@ pub const TOOL_CONTRACTS: &[ToolContract] = &[
         name: "patch_function",
         binary_path: "internal::agent_action",
         flags: &["path", "function_name", "new_body"],
-        usage_pattern: "patch_function <filepath> <function_name> <new_body> (Surgically replaces an entire Rust function via AST, ignoring whitespace issues. ALWAYS PREFERRED OVER write_file FOR RUST CODE.)",
+        usage_pattern: "patch_function <filepath> <function_name> <new_body> (Surgically replaces an entire function via polyglot Tree-sitter AST across Rust, Python, JS/TS, C/C++, Go, PHP, Zig; new_body must include the full signature such as def/fn.)",
     },
     ToolContract {
         name: "diff_patch",

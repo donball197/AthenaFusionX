@@ -451,6 +451,12 @@
   },
   {
     "provider": "Nvidia",
+    "name": "perplexity-ai/pplx-decider-v1.3",
+    "context": "Unknown",
+    "category": "GENERAL"
+  },
+  {
+    "provider": "Nvidia",
     "name": "poolside/laguna-xs-2.1",
     "context": "Unknown",
     "category": "GENERAL"

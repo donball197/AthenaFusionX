@@ -316,6 +316,7 @@ impl CorticalLoop {
                     t.starts_with("[WRITE_CONFORMANCE_FAILED]")
                         || t.starts_with("[REPLACE_LINES_OK]")
                         || t.starts_with("[DIFF_PATCH_OK]")
+                        || t.starts_with("[PATCH_FUNCTION_OK]")
                 })
                 .unwrap_or(0);
             let read_vetoes = lines
@@ -798,6 +799,7 @@ impl CorticalLoop {
                                 t.starts_with("[WRITE_OK]")
                                     || t.starts_with("[REPLACE_LINES_OK]")
                                     || t.starts_with("[DIFF_PATCH_OK]")
+                                    || t.starts_with("[PATCH_FUNCTION_OK]")
                                     || t.starts_with("[CMD_OK]")
                                     || t.starts_with("[CODER_RECOVERY]")
                                     || t.starts_with("[WRITE_CONFORMANCE_FAILED]")
@@ -1060,7 +1062,7 @@ impl CorticalLoop {
                     .to_string(),
             );
             format!(
-                "{}\n{}\n[REPAIR RULES] The source modules the tests exercise are read-only ground truth. When an assertion fails because the module's ACTUAL output differs from the test's expectation (the failure shows the actual value), change the expectation to the actual behavior, derived from the config or inputs where possible. Do NOT revert or toggle back an earlier fix just because a later assertion line in the same test fails—read the exact line number in Defect 1 / [CONFORMANCE_PROGRESS] and fix only the remaining broken line. When multiple independent tests fail, you may batch multiple `diff_patch` actions in one JSON array. Use `search_code` on the defining module if unsure of expected shapes or arguments.",
+                "{}\n{}\n[REPAIR RULES] The source modules the tests exercise are read-only ground truth. When an assertion fails because the module's ACTUAL output differs from the test's expectation (the failure shows the actual value), change the expectation to the actual behavior, derived from the config or inputs where possible. Do NOT revert or toggle back an earlier fix just because a later assertion line in the same test fails—read the exact line number in Defect 1 / [CONFORMANCE_PROGRESS] and fix only the remaining broken line. When multiple independent tests fail, you may batch multiple `diff_patch` actions in one JSON array, or replace an entire failing function via `patch_function` (supply the complete `def ...:` function including its signature). Use `search_code` on the defining module if unsure of expected shapes or arguments.",
                 enhanced_mission, conf_feedback
             )
         };
@@ -1160,7 +1162,7 @@ impl CorticalLoop {
                 .take(120)
                 .collect();
             let retry_mission = format!(
-                "{}\n\n[CRITICAL FORMAT CORRECTION]\nYour previous response could not be parsed as JSON (started with `{}`). Do NOT output prose, explanations, numbered lists, or \"Let me read...\". Reply ONLY with a raw JSON array starting with `[` invoking one allowed tool (`replace_lines`, `diff_patch`, `search_code`, `read_file_chunk`, `read_file`, or `execute_command`).",
+                "{}\n\n[CRITICAL FORMAT CORRECTION]\nYour previous response could not be parsed as JSON (started with `{}`). Do NOT output prose, explanations, numbered lists, or \"Let me read...\". Reply ONLY with a raw JSON array starting with `[` invoking one allowed tool (`patch_function`, `diff_patch`, `replace_lines`, `search_code`, `read_file_chunk`, `read_file`, or `execute_command`).",
                 enhanced_mission, head
             );
             session.budget.record_call();
@@ -1637,16 +1639,11 @@ impl CorticalLoop {
                         "reasoning": "Deterministic coverage fallback after repeated strategist parse faults."
                     })) {
                         active_strategy = format!("read_file_chunk:{}", gap_path);
-                        let c = strip_read_bodies_for_markers(&session.local_evidence);
-                        let skip = c.contains(&format!("[READ_CHUNK_OK] File: {} | Lines {}-", gap_path, gap_s)) || c.contains(&format!("read_file_chunk:{}:{}@", gap_path, gap_s));
-                        if !skip {
-                            active_strategy = format!("read_file_chunk:{}", gap_path);
-                            self.log(format!(
-                                "\x1b[1;36m>> [CORTEX] Strategist failed to emit a parsable action twice; issuing the ledger-mandated read_file_chunk {}-{} of `{}` directly.\x1b[0m",
-                                gap_s, gap_e, gap_path
-                            ));
-                            actions.push(fallback);
-                        }
+                        self.log(format!(
+                            "\x1b[1;36m>> [CORTEX] Strategist failed to emit a parsable action twice; issuing the ledger-mandated read_file_chunk {}-{} of `{}` directly.\x1b[0m",
+                            gap_s, gap_e, gap_path
+                        ));
+                        actions.push(fallback);
                     }
                 }
             }
@@ -2656,6 +2653,7 @@ pub(crate) fn unresolved_pytest_conformance_needs_inspection(evidence: &str) -> 
             || t.starts_with("[WRITE_OK]")
             || t.starts_with("[DIFF_PATCH_OK]")
             || t.starts_with("[REPLACE_LINES_OK]")
+            || t.starts_with("[PATCH_FUNCTION_OK]")
         {
             last_progress = Some(i);
         }
@@ -3146,7 +3144,7 @@ fn artifact_vetoed_after_last_write(evidence: &str) -> bool {
         return false;
     }
     let cleaned = strip_read_bodies_for_markers(evidence);
-    let last_write = ["[WRITE_OK]", "[DIFF_PATCH_OK]", "[REPLACE_LINES_OK]"]
+    let last_write = ["[WRITE_OK]", "[DIFF_PATCH_OK]", "[REPLACE_LINES_OK]", "[PATCH_FUNCTION_OK]"]
         .iter()
         .filter_map(|m| cleaned.rfind(m))
         .max();
