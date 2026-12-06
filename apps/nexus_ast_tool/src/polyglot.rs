@@ -1,7 +1,6 @@
 //! Polyglot Language Engine & Universal Symbol Discovery
 //! Enforcing Zero Fragmentation (Strict 0.23.x ABI)
 
-use crate::query_cache::cached;
 use crate::callgraph::{enclosing_function_name, CallGraphIndex, TaintLocation};
 use crate::taint::{find_enclosing_function, TaintAnalyzer, TaintSource};
 use anyhow::{anyhow, Result};
@@ -333,7 +332,10 @@ pub fn find_concat_assignment(
     let mut parser = Parser::new();
     parser.set_language(ts_lang).ok()?;
     let tree = parser.parse(source, None)?;
-    let query = cached(ts_lang, "php", "(assignment_expression left: (variable_name) @var right: (binary_expression) @concat) @assign").ok()?;
+    let query = Query::new(
+        ts_lang,
+        "(assignment_expression left: (variable_name) @var right: (binary_expression) @concat) @assign",
+    ).ok()?;
     let mut cursor = QueryCursor::new();
     let matches = cursor.matches(&query, tree.root_node(), source.as_bytes());
 
@@ -500,7 +502,7 @@ impl PolyglotScanner {
             .map_err(|e| anyhow!("Failed setting parser language: {e}"))?;
         let tree =
             parser.parse(source, None).ok_or_else(|| anyhow!("Tree-sitter parse failure"))?;
-        let query = cached(&ts_lang, &format!("{:?}", lang), lang.symbol_query())
+        let query = Query::new(&ts_lang, lang.symbol_query())
             .map_err(|e| anyhow!("Failed to compile query: {e}"))?;
         let mut cursor = QueryCursor::new();
         let matches = cursor.matches(&query, tree.root_node(), source.as_bytes());
@@ -577,8 +579,11 @@ impl PolyglotScanner {
             for (rule, rule_lang, query) in &compiled_rules {
                 if *rule_lang == *file_lang {
                     let tsx_query;
-                    let active_query: &Query = if is_tsx {
-                        let Ok(q) = cached(&file_lang.tree_sitter_language_for_path(path), &format!("{:?}", file_lang), &rule.tree_sitter_query) else {
+                    let active_query = if is_tsx {
+                        let Ok(q) = Query::new(
+                            &file_lang.tree_sitter_language_for_path(path),
+                            &rule.tree_sitter_query,
+                        ) else {
                             continue;
                         };
                         tsx_query = q;
@@ -627,7 +632,7 @@ impl PolyglotScanner {
             if !SupportedLanguage::rule_applies_to(&rule.language, file_lang) {
                 continue;
             }
-            let Ok(query) = cached(&ts_lang, &format!("{:?}", file_lang), &rule.tree_sitter_query) else {
+            let Ok(query) = Query::new(&ts_lang, &rule.tree_sitter_query) else {
                 continue;
             };
             if let Ok(mut discovered) =

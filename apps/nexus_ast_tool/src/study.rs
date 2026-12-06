@@ -1,11 +1,10 @@
-use crate::query_cache::cached;
 use crate::polyglot::{SupportedLanguage, TreeSitterParseStatus};
 use anyhow::{Context, Result};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
-use tree_sitter::{Parser, QueryCursor};
+use tree_sitter::{Parser, Query, QueryCursor};
 use walkdir::WalkDir;
 
 #[derive(Debug, Serialize)]
@@ -382,7 +381,7 @@ fn discover_functions(
         return Vec::new();
     };
 
-    let Ok(query) = cached(&ts_lang, &format!("{:?}", language), language.symbol_query()) else {
+    let Ok(query) = Query::new(&ts_lang, language.symbol_query()) else {
         return Vec::new();
     };
 
