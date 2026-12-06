@@ -6,10 +6,11 @@
 //!
 //! No filesystem mutation occurs here.
 
+use crate::query_cache::cached;
 use crate::polyglot::SupportedLanguage;
 use anyhow::{anyhow, Result};
 use std::path::Path;
-use tree_sitter::{Parser, Query, QueryCursor};
+use tree_sitter::{Parser, QueryCursor};
 
 #[derive(Debug, Clone)]
 pub struct DiffContext {
@@ -67,7 +68,7 @@ impl PolyglotDiffEngine {
             return Err(anyhow!("Source does not parse cleanly with Tree-sitter ({language:?})"));
         }
 
-        let query = Query::new(&ts_language, language.symbol_query())
+        let query = cached(&ts_language, &format!("{:?}", language), language.symbol_query())
             .map_err(|e| anyhow!("Failed to compile symbol query: {e}"))?;
 
         let name_capture = query

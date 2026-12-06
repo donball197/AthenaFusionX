@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use tree_sitter::{Language, Query, QueryError};
 
+/// Compiled-query cache, keyed on (tag + grammar fingerprint, query text).
 pub struct QueryCache {
     map: RwLock<HashMap<(String, String), Arc<Query>>>,
     hits: AtomicU64,
@@ -22,17 +23,19 @@ impl QueryCache {
     pub fn get_or_compile(
         &self,
         ts_lang: &Language,
-        lang_key: &str,
-        src: &str,
+        tag: &str,
+        qsrc: &str,
     ) -> Result<Arc<Query>, QueryError> {
-        let key = (lang_key.to_string(), src.to_string());
+        // Fingerprint distinguishes grammars (e.g. typescript vs tsx) even if the tag is shared.
+        let fp = format!("{}:{}:{}", tag, ts_lang.node_kind_count(), ts_lang.field_count());
+        let key = (fp, qsrc.to_string());
         if let Some(q) = self.map.read().unwrap().get(&key) {
             self.hits.fetch_add(1, Ordering::Relaxed);
             return Ok(q.clone());
         }
-        let q = Arc::new(Query::new(ts_lang, src)?);
+        let q = Arc::new(Query::new(ts_lang, qsrc)?);
         self.misses.fetch_add(1, Ordering::Relaxed);
-        self.map.write().unwrap().entry(key).or_insert(q.clone());
+        self.map.write().unwrap().entry(key).or_insert_with(|| q.clone());
         Ok(q)
     }
 
@@ -41,11 +44,6 @@ impl QueryCache {
     }
 }
 
-pub fn cached(ts_lang: &Language, lang_key: &str, src: &str) -> Result<Arc<Query>, QueryError> {
-    QueryCache::global().get_or_compile(ts_lang, lang_key, src)
-}
-
-/// Cache key: language + file extension (ts vs tsx use different grammars).
-pub fn key_for(lang: &impl std::fmt::Debug, path: &std::path::Path) -> String {
-    format!("{:?}:{}", lang, path.extension().and_then(|s| s.to_str()).unwrap_or(""))
+pub fn cached(ts_lang: &Language, tag: &str, qsrc: &str) -> Result<Arc<Query>, QueryError> {
+    QueryCache::global().get_or_compile(ts_lang, tag, qsrc)
 }
