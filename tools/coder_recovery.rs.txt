@@ -1,0 +1,53 @@
+        // CODER RECOVERY: under a surgical lock on a .py deliverable the strategist can
+        // loop on prose-only (unparseable) proposals until PARSE_LOOP kills the node.
+        // Regenerate the whole file via the coder path with the latest failure and the
+        // current file as feedback. Bounded to 3 per node.
+        if actions.is_empty()
+            && consecutive_parse_faults(&session.local_evidence) >= 1
+            && strip_read_bodies_for_markers(&session.local_evidence)
+                .matches("[CODER_RECOVERY]")
+                .count()
+                < 3
+        {
+            if let Some(target) = active_strategy
+                .strip_prefix("surgical_edit_or_inspect:")
+                .or_else(|| active_strategy.strip_prefix("surgical_edit:"))
+                .map(str::trim)
+                .filter(|p| p.ends_with(".py"))
+                .map(str::to_string)
+            {
+                let cleaned = strip_read_bodies_for_markers(&session.local_evidence);
+                let failure: String = cleaned
+                    .rfind("[WRITE_CONFORMANCE_FAILED]")
+                    .map(|i| cleaned[i..].chars().take(5000).collect())
+                    .unwrap_or_default();
+                let current: String = std::fs::read_to_string(&target)
+                    .map(|c| c.chars().take(24_000).collect())
+                    .unwrap_or_default();
+                let defects = vec![format!(
+                    "Latest conformance failure:\n{}\nCURRENT FILE (keep what passes, fix what fails):\n{}",
+                    failure, current
+                )];
+                if let Some(code) = self.coder_write(session, &target, &defects).await {
+                    self.log(format!(
+                        "\x1b[1;36m>> [CODER RECOVERY]\x1b[0m Unparseable strategist proposals; regenerated `{}` ({} bytes).",
+                        target,
+                        code.len()
+                    ));
+                    session.local_evidence.push_str(&format!(
+                        "\n[CODER_RECOVERY] Regenerated `{}` after unparseable strategist proposals.\n",
+                        target
+                    ));
+                    active_strategy = format!("write_file:{}", target);
+                    actions.push(AgentAction::WriteFile {
+                        _thought_process: None,
+                        path: target,
+                        content: code,
+                        reasoning: "Coder-path regeneration after repeated unparseable proposals."
+                            .to_string(),
+                        confidence: 0.9,
+                    });
+                }
+            }
+        }
+

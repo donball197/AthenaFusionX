@@ -170,8 +170,15 @@ impl CorticalLoop {
         }
 
         if filtered_actions.is_empty() {
+            let edit_repeat = vetoed_keys
+                .iter()
+                .any(|k| k.starts_with("replace_lines:") || k.starts_with("diff_patch:"));
+            let in_conformance_repair =
+                crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
+                    .contains("[WRITE_CONFORMANCE_FAILED]");
+            let decay_amount = if edit_repeat && in_conformance_repair { 0.03 } else { 0.20 };
             if let Some(h_id) = session.best_hypothesis_id {
-                Self::decay_hypothesis_belief(session, h_id, 0.20);
+                Self::decay_hypothesis_belief(session, h_id, decay_amount);
                 if let Some(node) = session.graph.nodes.get(&h_id) {
                     self.log(format!(
                         "\x1b[1;31m>> [ANTI-LOOP] Repeated stale proposal -- decaying hypothesis belief to {:.2}\x1b[0m",
@@ -181,7 +188,12 @@ impl CorticalLoop {
             }
 
             let write_repeat = vetoed_keys.iter().any(|k| k.starts_with("write_file:"));
-            let loop_obs = if write_repeat {
+            let loop_obs = if edit_repeat {
+                format!(
+                    "[LOOP_VETO] Identical replace_lines/diff_patch already attempted ({}). Change the target line range, fix indentation, or use `diff_patch` -- NEVER repeat the prior edit.",
+                    vetoed_keys.join(", ")
+                )
+            } else if write_repeat {
                 format!(
                     "[LOOP_VETO] Identical write_file content already attempted ({}). \
                      You MUST rewrite `content` with substantially new, expanded findings from evidence — NEVER repeat the prior text.",
@@ -248,21 +260,35 @@ impl CorticalLoop {
                 // failing the node. The strategist's file-state model is
                 // stale after patches; a re-read breaks the spiral.
                 {
-                    let already_reread = crate::cortical::util::strip_read_bodies_for_markers(
+                    let reread_count = crate::cortical::util::strip_read_bodies_for_markers(
                         &session.local_evidence,
                     )
-                    .contains("[STUCK_FORCED_REREAD]");
-                    if !already_reread
+                    .matches("[STUCK_FORCED_REREAD]").count();
+                    if reread_count < 2
                         && session.local_evidence.contains("[WRITE_CONFORMANCE_FAILED]")
                     {
                         let failing_path = session
                             .local_evidence
                             .lines()
+                            .rev()
                             .find(|l| l.starts_with("[WRITE_CONFORMANCE_FAILED]"))
                             .and_then(|l| {
                                 l.find('`').and_then(|i| {
                                     l[i + 1..].find('`').map(|j| l[i + 1..i + 1 + j].to_string())
                                 })
+                            })
+                            .filter(|path| {
+                                let last_read = session.local_evidence.rfind(&format!("[READ_OK] {}", path));
+                                let last_mut = [
+                                    session.local_evidence.rfind(&format!("[WRITE_OK] {}", path)),
+                                    session.local_evidence.rfind(&format!("[REPLACE_LINES_OK] {}", path)),
+                                    session.local_evidence.rfind(&format!("[DIFF_PATCH_OK] {}", path)),
+                                    session.local_evidence.rfind(&format!("[CONFORMANCE_EDIT_NOTE] Surgical edit applied to `{}`", path)),
+                                ]
+                                .into_iter()
+                                .flatten()
+                                .max();
+                                last_mut.is_some_and(|m| last_read.is_none_or(|r| m > r))
                             });
                         if let Some(path) = failing_path {
                             self.log(format!(
@@ -387,7 +413,9 @@ fn is_retryable_absent_write(action: &AgentAction, attempt_count: u32) -> bool {
 fn consecutive_loop_vetoes(evidence: &str) -> usize {
     let mut count = 0usize;
     for l in evidence.lines().rev() {
-        if l.starts_with("[LOOP_VETO] All proposed actions already attempted") {
+        if l.starts_with("[LOOP_VETO] All proposed actions already attempted")
+            || l.starts_with("[LOOP_VETO] Identical ")
+        {
             count += 1;
         } else if l
             .trim_start()

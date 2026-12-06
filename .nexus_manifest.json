@@ -469,6 +469,12 @@
   },
   {
     "provider": "Nvidia",
+    "name": "thinkingmachines/inkling-2-small",
+    "context": "Unknown",
+    "category": "GENERAL"
+  },
+  {
+    "provider": "Nvidia",
     "name": "z-ai/glm-5.3-flash",
     "context": "128K in / 4K out",
     "category": "FLASH"

@@ -33,6 +33,11 @@ MODELS = [
     ("nvidia", "mistralai/mistral-large-4-1t-a52b", "https://integrate.api.nvidia.com/v1/chat/completions"),
     ("nvidia", "nvidia/ising-calibration-1.5-31b", "https://integrate.api.nvidia.com/v1/chat/completions"),
     ("nvidia", "moonshotai/kimi-k3.1-pro", "https://integrate.api.nvidia.com/v1/chat/completions"),
+    ("nvidia", "thinkingmachines/inkling-2-small", "https://integrate.api.nvidia.com/v1/chat/completions"),
+    ("nvidia", "minimaxai/minimax-m3.1-flash", "https://integrate.api.nvidia.com/v1/chat/completions"),
+    ("nvidia", "z-ai/glm-5.3-flash", "https://integrate.api.nvidia.com/v1/chat/completions"),
+    ("nvidia", "nvidia/llama-3.1-nemotron-safety-guard-8b-v3", "https://integrate.api.nvidia.com/v1/chat/completions"),
+    ("nvidia", "nvidia/riva-translate-4b-instruct-v2", "https://integrate.api.nvidia.com/v1/chat/completions"),
     ("google", "gemini-2.5-flash-lite", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
     ("google", "gemini-3.5-flash-lite", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
     ("google", "gemini-flash-lite-latest", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
@@ -41,6 +46,11 @@ MODELS = [
     ("google", "gemini-3.1-flash-lite", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
     ("google", "gemma-4-26b-a4b-it", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
     ("google", "gemma-4-31b-it", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
+    ("google", "gemini-3.1-flash-lite-preview", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
+    ("google", "gemini-3.5-transcribe", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
+    ("google", "gemini-3.8-flash-lite-tts", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
+    ("google", "gemini-3.8-flash-tts", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
+    ("google", "gemini-4-hydrogen", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
 ]
 
 def _strip_think_and_fences(code: str) -> str:

@@ -108,7 +108,11 @@ pub fn classify_duplicate(
             let conf_key = format!("`{}`:", path);
             let conf_fails = evidence
                 .lines()
-                .filter(|l| l.contains("[WRITE_CONFORMANCE_FAILED]") && l.contains(&conf_key))
+                .filter(|l| {
+                    (l.contains("[WRITE_CONFORMANCE_FAILED]")
+                        || l.contains("[PRIOR_CONFORMANCE_FAILED]"))
+                        && l.contains(&conf_key)
+                })
                 .count();
             if conf_fails >= 2 {
                 return FilterOutcome::FilterAndDecay;
@@ -122,7 +126,19 @@ pub fn classify_duplicate(
     // path the executor emits a [WRITE_OK] for.
     if let AgentAction::ReadFile { path, .. } = action {
         let last_read = evidence.rfind(&format!("[READ_OK] {}", path));
-        let last_write = evidence.rfind(&format!("[WRITE_OK] {}", path));
+        if let Some(forced) = evidence.rfind("[STUCK_FORCED_REREAD]") {
+            if last_read.is_none_or(|r| forced > r) {
+                return FilterOutcome::AllowRetry;
+            }
+        }
+        let last_write = [
+            evidence.rfind(&format!("[WRITE_OK] {}", path)),
+            evidence.rfind(&format!("[REPLACE_LINES_OK] {}", path)),
+            evidence.rfind(&format!("[DIFF_PATCH_OK] {}", path)),
+        ]
+        .into_iter()
+        .flatten()
+        .max();
         if let Some(w) = last_write {
             if last_read.is_none_or(|r| w > r) {
                 return FilterOutcome::AllowRetry;

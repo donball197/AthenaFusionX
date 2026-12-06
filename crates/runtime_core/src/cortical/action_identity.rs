@@ -67,6 +67,15 @@ pub(crate) fn action_key(action: &AgentAction) -> String {
         return format!("diff_patch:{}:{:016x}", path, h.finish());
     }
 
+    if let AgentAction::ReplaceLines { path, start_line, end_line, replacement, .. } = action {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        start_line.hash(&mut h);
+        end_line.hash(&mut h);
+        replacement.hash(&mut h);
+        return format!("replace_lines:{}:{}-{}:{:016x}", path, start_line, end_line, h.finish());
+    }
+
     match input {
         Some(input) => calculate_action_key(input),
         None => format!("{:?}", action),

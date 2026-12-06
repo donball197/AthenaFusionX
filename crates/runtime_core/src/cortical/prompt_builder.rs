@@ -124,24 +124,102 @@ pub fn conformance_feedback(evidence: &str) -> String {
     let clean = crate::cortical::util::strip_read_bodies_for_markers(evidence);
     let lines: Vec<&str> = clean.lines().map(str::trim_start).collect();
 
-    let mut failures: Vec<String> = Vec::new();
-    for l in lines.iter().rev() {
-        if let Some(rest) = l.strip_prefix("[WRITE_CONFORMANCE_FAILED]") {
-            let r = rest.trim().to_string();
-            if !r.is_empty() {
-                failures.push(r);
+    let mut progress_summary: Option<String> = None;
+    if let Some(p_start) = lines.iter().rposition(|l| l.starts_with("[CONFORMANCE_PROGRESS]")) {
+        let mut plines = vec![lines[p_start].to_string()];
+        for &l in &lines[p_start + 1..] {
+            if l.starts_with("- ") && plines.len() < 12 {
+                plines.push(l.to_string());
+            } else {
                 break;
             }
         }
+        progress_summary = Some(plines.join("\n"));
     }
 
-    // NOOP counts only if newer than the last real write.
-    let last_ok = lines.iter().rposition(|l| l.starts_with("[WRITE_OK]"));
+    let mut failures: Vec<String> = Vec::new();
+    if let Some(f_start) = lines.iter().rposition(|l| l.starts_with("[WRITE_CONFORMANCE_FAILED]")) {
+        let first = lines[f_start]
+            .strip_prefix("[WRITE_CONFORMANCE_FAILED]")
+            .unwrap_or("")
+            .trim();
+        let mut block = String::new();
+        if !first.is_empty() {
+            block.push_str(first);
+        }
+        for &l in &lines[f_start + 1..] {
+            let is_next_marker = [
+                "[CONFORMANCE_",
+                "[PRIOR_",
+                "[WRITE_",
+                "[READ_",
+                "[DIFF_",
+                "[REPLACE_",
+                "[SEARCH_",
+                "[CMD_",
+                "[PARSE_",
+                "[LOOP_",
+                "[ACTION_",
+                "[CRITIC_",
+                "[STRATEGY_",
+                "[HALT_",
+                "[CONF_STATE_HASH:",
+                "[END_CONFORMANCE_FILE_SLICE]",
+            ]
+            .iter()
+            .any(|p| l.starts_with(p));
+            if is_next_marker {
+                break;
+            }
+            if block.len() + l.len() + 1 > 4500 {
+                block.push_str("\n... [conformance details truncated]");
+                break;
+            }
+            if !block.is_empty() {
+                block.push('\n');
+            }
+            block.push_str(l);
+        }
+        if !block.trim().is_empty() {
+            failures.push(block);
+        }
+    }
+
+    // NOOP / REPLACE_LINES_REJECTED count only if newer than the last real mutation.
+    let last_ok = lines.iter().rposition(|l| {
+        l.starts_with("[WRITE_OK]")
+            || l.starts_with("[REPLACE_LINES_OK]")
+            || l.starts_with("[DIFF_PATCH_OK]")
+            || l.starts_with("[PATCH_FUNCTION_OK]")
+    });
     let noop = lines
         .iter()
         .rposition(|l| l.starts_with("[WRITE_NOOP]"))
         .filter(|&i| last_ok.is_none_or(|o| i > o))
         .map(|i| lines[i]);
+    let replace_rejected = lines
+        .iter()
+        .rposition(|l| {
+            l.starts_with("[REPLACE_LINES_REJECTED]") || l.starts_with("[DIFF_PATCH_REJECTED]")
+        })
+        .filter(|&i| last_ok.is_none_or(|o| i > o))
+        .map(|start| {
+            lines[start..]
+                .iter()
+                .take(28)
+                .take_while(|l| {
+                    l.starts_with("[REPLACE_LINES_REJECTED]")
+                        || l.starts_with("[DIFF_PATCH_REJECTED]")
+                        || l.starts_with("Current file lines ")
+                        || l.starts_with("[CURRENT_FILE_STATE]")
+                        || l.starts_with("Search block ")
+                        || l.is_empty()
+                        || l.contains("| ")
+                })
+                .copied()
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
 
     if failures.len() < 2 {
         let last_progress = lines
@@ -178,7 +256,7 @@ pub fn conformance_feedback(evidence: &str) -> String {
         }
     }
 
-    if failures.is_empty() && noop.is_none() {
+    if failures.is_empty() && noop.is_none() && replace_rejected.is_none() {
         return String::new();
     }
 
@@ -186,16 +264,27 @@ pub fn conformance_feedback(evidence: &str) -> String {
     if noop.is_some() {
         out.push_str("Your last write was byte-identical to the file on disk. You MUST produce DIFFERENT content.\n");
     }
+    if let Some(ref rej) = replace_rejected {
+        out.push_str(&format!("Previous surgical edit was REJECTED (file unchanged):\n{}\n", rej));
+    }
+    if let Some(ref prog) = progress_summary {
+        if !failures.is_empty() {
+            out.push_str(prog);
+            out.push('\n');
+        }
+    }
     for (i, f) in failures.iter().enumerate() {
         out.push_str(&format!("Defect {}: {}\n", i + 1, f));
     }
-    let surgical_mode = failures.iter().any(|f| {
-        f.contains("pytest check failed:")
-            || f.contains("do NOT rewrite the whole file")
-            || f.contains("[CONFORMANCE_FILE_SLICE]")
-    });
+    let surgical_mode = replace_rejected.is_some()
+        || failures.iter().any(|f| {
+            f.contains("pytest check failed:")
+                || f.contains("do NOT rewrite the whole file")
+                || f.contains("[CONFORMANCE_FILE_SLICE]")
+        });
     if surgical_mode {
         out.push_str("\nFIX REQUIREMENTS:\n- The file already exists on disk: use surgical `replace_lines` or `diff_patch` on ONLY the failing lines\n- Emit at most ONE `replace_lines` action per turn (multiple `replace_lines` in one turn shift line numbers), or use `diff_patch` for multiple independent hunks\n- Do NOT rewrite the whole file with `write_file`\n- Address EVERY defect listed above\n- When writing assertions on token counts, masking boundaries, or shapes, include a brief index-tracing comment showing which input indices map to which output positions\n- Before asserting on output shapes or constructor parameters, verify against the actual source signatures in evidence; do NOT guess API semantics\n");
+        out.push_str("- `replace_lines` replaces the ENTIRE inclusive `start_line..=end_line` span verbatim: preserve exact leading indentation and do NOT delete matching `except:`/`finally:` lines\n- If an `assert False` inside a `try:` block ran, the call inside `try:` did NOT raise: inspect and fix the call arguments inside `try:` rather than editing the `except:` block\n");
     } else {
         out.push_str("\nFIX REQUIREMENTS:\n- Write the COMPLETE file in ONE write_file call\n- Address EVERY defect listed above\n");
     }

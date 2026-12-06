@@ -2,7 +2,7 @@
 
 ## 🚨 Vulnerability: SQL_INJECTION
 - **Severity:** High
-- **File:** `/tmp/nexus_audit_target_10585/data/static/codefixes/dbSchemaChallenge_1.ts` (Sink lines 5-5)
+- **File:** `/tmp/nexus_audit_target_8706/data/static/codefixes/dbSchemaChallenge_1.ts` (Sink lines 5-5)
 
 ### Description
 Untrusted user input from req.query.q is directly concatenated into a SQL query string without sanitization or parameterization, allowing potential SQL injection attacks
@@ -34,7 +34,7 @@ Untrusted user input from req.query.q is directly concatenated into a SQL query 
 
 ## 🚨 Vulnerability: SQL_INJECTION
 - **Severity:** High
-- **File:** `/tmp/nexus_audit_target_10585/data/static/codefixes/dbSchemaChallenge_3.ts` (Sink lines 11-11)
+- **File:** `/tmp/nexus_audit_target_8706/data/static/codefixes/dbSchemaChallenge_3.ts` (Sink lines 11-11)
 
 ### Description
 Untrusted user input from req.query.q is directly interpolated into a raw SQL query string without parameterization. The injectionChars regex check is insufficient as it can be bypassed, and the input flows from source (req.query.q) through criteria variable to the dangerous SQL sink (sequelize.query with string interpolation).
@@ -66,10 +66,10 @@ Untrusted user input from req.query.q is directly interpolated into a raw SQL qu
 
 ## 🚨 Vulnerability: SQL_INJECTION
 - **Severity:** High
-- **File:** `/tmp/nexus_audit_target_10585/data/static/codefixes/loginAdminChallenge_1.ts` (Sink lines 18-18)
+- **File:** `/tmp/nexus_audit_target_8706/data/static/codefixes/loginAdminChallenge_1.ts` (Sink lines 18-18)
 
 ### Description
-Untrusted user input (req.body.email) is directly interpolated into a SQL query string without parameterization, creating a SQL injection vulnerability. The regex-based input validation is insufficient as it only blocks certain characters but can be bypassed with techniques like URL encoding, alternative SQL syntax, or comment-based attacks. The query uses string concatenation with user-controlled data in a dangerous SQL sink.
+Untrusted user input from req.body.email and req.body.password is directly interpolated into a SQL query string without parameterization. The regex-based filtering is insufficient as it can be bypassed with techniques like URL encoding, alternative SQL syntax, or multi-byte character encodings. The query uses a dangerous string concatenation pattern that allows attackers to manipulate the SQL statement structure.
 
 ### Vulnerable Code
 ```typescript
@@ -78,7 +78,7 @@ Untrusted user input (req.body.email) is directly interpolated into a SQL query 
 
 ### Recommended Patch (Auto-Healed, Verified)
 ```typescript
-    models.sequelize.query('SELECT * FROM Users WHERE email = ? AND password = ? AND deletedAt IS NULL', { replacements: [req.body.email || '', security.hash(req.body.password || '')], model: models.User, plain: true })
+    models.sequelize.query(`SELECT * FROM Users WHERE email = ? AND password = ? AND deletedAt IS NULL`, { replacements: [req.body.email || '', security.hash(req.body.password || '')], model: models.User, plain: true })
       .then((authenticatedUser) => {
         const user = utils.queryResultToJson(authenticatedUser)
         if (user.data?.id && user.data.totpSecret !== '') {
@@ -105,10 +105,10 @@ Untrusted user input (req.body.email) is directly interpolated into a SQL query 
 
 ## 🚨 Vulnerability: SQL_INJECTION
 - **Severity:** High
-- **File:** `/tmp/nexus_audit_target_10585/data/static/codefixes/loginAdminChallenge_2.ts` (Sink lines 15-15)
+- **File:** `/tmp/nexus_audit_target_8706/data/static/codefixes/loginAdminChallenge_2.ts` (Sink lines 15-15)
 
 ### Description
-Untrusted input 'req.body.email' is bound to a SQL query parameter ($1), but the password value is directly interpolated into the query string using template literals without parameterization, allowing potential SQL injection through the password field
+Untrusted input from req.body.email is directly interpolated into the SQL query string without parameterization, allowing potential SQL injection attacks
 
 ### Vulnerable Code
 ```typescript
@@ -145,10 +145,10 @@ Untrusted input 'req.body.email' is bound to a SQL query parameter ($1), but the
 
 ## 🚨 Vulnerability: SQL_INJECTION
 - **Severity:** High
-- **File:** `/tmp/nexus_audit_target_10585/data/static/codefixes/loginBenderChallenge_1.ts` (Sink lines 18-18)
+- **File:** `/tmp/nexus_audit_target_8706/data/static/codefixes/loginBenderChallenge_1.ts` (Sink lines 18-18)
 
 ### Description
-Untrusted user input (req.body.email) is directly interpolated into a SQL query string without parameterization, creating a SQL injection vulnerability despite the flawed regex-based detection mechanism
+Untrusted user input from req.body.email and req.body.password is directly interpolated into a SQL query string without parameterization. The regex-based filtering is insufficient as it can be bypassed with techniques like URL encoding, alternative SQL syntax, or multi-byte character encodings. The query uses string concatenation with template literals, making it vulnerable to SQL injection attacks.
 
 ### Vulnerable Code
 ```typescript
@@ -157,7 +157,7 @@ Untrusted user input (req.body.email) is directly interpolated into a SQL query 
 
 ### Recommended Patch (Auto-Healed, Verified)
 ```typescript
-    models.sequelize.query(`SELECT * FROM Users WHERE email = ? AND password = ? AND deletedAt IS NULL`, { model: models.User, plain: true, replacements: [req.body.email || '', security.hash(req.body.password || '')] })
+    models.sequelize.query(`SELECT * FROM Users WHERE email = ? AND password = ? AND deletedAt IS NULL`, { replacements: [req.body.email || '', security.hash(req.body.password || '')], model: models.User, plain: true })
       .then((authenticatedUser) => {
         const user = utils.queryResultToJson(authenticatedUser)
         if (user.data?.id && user.data.totpSecret !== '') {
@@ -184,26 +184,7 @@ Untrusted user input (req.body.email) is directly interpolated into a SQL query 
 
 ## 🚨 Vulnerability: SQL_INJECTION
 - **Severity:** High
-- **File:** `/tmp/nexus_audit_target_10585/data/static/codefixes/loginBenderChallenge_4.ts` (Sink lines 15-15)
-
-### Description
-Untrusted user input from req.body.email is directly interpolated into a SQL query string without sanitization or parameterization, allowing potential SQL injection attacks
-
-### Vulnerable Code
-```typescript
-    models.sequelize.query(`SELECT * FROM Users WHERE email = '${req.body.email || ''}' AND password = '${security.hash(req.body.password || '')}' AND deletedAt IS NULL`, { model: models.User, plain: false })
-```
-
-### Recommended Patch (Auto-Healed, Verified)
-```typescript
-    models.sequelize.query(`SELECT * FROM Users WHERE email = ? AND password = ? AND deletedAt IS NULL`, { replacements: [req.body.email || '', security.hash(req.body.password || '')], model: models.User, plain: false })
-```
-
----
-
-## 🚨 Vulnerability: SQL_INJECTION
-- **Severity:** High
-- **File:** `/tmp/nexus_audit_target_10585/data/static/codefixes/loginJimChallenge_2.ts` (Sink lines 15-15)
+- **File:** `/tmp/nexus_audit_target_8706/data/static/codefixes/loginBenderChallenge_4.ts` (Sink lines 15-15)
 
 ### Description
 Untrusted user input from req.body.email is directly interpolated into a SQL query string without sanitization or parameterization, allowing potential SQL injection attacks
@@ -242,19 +223,19 @@ Untrusted user input from req.body.email is directly interpolated into a SQL que
 
 ## 🚨 Vulnerability: SQL_INJECTION
 - **Severity:** High
-- **File:** `/tmp/nexus_audit_target_10585/data/static/codefixes/loginJimChallenge_4.ts` (Sink lines 18-18)
+- **File:** `/tmp/nexus_audit_target_8706/data/static/codefixes/loginJimChallenge_2.ts` (Sink lines 15-15)
 
 ### Description
-Untrusted user input from req.body.email and req.body.password is directly interpolated into a SQL query string without parameterization. The regex-based filtering is insufficient to prevent SQL injection as it can be bypassed with various encoding techniques or alternative injection payloads. The query uses string concatenation which constitutes a dangerous sink for SQL injection.
+Untrusted user input from req.body.email is directly interpolated into a SQL query string without sanitization or parameterization, allowing potential SQL injection attacks
 
 ### Vulnerable Code
 ```typescript
-    models.sequelize.query(`SELECT * FROM Users WHERE email = '${req.body.email || ''}' AND password = '${security.hash(req.body.password || '')}' AND deletedAt IS NULL`, { model: models.User, plain: true })
+    models.sequelize.query(`SELECT * FROM Users WHERE email = '${req.body.email || ''}' AND password = '${security.hash(req.body.password || '')}' AND deletedAt IS NULL`, { model: models.User, plain: false })
 ```
 
 ### Recommended Patch (Auto-Healed, Verified)
 ```typescript
-    models.sequelize.query(`SELECT * FROM Users WHERE email = ? AND password = ? AND deletedAt IS NULL`, { model: models.User, plain: true, replacements: [req.body.email || '', security.hash(req.body.password || '')] })
+    models.sequelize.query(`SELECT * FROM Users WHERE email = ? AND password = ? AND deletedAt IS NULL`, { replacements: [req.body.email || '', security.hash(req.body.password || '')], model: models.User, plain: false })
       .then((authenticatedUser) => {
         const user = utils.queryResultToJson(authenticatedUser)
         if (user.data?.id && user.data.totpSecret !== '') {
@@ -281,10 +262,49 @@ Untrusted user input from req.body.email and req.body.password is directly inter
 
 ## 🚨 Vulnerability: SQL_INJECTION
 - **Severity:** High
-- **File:** `/tmp/nexus_audit_target_10585/data/static/codefixes/unionSqlInjectionChallenge_1.ts` (Sink lines 6-6)
+- **File:** `/tmp/nexus_audit_target_8706/data/static/codefixes/loginJimChallenge_4.ts` (Sink lines 18-18)
 
 ### Description
-Untrusted user input from req.query.q is directly interpolated into a SQL query string without parameterization. The replace() call attempts to sanitize but does not prevent SQL injection as it only removes specific characters/keywords and the result is not used. The criteria variable flows from req.query.q to the SQL query via string interpolation, making it vulnerable to SQL injection attacks.
+Untrusted user input from req.body.email and req.body.password is directly interpolated into a SQL query string without parameterization. The regex-based filtering is insufficient as it can be bypassed with techniques like URL encoding, alternative SQL syntax, or multi-byte characters. The query uses string concatenation which is a classic SQL injection vector.
+
+### Vulnerable Code
+```typescript
+    models.sequelize.query(`SELECT * FROM Users WHERE email = '${req.body.email || ''}' AND password = '${security.hash(req.body.password || '')}' AND deletedAt IS NULL`, { model: models.User, plain: true })
+```
+
+### Recommended Patch (Auto-Healed, Verified)
+```typescript
+    models.sequelize.query(`SELECT * FROM Users WHERE email = ? AND password = ? AND deletedAt IS NULL`, { replacements: [req.body.email || '', security.hash(req.body.password || '')], model: models.User, plain: true })
+      .then((authenticatedUser) => {
+        const user = utils.queryResultToJson(authenticatedUser)
+        if (user.data?.id && user.data.totpSecret !== '') {
+          res.status(401).json({
+            status: 'totp_token_required',
+            data: {
+              tmpToken: security.authorize({
+                userId: user.data.id,
+                type: 'password_valid_needs_second_factor_token'
+              })
+            }
+          })
+        } else if (user.data?.id) {
+          afterLogin(user.data, res, next)
+        } else {
+          res.status(401).send(res.__('Invalid email or password.'))
+        }
+      }).catch((error: Error) => {
+        next(error)
+      })
+```
+
+---
+
+## 🚨 Vulnerability: SQL_INJECTION
+- **Severity:** High
+- **File:** `/tmp/nexus_audit_target_8706/data/static/codefixes/unionSqlInjectionChallenge_1.ts` (Sink lines 6-6)
+
+### Description
+Untrusted user input from req.query.q is directly interpolated into a SQL query string without parameterization or proper sanitization. The replace() call does not modify the original string (strings are immutable in JavaScript) and the input flows directly to the dangerous SQL query sink, enabling potential SQL injection attacks.
 
 ### Vulnerable Code
 ```typescript
@@ -313,10 +333,10 @@ Untrusted user input from req.query.q is directly interpolated into a SQL query 
 
 ## 🚨 Vulnerability: SQL_INJECTION
 - **Severity:** High
-- **File:** `/tmp/nexus_audit_target_10585/data/static/codefixes/unionSqlInjectionChallenge_3.ts` (Sink lines 10-10)
+- **File:** `/tmp/nexus_audit_target_8706/data/static/codefixes/unionSqlInjectionChallenge_3.ts` (Sink lines 10-10)
 
 ### Description
-Untrusted user input from req.query.q is directly interpolated into a SQL query string without parameterization or proper sanitization. The validation logic using OR condition (!criteria.startsWith('apple') || !criteria.startsWith('orange')) is flawed - it will reject any input that doesn't start with 'apple' OR doesn't start with 'orange', meaning only inputs starting with both 'apple' and 'orange' would pass, which is impossible. This allows attackers to bypass validation and inject arbitrary SQL through the criteria parameter.
+Untrusted user input from req.query.q is directly interpolated into a raw SQL query string without parameterization or sanitization, allowing potential SQL injection attacks
 
 ### Vulnerable Code
 ```typescript
@@ -345,10 +365,10 @@ Untrusted user input from req.query.q is directly interpolated into a SQL query 
 
 ## 🚨 Vulnerability: JS_XSS
 - **Severity:** High
-- **File:** `/tmp/nexus_audit_target_10585/frontend/src/app/about/about.component.ts` (Sink lines 121-121)
+- **File:** `/tmp/nexus_audit_target_8706/frontend/src/app/about/about.component.ts` (Sink lines 121-121)
 
 ### Description
-Untrusted user input from feedbacks[i].comment is directly interpolated into HTML string and then passed to bypassSecurityTrustHtml(), which disables Angular's built-in XSS protection. This allows arbitrary JavaScript execution when the sanitized HTML is rendered.
+Untrusted user input from feedbacks array is directly interpolated into HTML string and then passed to bypassSecurityTrustHtml(), which disables Angular's built-in XSS protection. This allows arbitrary JavaScript execution when the sanitized HTML is rendered.
 
 ### Vulnerable Code
 ```typescript
@@ -364,10 +384,10 @@ Untrusted user input from feedbacks[i].comment is directly interpolated into HTM
 
 ## 🚨 Vulnerability: JS_XSS
 - **Severity:** High
-- **File:** `/tmp/nexus_audit_target_10585/frontend/src/app/data-export/data-export.component.ts` (Sink lines 58-58)
+- **File:** `/tmp/nexus_audit_target_8706/frontend/src/app/data-export/data-export.component.ts` (Sink lines 58-58)
 
 ### Description
-Untrusted input from getCaptcha() is passed through bypassSecurityTrustHtml() which disables Angular's built-in XSS protection, allowing malicious HTML/JavaScript to be rendered in the DOM
+Untrusted input from getCaptcha() is passed directly to bypassSecurityTrustHtml(), which creates a dangerous sink that allows XSS execution without proper sanitization
 
 ### Vulnerable Code
 ```typescript
@@ -383,10 +403,10 @@ Untrusted input from getCaptcha() is passed through bypassSecurityTrustHtml() wh
 
 ## 🚨 Vulnerability: JS_XSS
 - **Severity:** High
-- **File:** `/tmp/nexus_audit_target_10585/frontend/src/app/score-board/score-board.component.ts` (Sink lines 103-103)
+- **File:** `/tmp/nexus_audit_target_8706/frontend/src/app/score-board/score-board.component.ts` (Sink lines 103-103)
 
 ### Description
-Untrusted input 'challenge.description' from the 'challenge' object flows through to 'this.sanitizer.bypassSecurityTrustHtml()' which is a dangerous sink that bypasses Angular's built-in XSS sanitization, allowing raw HTML/JS to be rendered without validation
+Untrusted input 'challenge.description' from the 'challenge' object flows through the code and reaches the dangerous sink 'bypassSecurityTrustHtml' without proper sanitization. The static taint trace explicitly marks 'challenge' as untrusted input, and the sanitizer bypass method is used directly on this tainted data, allowing potential XSS injection.
 
 ### Vulnerable Code
 ```typescript
@@ -411,10 +431,10 @@ Untrusted input 'challenge.description' from the 'challenge' object flows throug
 
 ## 🚨 Vulnerability: SQL_INJECTION
 - **Severity:** High
-- **File:** `/tmp/nexus_audit_target_10585/routes/login.ts` (Sink lines 34-34)
+- **File:** `/tmp/nexus_audit_target_8706/routes/login.ts` (Sink lines 34-34)
 
 ### Description
-Untrusted user input from req.body.email is directly interpolated into a raw SQL query string without sanitization or parameterization, allowing potential SQL injection attacks
+Untrusted user input from req.body.email is directly interpolated into a SQL query string without sanitization or parameterization, allowing potential SQL injection attacks
 
 ### Vulnerable Code
 ```typescript
@@ -430,10 +450,10 @@ Untrusted user input from req.body.email is directly interpolated into a raw SQL
 
 ## 🚨 Vulnerability: SQL_INJECTION
 - **Severity:** High
-- **File:** `/tmp/nexus_audit_target_10585/routes/search.ts` (Sink lines 23-23)
+- **File:** `/tmp/nexus_audit_target_8706/routes/search.ts` (Sink lines 23-23)
 
 ### Description
-Untrusted user input from req.query.q is directly concatenated into a SQL query string without sanitization or parameterization, allowing attackers to inject arbitrary SQL commands
+Untrusted user input from req.query.q is directly concatenated into a SQL query string without sanitization or parameterization, allowing potential SQL injection attacks
 
 ### Vulnerable Code
 ```typescript
@@ -449,10 +469,10 @@ Untrusted user input from req.query.q is directly concatenated into a SQL query 
 
 ## 🚨 Vulnerability: JS_XSS
 - **Severity:** High
-- **File:** `/tmp/nexus_audit_target_10585/routes/userProfile.ts` (Sink lines 65-65)
+- **File:** `/tmp/nexus_audit_target_8706/routes/userProfile.ts` (Sink lines 65-65)
 
 ### Description
-Untrusted user input (username) is passed to eval() without sanitization, allowing arbitrary code execution. The static taint trace confirms the data flow from user-controlled input to the dangerous eval sink.
+Untrusted user input (username) is passed to eval() without sanitization, allowing arbitrary code execution. The code extracts content from username using a regex pattern and directly evaluates it, creating a classic JavaScript injection vulnerability.
 
 ### Vulnerable Code
 ```typescript

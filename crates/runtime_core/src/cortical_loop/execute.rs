@@ -29,6 +29,8 @@ impl CorticalLoop {
         let mut last_is_halt = false;
         let mut rust_files_mutated = false;
         let evidence_checkpoint = session.local_evidence.len();
+        let mut pre_turn_file_contents: std::collections::HashMap<String, Option<String>> =
+            std::collections::HashMap::new();
 
         for action in actions {
             // READ-ONLY MISSION ENFORCEMENT (absolute).
@@ -253,6 +255,20 @@ impl CorticalLoop {
                 _ => None,
             };
 
+            if matches!(
+                &action,
+                AgentAction::WriteFile { _thought_process: None, .. }
+                    | AgentAction::DiffPatch { _thought_process: None, .. }
+                    | AgentAction::ReplaceLines { _thought_process: None, .. }
+            ) {
+                if let Some(ref p) = attempted_path {
+                    if !pre_turn_file_contents.contains_key(p) {
+                        let existing = tokio::fs::read_to_string(p).await.ok();
+                        pre_turn_file_contents.insert(p.clone(), existing);
+                    }
+                }
+            }
+
             let motor_cmd =
                 MotorCortex::translate(&intent, None, action.clone(), capability, proposal.clone());
 
@@ -303,6 +319,13 @@ impl CorticalLoop {
                 .await
             {
                 Ok(ev) => {
+                    let ev_trim = ev.trim_start();
+                    if ev_trim.starts_with("[REPLACE_LINES_REJECTED]")
+                        || ev_trim.starts_with("[DIFF_PATCH_REJECTED]")
+                    {
+                        mutation_paths.truncate(mutation_paths_checkpoint);
+                        rust_files_mutated = rust_files_mutated_checkpoint;
+                    }
                     // The latest successfully executed action determines
                     // whether this batch ended with a HALT action.
                     last_is_halt = action_is_halt;
@@ -389,6 +412,90 @@ impl CorticalLoop {
             }
         }
 
+        // OSCILLATION GUARD: reject mutations that revert a file back to an earlier
+        // failing code state already recorded in [CONF_STATE_HASH:...].
+        {
+            let prior_conf_hashes: std::collections::HashSet<(String, String)> = session
+                .local_evidence
+                .lines()
+                .filter_map(|l| l.trim_start().strip_prefix("[CONF_STATE_HASH:"))
+                .filter_map(|rest| {
+                    let inner = rest.strip_suffix(']')?;
+                    let (path_part, hash_part) = inner.rsplit_once(':')?;
+                    Some((path_part.to_string(), hash_part.to_string()))
+                })
+                .collect();
+            if !prior_conf_hashes.is_empty() && !mutation_paths.is_empty() {
+                let mut reverted_paths: Vec<String> = Vec::new();
+                for p in &mutation_paths {
+                    if !(p.ends_with(".py")
+                        || p.ends_with(".rs")
+                        || p.ends_with(".ts")
+                        || p.ends_with(".js"))
+                    {
+                        continue;
+                    }
+                    let Ok(new_content) = tokio::fs::read_to_string(p).await else {
+                        continue;
+                    };
+                    let changed_from_pre = pre_turn_file_contents
+                        .get(p)
+                        .and_then(|o| o.as_ref())
+                        .is_none_or(|old| old != &new_content);
+                    if !changed_from_pre {
+                        continue;
+                    }
+                    let post_hash = format!("{:016x}", normalized_code_state_hash(&new_content));
+                    if prior_conf_hashes.contains(&(p.clone(), post_hash.clone())) {
+                        if let Some(Some(old_content)) = pre_turn_file_contents.get(p) {
+                            let _ = tokio::fs::write(p, old_content).await;
+                        }
+                        let msg = format!(
+                            "[DIFF_PATCH_REJECTED] Oscillation detected on `{}`: this edit restored an earlier code state (hash `{}`) that ALREADY FAILED conformance. Do NOT undo or toggle a previously changed assertion just because the test now fails on a later line—check `[CONFORMANCE_PROGRESS]` and `Defect 1` for the exact failing line and fix ONLY the remaining broken assertion or another failing test.",
+                            p, post_hash
+                        );
+                        self.log(format!("\x1b[1;31m>> [OSCILLATION GUARD] {}\x1b[0m", msg));
+                        let mut kept_local = String::new();
+                        for line in session.local_evidence.lines() {
+                            let drop = (line.contains("[WRITE_OK]")
+                                || line.contains("[DIFF_PATCH_OK]")
+                                || line.contains("[REPLACE_LINES_OK]"))
+                                && line.contains(p.as_str());
+                            if !drop {
+                                kept_local.push_str(line);
+                                kept_local.push('\n');
+                            }
+                        }
+                        session.local_evidence = kept_local;
+                        session.local_evidence.push_str(&msg);
+                        session.local_evidence.push('\n');
+
+                        let mut kept_latest = String::new();
+                        for line in latest_evidence.lines() {
+                            let drop = (line.contains("[WRITE_OK]")
+                                || line.contains("[DIFF_PATCH_OK]")
+                                || line.contains("[REPLACE_LINES_OK]"))
+                                && line.contains(p.as_str());
+                            if !drop {
+                                kept_latest.push_str(line);
+                                kept_latest.push('\n');
+                            }
+                        }
+                        latest_evidence = kept_latest;
+                        latest_evidence.push_str(&msg);
+                        latest_evidence.push('\n');
+                        reverted_paths.push(p.clone());
+                    }
+                }
+                if !reverted_paths.is_empty() {
+                    mutation_paths.retain(|p| !reverted_paths.contains(p));
+                    if mutation_paths.is_empty() {
+                        return Ok(CortexState::Strategize);
+                    }
+                }
+            }
+        }
+
         // POST-WRITE CONFORMANCE GATE (Python deliverables).
         // [WRITE_OK] proves a file was written, not that it satisfies the
         // objective. Confirmed root cause of the sys_monitor.py false success:
@@ -405,7 +512,6 @@ impl CorticalLoop {
         {
             let objective = session.contract.objective.clone();
             let mut failures: Vec<String> = Vec::new();
-            let mut autofix_logs: Vec<String> = Vec::new();
             for p in mutation_paths.iter().filter(|p| {
                 p.ends_with(".py") || p.ends_with(".rs") || p.ends_with(".ts") || p.ends_with(".js")
             }) {
@@ -430,70 +536,23 @@ impl CorticalLoop {
                     if let Some(err) = python_syntax_error(p).await {
                         defects.push(format!("syntax error: {}", err));
                     }
-                    {
-                        // STYLE GATE: when the objective demands independent
-                        // reference implementations, the test file must contain
-                        // reference math. Deterministic, like the stub gate.
-                        if crate::cortical::python_conformance::is_python_test_file(p) {
-                            let obj_l = objective.to_ascii_lowercase();
-                            if obj_l.contains("reference implementation")
-                                || obj_l.contains("independent reference")
-                                || obj_l.contains("explicit loops")
-                            {
-                                let has_ref_math = content.contains("def _ref")
-                                    || content.contains("def _reference")
-                                    || content.contains("torch.matmul")
-                                    || content.contains("torch.einsum")
-                                    || content.contains(" @ ")
-                                    || content.contains(".mm(")
-                                    || content.contains(".bmm(");
-                                if !has_ref_math {
-                                    defects.push(
-                                        "objective requires independent reference implementations but the test file contains none; add `_ref_*` helpers re-derived with explicit loops/matmul and cross-check them against the module outputs".into(),
-                                    );
-                                }
-                            }
-                        }
-                    }
+                    defects.extend(
+                        crate::cortical::python_conformance::python_test_reference_defects(
+                            &objective, p, &content,
+                        ),
+                    );
                     if defects.is_empty()
                         && crate::cortical::python_conformance::is_python_test_file(p)
                         && !objective.to_ascii_lowercase().contains("failing test")
                         && !objective.to_ascii_lowercase().contains("xfail")
                     {
-                        if let Some(Err(mut raw)) =
+                        if let Some(Err(raw)) =
                             super::strategize::run_delegated_python_test_check_raw(p).await
                         {
-                            for _ in 0..3 {
-                                let fixes = crate::autofix::parse_assert_fixes(&raw);
-                                let mut log = crate::autofix::apply_assert_fixes(
-                                    std::path::Path::new(p),
-                                    &fixes,
-                                );
-                                log.extend(crate::autofix::apply_source_fixes(
-                                    std::path::Path::new(p),
-                                    &raw,
-                                ));
-                                if log.is_empty() {
-                                    break;
-                                }
-                                for l in log {
-                                    self.log(format!("\x1b[1;32m>> {}\x1b[0m", l));
-                                    autofix_logs.push(l);
-                                }
-                                match super::strategize::run_delegated_python_test_check_raw(p).await {
-                                    Some(Err(e)) => raw = e,
-                                    _ => {
-                                        raw.clear();
-                                        break;
-                                    }
-                                }
-                            }
-                            if !raw.is_empty() {
-                                defects.push(format!(
-                                    "pytest check failed: {}",
-                                    super::strategize::condense_pytest_output(&raw, 6000)
-                                ));
-                            }
+                            defects.push(format!(
+                                "pytest check failed: {}",
+                                super::strategize::condense_pytest_output(&raw, 6000)
+                            ));
                         }
                     }
                 } else {
@@ -527,10 +586,7 @@ impl CorticalLoop {
                     failures.push(format!("`{}`: {}", p, defects.join("; ")));
                 }
             }
-            for l in &autofix_logs {
-                session.local_evidence.push_str(l);
-                session.local_evidence.push('\n');
-            }
+
             // POST-WRITE REPORT VERIFICATION: run halt_defects on report
             // artifacts (.md files with END OF REPORT or .txt report files)
             // so fabricated citations, unverified absence claims, and thin
@@ -566,6 +622,7 @@ impl CorticalLoop {
             }
             if !failures.is_empty() {
                 let mut slice_blocks: Vec<String> = Vec::new();
+                let mut conf_state_hashes: Vec<(String, String)> = Vec::new();
                 let mut any_existing_multiline = false;
                 for fail in &failures {
                     let path_part = fail.split(':').next().unwrap_or("").trim().trim_matches('`');
@@ -576,6 +633,8 @@ impl CorticalLoop {
                         continue;
                     }
                     if let Ok(disk_content) = tokio::fs::read_to_string(path_part).await {
+                        let h = format!("{:016x}", normalized_code_state_hash(&disk_content));
+                        conf_state_hashes.push((path_part.to_string(), h));
                         let non_empty =
                             disk_content.lines().filter(|l| !l.trim().is_empty()).count();
                         if non_empty >= 10 {
@@ -598,7 +657,7 @@ impl CorticalLoop {
                     ""
                 };
                 let repair_guidance = if any_existing_multiline {
-                    "The file already exists on disk (see [CONFORMANCE_FILE_SLICE]). Fix ONLY the failing lines using surgical `replace_lines` or `diff_patch` edits; do NOT rewrite the whole file with `write_file`. CRITICAL: Reference implementations MUST use the module's actual weights (e.g. module.gate_proj.weight) not torch.randn(). Only torch.manual_seed and module instantiation is allowed for setup."
+                    "The file already exists on disk (see [CONFORMANCE_FILE_SLICE]). Fix the failing test by editing the assertion AND any setup lines in the enclosing function. If a prior edit on the same range was vetoed as duplicate, widen the range or target the setup region. For ImportError: replace the entire import block with only symbols that exist in the module source. For shape errors: read the module source for expected input dimensions. For assertion off-by-one: trace the exact index computation. Do NOT rewrite with `write_file` unless all surgical approaches failed. CRITICAL: Reference implementations MUST use the module's actual weights (e.g. module.gate_proj.weight) not torch.randn(). Only torch.manual_seed and module instantiation is allowed for setup."
                 } else {
                     "Fix the existing file cleanly using surgical `diff_patch` or `replace_lines` edits (or `write_file` only if a full rewrite is simpler) so every requirement is met. CRITICAL: Reference implementations MUST use the module's actual weights (e.g. module.gate_proj.weight) not torch.randn(). Only torch.manual_seed and module instantiation is allowed for setup."
                 };
@@ -662,6 +721,161 @@ impl CorticalLoop {
                         session.local_evidence.push('\n');
                     }
                 }
+                {
+                    fn failing_sites(s: &str) -> Vec<(String, String, String)> {
+                        let mut out: Vec<(String, String, String)> = Vec::new();
+                        let mut cur: Option<(String, String, String)> = None;
+                        for line in s.lines() {
+                            let t = line.trim();
+                            if t.len() > 6 && t.starts_with("___") && t.ends_with("___") {
+                                if let Some(c) = cur.take() {
+                                    out.push(c);
+                                }
+                                let name = t.trim_matches('_').trim().to_string();
+                                cur = Some((name, String::new(), String::new()));
+                                continue;
+                            }
+                            if t.starts_with("===") {
+                                if let Some(c) = cur.take() {
+                                    out.push(c);
+                                }
+                                continue;
+                            }
+                            if let Some(c) = cur.as_mut() {
+                                if c.1.is_empty() && t.contains(".py:") && t.contains(": in ") {
+                                    c.1 = t.split(": in ").next().unwrap_or("").to_string();
+                                } else if c.2.is_empty() && line.starts_with("E ") {
+                                    c.2 = line[1..].trim().chars().take(110).collect();
+                                }
+                            }
+                        }
+                        if let Some(c) = cur.take() {
+                            out.push(c);
+                        }
+                        out
+                    }
+                    fn failed_ids(s: &str) -> Vec<String> {
+                        s.lines()
+                            .filter_map(|l| l.trim_start().strip_prefix("FAILED "))
+                            .filter_map(|r| r.split_whitespace().next())
+                            .map(|id| id.rsplit("::").next().unwrap_or(id).to_string())
+                            .collect()
+                    }
+                    let now_failing = failed_ids(&message);
+                    let now_sites = failing_sites(&message);
+                    let mut before_failing = session
+                        .local_evidence
+                        .rfind("[WRITE_CONFORMANCE_FAILED]")
+                        .map(|i| failed_ids(&session.local_evidence[i..]))
+                        .unwrap_or_default();
+                    if before_failing.is_empty() {
+                        if let Some(pos) = session.local_evidence.rfind("[CONFORMANCE_PROGRESS]") {
+                            let line = session.local_evidence[pos..].lines().next().unwrap_or("");
+                            if let Some(rest) = line.split("failing now:").nth(1) {
+                                let part = rest.split(';').next().unwrap_or("").trim();
+                                if !part.is_empty() && part != "none" {
+                                    before_failing = part.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                                }
+                            }
+                        }
+                    }
+                    let before_sites = session
+                        .local_evidence
+                        .rfind("[WRITE_CONFORMANCE_FAILED]")
+                        .map(|i| failing_sites(&session.local_evidence[i..]))
+                        .unwrap_or_default();
+                    let mut collapsed = String::with_capacity(session.local_evidence.len());
+                    let mut in_old_block = false;
+                    let mut in_old_progress = false;
+                    for line in session.local_evidence.lines() {
+                        if line.starts_with("[CONFORMANCE_PROGRESS]") {
+                            in_old_progress = true;
+                            continue;
+                        }
+                        if in_old_progress {
+                            if line.starts_with("- ") {
+                                continue;
+                            }
+                            in_old_progress = false;
+                        }
+                        if line.starts_with("[WRITE_CONFORMANCE_FAILED]") {
+                            in_old_block = true;
+                            let summary: String = line
+                                .strip_prefix("[WRITE_CONFORMANCE_FAILED]")
+                                .unwrap_or(line)
+                                .chars()
+                                .take(200)
+                                .collect();
+                            collapsed.push_str("[PRIOR_CONFORMANCE_FAILED]");
+                            collapsed.push_str(&summary);
+                            collapsed.push('\n');
+                            continue;
+                        }
+                        if line.starts_with("[CONFORMANCE_PROGRESS]") {
+                            continue;
+                        }
+                        if line.starts_with("[PARSE_FAULT]") {
+                            in_old_block = true;
+                            let hash_tag = line
+                                .find("[PARSE_FAULT_HASH:")
+                                .and_then(|i| line[i..].find(']').map(|j| &line[i..i + j + 1]))
+                                .unwrap_or("[PARSE_FAULT_HASH:none]");
+                            collapsed.push_str(&format!("[PRIOR_PARSE_FAULT] {}\n", hash_tag));
+                            continue;
+                        }
+                        if line.starts_with("[PARSE_FAULT_ACTION]")
+                            || line.starts_with("[PARSE_FAULT_ITEM]")
+                            || line.starts_with("[PARSE_FAULT_SCHEMA]")
+                        {
+                            in_old_block = false;
+                            continue;
+                        }
+                        if in_old_block {
+                            if line.starts_with('[') {
+                                in_old_block = false;
+                            } else {
+                                continue;
+                            }
+                        }
+                        collapsed.push_str(line);
+                        collapsed.push('\n');
+                    }
+                    session.local_evidence = collapsed;
+                    if !before_failing.is_empty() {
+                        let fixed: Vec<String> = before_failing
+                            .iter().filter(|b| !now_failing.contains(b)).cloned().collect();
+                        let broken: Vec<String> = now_failing
+                            .iter().filter(|n| !before_failing.contains(n)).cloned().collect();
+                        let show = |v: &Vec<String>| {
+                            if v.is_empty() { "none".to_string() } else { v.join(", ") }
+                        };
+                        let mut sites_txt = String::new();
+                        for (name, loc, err) in &now_sites {
+                            let tag = match before_sites.iter().find(|(n, _, _)| n == name) {
+                                None => "new failure".to_string(),
+                                Some((_, _, pe)) if pe == err => {
+                                    "UNCHANGED since the last run (your last edit did not change this failure)".to_string()
+                                }
+                                Some((_, _, pe)) => format!(
+                                    "assertion CHANGED since the last run (progress); it was: {}",
+                                    pe
+                                ),
+                            };
+                            sites_txt.push_str(&format!("- {} @ {} :: {} [{}]\n", name, loc, err, tag));
+                        }
+                        session.local_evidence.push_str(&format!(
+                            "[CONFORMANCE_PROGRESS] fixed since: {}; newly broken: {}. Fix ONLY the failing assertions listed below (the first failing assertion of each test); do not re-edit lines that now pass.\n{}",
+                            show(&fixed), show(&broken), sites_txt
+                        ));
+                    }
+                }
+                for (hp, hhex) in &conf_state_hashes {
+                    let tag = format!("[CONF_STATE_HASH:{}:{}]", hp, hhex);
+                    if !session.local_evidence.contains(&tag) {
+                        session.local_evidence.push_str(&tag);
+                        session.local_evidence.push('\n');
+                    }
+                }
                 session.local_evidence.push_str(&message);
                 session.local_evidence.push('\n');
                 // LEARNING LOOP: record this failure once per conformance fail
@@ -680,7 +894,10 @@ impl CorticalLoop {
                 let conformance_fails = session
                     .local_evidence
                     .lines()
-                    .filter(|l| l.starts_with("[WRITE_CONFORMANCE_FAILED]"))
+                    .filter(|l| {
+                        l.starts_with("[WRITE_CONFORMANCE_FAILED]")
+                            || l.starts_with("[PRIOR_CONFORMANCE_FAILED]")
+                    })
                     .count();
 
                 if conformance_fails >= 12 {
@@ -713,7 +930,15 @@ impl CorticalLoop {
                         continue;
                     }
                     if line.starts_with("[WRITE_CONFORMANCE_FAILED]")
+                        || line.starts_with("[PRIOR_CONFORMANCE_FAILED]")
+                        || line.starts_with("[CONFORMANCE_PROGRESS]")
+                        || line.starts_with("[PARSE_FAULT]")
+                        || line.starts_with("[PRIOR_PARSE_FAULT]")
+                        || line.starts_with("[PARSE_FAULT_ACTION]")
+                        || line.starts_with("[PARSE_FAULT_ITEM]")
+                        || line.starts_with("[PARSE_FAULT_SCHEMA]")
                         || line.starts_with("[CONFORMANCE_EDIT_NOTE]")
+                        || line.starts_with("[CONF_STATE_HASH:")
                     {
                         continue;
                     }
@@ -728,9 +953,32 @@ impl CorticalLoop {
                     .filter(|p| p.ends_with(".py"))
                     .map(|s| s.as_str())
                     .collect();
+                let next_cmd = session.contract.conditions.iter().find_map(|c| match c {
+                    crate::completion_engine::CompletionCondition::CommandExecutionVerified {
+                        command,
+                    }
+                    | crate::completion_engine::CompletionCondition::MathematicalExecutionVerified {
+                        command,
+                    } if !crate::cortical::contract_advance::condition_is_met(
+                        c,
+                        &session.local_evidence,
+                    ) =>
+                    {
+                        Some(command.clone())
+                    }
+                    _ => None,
+                });
+                let next_instruction = match next_cmd {
+                    Some(cmd) => format!(
+                        "Do NOT re-edit; next execute the required command `{}` before halting.",
+                        cmd
+                    ),
+                    None => "Do NOT re-edit; emit `halt` reporting completion.".to_string(),
+                };
                 session.local_evidence.push_str(&format!(
-                    "[CONFORMANCE_PASSED] All conformance and pytest checks PASSED for: {}. Do NOT re-edit; emit `halt` reporting completion.\n",
-                    py_paths.join(", ")
+                    "[CONFORMANCE_PASSED] All conformance and pytest checks PASSED for: {}. {}\n",
+                    py_paths.join(", "),
+                    next_instruction
                 ));
             }
         }
@@ -861,6 +1109,38 @@ impl CorticalLoop {
             mutation_path: mutation_paths.last().cloned(),
             typed_evidence: turn_typed_evidence,
         })
+    }
+}
+
+fn normalized_code_state_hash(content: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for line in content.lines() {
+        let trimmed_end = line.trim_end();
+        let trimmed_start = trimmed_end.trim_start();
+        if trimmed_start.is_empty()
+            || trimmed_start.starts_with('#')
+            || trimmed_start.starts_with("//")
+        {
+            continue;
+        }
+        trimmed_end.hash(&mut h);
+        "\n".hash(&mut h);
+    }
+    h.finish()
+}
+
+#[cfg(test)]
+mod conformance_oscillation_tests {
+    use super::normalized_code_state_hash;
+
+    #[test]
+    fn code_state_hash_ignores_comments_and_blank_lines() {
+        let a = "def f():\n    # comment one\n    x = 1\n\n    assert x == 1\n";
+        let b = "def f():\n    # completely different comment\n    x = 1   \n    assert x == 1\n";
+        let c = "def f():\n    x = 2\n    assert x == 1\n";
+        assert_eq!(normalized_code_state_hash(a), normalized_code_state_hash(b));
+        assert_ne!(normalized_code_state_hash(a), normalized_code_state_hash(c));
     }
 }
 

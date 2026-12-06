@@ -1248,7 +1248,7 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
         let evidence_limit: usize = std::env::var("NEXUS_STRATEGIST_EVIDENCE_CHARS")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(64000);
+            .unwrap_or(256000);
         // Keep a compact index of completed reads/writes/commands above the
         // pruned tail so the Strategist does not forget earlier READ_OK files
         // and burn turns re-proposing them into [LOOP_VETO].
@@ -1335,13 +1335,13 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
             || strategy.starts_with("patch_function:")
         {
             (
-                "- TOOL ABILITY: Surgical repair mode active. Emit `replace_lines` or `diff_patch` directly using `[CONFORMANCE_FILE_SLICE]` and pytest errors (`read_file_chunk`/`read_file` are disabled in this mode).",
-                "CRITICAL SURGICAL REPAIR RULES (MANDATORY):\n1. `read_file_chunk` and `read_file` are NOT available in this strategy. Do NOT ask to read more of the file and do NOT demand >= 90% coverage.\n2. Fix ONLY the failing lines shown in `[CONFORMANCE_FILE_SLICE]` and pytest output already in EVIDENCE GATHERED SO FAR.\n3. You MUST end your response with a valid JSON array containing `replace_lines` or `diff_patch` actions right now (never plain prose without JSON).",
+                "- TOOL ABILITY: Surgical repair mode active. Emit `replace_lines`, `diff_patch`, or `search_code` directly using `[CONFORMANCE_FILE_SLICE]` and pytest errors (`read_file_chunk`/`read_file` are disabled in this mode; use `search_code` on defining modules if a signature or shape is unclear).",
+                "CRITICAL SURGICAL REPAIR RULES (MANDATORY):\n1. `read_file_chunk` and `read_file` are NOT available in this strategy (use `search_code` only if you need a defining module signature). Do NOT demand >= 90% coverage.\n2. Fix failing tests by editing assertion AND setup lines in the enclosing function. NEVER revert or toggle back an earlier change just because a subsequent line in the same test now fails; keep fixed lines and fix only the remaining broken line or another failing test. You may batch multiple `diff_patch` actions in one JSON array.\n3. You MUST end your response with a valid JSON array containing `replace_lines`, `diff_patch`, or `search_code` actions right now (never plain prose without JSON).",
             )
         } else if strategy.starts_with("surgical_edit_or_inspect:") {
             (
                 "- TOOL ABILITY: Surgical repair or targeted inspect mode. Prefer `replace_lines` or `diff_patch`; only use `read_file_chunk` or `search_code` if a required line or module definition is missing from evidence.",
-                "CRITICAL SURGICAL REPAIR RULES (MANDATORY):\n1. You do NOT need >= 90% coverage of a deliverable file before repairing failing tests. Prefer `replace_lines` or `diff_patch` using `[CONFORMANCE_FILE_SLICE]` and pytest errors.\n2. Only call `read_file_chunk` on an unread line range if a specific failing test is missing from evidence, and NEVER re-read a range already in `[COMPLETED EVIDENCE INDEX]` or vetoed by `[LOOP_VETO]` -- UNLESS the file has been modified by a prior patch (look for `[DIFF_PATCH_OK]`, `[REPLACE_LINES_OK]`, or `[CONFORMANCE_EDIT_NOTE]` after the last read). After a mutation, the file content has changed and re-reading is MANDATORY before proposing another edit.\n3. Always end your response with a valid JSON action array.",
+                "CRITICAL SURGICAL REPAIR RULES (MANDATORY):\n1. You do NOT need >= 90% coverage of a deliverable file before repairing failing tests. Prefer `replace_lines` or `diff_patch` using `[CONFORMANCE_FILE_SLICE]` and pytest errors. If a prior edit on the same range was vetoed as duplicate, widen the target range or edit the enclosing function setup.\n2. Only call `read_file_chunk` on an unread line range if a specific failing test is missing from evidence, and NEVER re-read a range already in `[COMPLETED EVIDENCE INDEX]` or vetoed by `[LOOP_VETO]` -- UNLESS the file has been modified by a prior patch (look for `[DIFF_PATCH_OK]`, `[REPLACE_LINES_OK]`, or `[CONFORMANCE_EDIT_NOTE]` after the last read). After a mutation, the file content has changed and re-reading is MANDATORY before proposing another edit.\n3. Always end your response with a valid JSON action array.",
             )
         } else {
             (
@@ -1353,7 +1353,7 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
             r#"You are Athena's Strategist, a high-capability reasoning model.
 PHYSICAL PROFILE & ABILITIES:
 - PLATFORM: Cloud-hosted heavy model with a large context window.
-- CONTEXT LIMIT: Large. Evidence history is provided in full. Never truncate your final report.
+- CONTEXT LIMIT: Large. Evidence history may be pruned; [COMPLETED EVIDENCE INDEX] and pinned failures are provided. Never truncate your final report.
 {}
 
 CRITICAL RULE [NODE SCOPING]: Your deliverable is exactly what OBJECTIVE
@@ -1371,7 +1371,7 @@ text for your own node now, with no reference to other nodes.
 
 {}
 
-- COMPLETION PROTOCOL: When your analysis or recon is complete, DO NOT output markdown and DO NOT attempt to rewrite the file. You MUST output a JSON `halt` action and place your complete final explanation in the "reasoning" field. If the mission specifies an output format (for example ROOT_CAUSE / TRACE / FIX), the reasoning field MUST use exactly those labeled sections, each containing concrete findings with file and line references; never write only a statement that the analysis is complete. Wrap every function, struct and symbol name you cite in backticks. Wrap every function, struct and symbol name you cite in backticks.
+- COMPLETION PROTOCOL: When your analysis or recon is complete, DO NOT output markdown and DO NOT attempt to rewrite the file. You MUST output a JSON `halt` action and place your complete final explanation in the "reasoning" field. If the mission specifies an output format (for example ROOT_CAUSE / TRACE / FIX), the reasoning field MUST use exactly those labeled sections, each containing concrete findings with file and line references; never write only a statement that the analysis is complete. Wrap every function, struct and symbol name you cite in backticks.
 
 ORIGINAL DIRECTIVE: {}
 STRATEGY: {}

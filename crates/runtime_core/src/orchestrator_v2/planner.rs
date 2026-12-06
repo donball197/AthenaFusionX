@@ -466,6 +466,93 @@ fn apply_write_deliverable_criterion(graph: &mut TaskGraph, directive: &str) {
     }
 }
 
+fn apply_command_deliverable_criterion(graph: &mut TaskGraph, directive: &str) {
+    if directive_is_read_only(directive) && directive_has_audit_intent(directive) {
+        return;
+    }
+    let Some(cmd) = crate::completion_engine::extract_required_command(directive) else {
+        return;
+    };
+    let has_cmd_criterion = graph.nodes.values().any(|n| {
+        n.success_criteria.iter().any(|c| {
+            let t = c.trim();
+            t == "CMD_OK" || t.starts_with("CMD_OK:") || t.starts_with("COMMAND_OK:")
+        })
+    });
+    if has_cmd_criterion {
+        return;
+    }
+    let depended: std::collections::HashSet<String> =
+        graph.nodes.values().flat_map(|n| n.deps.iter().cloned()).collect();
+    let mut candidates: Vec<String> = graph.nodes.keys().cloned().collect();
+    candidates.sort_by_key(|id| {
+        let n = &graph.nodes[id];
+        let has_mutation = n.success_criteria.iter().any(|c| {
+            let t = c.trim();
+            t.starts_with("WRITE_OK:")
+                || t.starts_with("DIFF_PATCH_OK:")
+                || t.starts_with("PATCH_FUNCTION_OK:")
+                || t.starts_with("REPLACE_LINES_OK:")
+        });
+        let is_sink = !depended.contains(id.as_str());
+        (
+            !has_mutation,
+            !is_sink,
+            std::cmp::Reverse(n.success_criteria.len()),
+            id.clone(),
+        )
+    });
+    if let Some(id) = candidates.into_iter().next() {
+        if let Some(n) = graph.nodes.get_mut(&id) {
+            n.success_criteria.push("CMD_OK".to_string());
+            if !n.objective.contains(&cmd) {
+                n.objective.push_str(&format!(
+                    "\n\nAfter completing edits, execute this verification command:\nrun: {}",
+                    cmd
+                ));
+            }
+            tracing::warn!(
+                "PLANNER_COMMAND_ENFORCEMENT: added CMD_OK to node '{}' (directive specifies required command)",
+                id
+            );
+        }
+    }
+}
+
+fn apply_directive_constraints_to_writers(graph: &mut TaskGraph, directive: &str) {
+    let dl = directive.to_ascii_lowercase();
+    let has_method_constraint = dl.contains("independent reference")
+        || dl.contains("reference implementation")
+        || dl.contains("explicit loops")
+        || dl.contains("zero unit coverage");
+    if !has_method_constraint {
+        return;
+    }
+    let spec: String = directive.trim().chars().take(2000).collect();
+    for n in graph.nodes.values_mut() {
+        let is_writer = n
+            .success_criteria
+            .iter()
+            .any(|c| c.trim().starts_with("WRITE_OK:"));
+        if !is_writer {
+            continue;
+        }
+        let nl = n.objective.to_ascii_lowercase();
+        let missing_ref = (dl.contains("independent reference")
+            || dl.contains("reference implementation")
+            || dl.contains("explicit loops"))
+            && !(nl.contains("independent reference")
+                || nl.contains("reference implementation")
+                || nl.contains("explicit loops"));
+        if missing_ref && !n.objective.contains("DELIVERABLE SPECIFICATION FROM DIRECTIVE") {
+            n.objective.push_str(&format!(
+                "\n\nDELIVERABLE SPECIFICATION FROM DIRECTIVE:\n{}",
+                spec
+            ));
+        }
+    }
+}
+
 fn apply_report_deliverable_criterion(graph: &mut TaskGraph, directive: &str) {
     if !(directive_is_read_only(directive) || directive_has_audit_intent(directive)) {
         return;
@@ -711,6 +798,8 @@ OUTPUT ONLY VALID JSON with this exact structure:
             apply_audit_search_rewrite(&mut graph, directive);
             drop_abstract_checked_criteria(&mut graph);
             apply_write_deliverable_criterion(&mut graph, directive);
+            apply_command_deliverable_criterion(&mut graph, directive);
+            apply_directive_constraints_to_writers(&mut graph, directive);
             apply_audit_recon_floor(&mut graph, directive);
             apply_report_deliverable_criterion(&mut graph, directive);
             graph
@@ -750,7 +839,7 @@ OUTPUT ONLY VALID JSON with this exact structure:
                     .filter(|s| !s.is_empty())
                     .map(ToString::to_string)
                     .unwrap_or_else(|| {
-                        let f_id = format!("task_fallback_{}", uuid::Uuid::new_v4().simple());
+                        let f_id = format!("task_fallback_{}", idx);
                         tracing::warn!(
                             "Missing task ID in graph, auto-generating unique fallback: {}",
                             f_id

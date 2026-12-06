@@ -43,7 +43,10 @@ impl CorticalLoop {
         let status =
             ContractEvaluator::evaluate(&session.contract, &session.local_evidence, belief);
 
-        if status == ContractStatus::Satisfied {
+        if status == ContractStatus::Satisfied
+            && !session.contract.is_mutation_task
+            && session.contract.required_artifact_paths.is_empty()
+        {
             self.log(
                 "\x1b[1;33m>> [SUBGOAL_COMPLETE] Non-mutating subgoal satisfied. Mission remains active.\x1b[0m"
                     .to_string(),

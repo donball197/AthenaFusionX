@@ -70,18 +70,29 @@ pub(super) fn diagnose(raw_proposal: &str, declared_paths: &[String]) -> ParseFa
         ))
         .unwrap_or_default();
 
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    raw_proposal.trim().hash(&mut hasher);
+    let hash_hex = format!("[PARSE_FAULT_HASH:{:016x}]", hasher.finish());
+    let preview_cap = if attempted_type.is_some() { 360 } else { 180 };
+    let preview: String = raw_proposal
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(preview_cap)
+        .collect();
+    let action_rule = if attempted_type.is_none() {
+        "No JSON action array was found in your reply. Output ONLY a raw JSON array starting with `[` (no prose preamble, no numbered list). Use key \"type\" and put all fields at top level."
+    } else {
+        "Re-propose using a valid AgentAction type with its required fields. After a transport-level rejection (parse fault or truncation) you MAY re-emit identical content -- fix only the envelope and fields; do not rewrite substantive content. Use key \"type\" and put ALL fields at top level (never nested under action_input or args)."
+    };
     let observation = format!(
-        "[PARSE_FAULT] Proposal could not be deserialized as a valid AgentAction. \
-Raw proposal (truncated to 2000 chars): {}\n\
-[PARSE_FAULT_ACTION] Re-propose using a valid AgentAction type with its required \
-fields. After a transport-level rejection (parse fault or truncation) you MAY re-emit \
-identical content -- fix only the envelope and fields; do not rewrite substantive content. \
-Use the key \"type\" for the action name and put ALL fields at the top level of the object (never nested under action_input or args).{}",
-        raw_proposal.chars().take(2000).collect::<String>(),
-        schema_hint
+        "[PARSE_FAULT] {} Proposal could not be deserialized as a valid AgentAction (preview: {})\n[PARSE_FAULT_ACTION] {}{}",
+        hash_hex, preview, action_rule, schema_hint
     );
 
-    let snippet = raw_proposal.chars().take(500).collect::<String>();
+    let snippet = hash_hex;
 
     ParseFaultDiagnostic { attempted_type, item_hint, observation, snippet }
 }

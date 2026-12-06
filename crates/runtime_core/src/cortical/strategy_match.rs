@@ -230,12 +230,13 @@ pub fn action_matches_strategy(strategy: &str, action: &AgentAction) -> bool {
     }
 
     if let Some(expected_path) = strategy.strip_prefix("surgical_edit:") {
-        return matches!(
-            action,
-            AgentAction::DiffPatch { path, .. }
-                | AgentAction::ReplaceLines { path, .. }
-                if same_path(path, expected_path)
-        );
+        return match action {
+            AgentAction::DiffPatch { path, .. } | AgentAction::ReplaceLines { path, .. } => {
+                same_path(path, expected_path)
+            }
+            AgentAction::SearchCode { .. } => true,
+            _ => false,
+        };
     }
 
     if let Some(expected_path) = strategy.strip_prefix("surgical_edit_or_inspect:") {
@@ -476,6 +477,20 @@ mod action_matches_strategy_tests {
         let action =
             act(r#"[{"type":"write_file","path":"out.md","content":"hello","reasoning":"test"}]"#);
         assert!(action_matches_strategy("write_file:out.md", &action));
+    }
+
+    #[test]
+    fn search_code_against_surgical_edit_strategy_is_accepted() {
+        let action =
+            act(r#"[{"type":"search_code","path":"src","query":"VisionLanguageModel","reasoning":"test"}]"#);
+        assert!(action_matches_strategy("surgical_edit:tests/test_unit.py", &action));
+    }
+
+    #[test]
+    fn read_file_against_surgical_edit_strategy_is_rejected() {
+        let action =
+            act(r#"[{"type":"read_file","path":"tests/test_unit.py","reasoning":"test"}]"#);
+        assert!(!action_matches_strategy("surgical_edit:tests/test_unit.py", &action));
     }
 
     #[test]

@@ -92,16 +92,16 @@ incremental = true
 codegen-units = 256
 
 [profile.release]
-opt-level = "z"
-lto = false
-codegen-units = 16
+opt-level = 3
+lto = "thin"
+codegen-units = 1
 panic = "abort"
 strip = "symbols"
 debug = false
 incremental = false
 
 [profile.release.package."*"]
-opt-level = "z"
+opt-level = 3
 
 # Lowest-RAM release profile for constrained hosts (Lenovo Duet / ≤4 GB).
 # Referenced by scripts/build.sh choice 3. Single codegen unit, no LTO.

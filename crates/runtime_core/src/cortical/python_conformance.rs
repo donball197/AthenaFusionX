@@ -451,6 +451,92 @@ pub(crate) fn python_conformance_defects(
     defects
 }
 
+/// Deterministic test-methodology check when an objective explicitly requests
+/// independent reference implementations (e.g. `_ref_*` helpers using explicit
+/// loops/matmul) for Python test files. Rejects missing or dead `_ref_*` helpers
+/// so a single ` @ ` or `.zero_()` weight tautology cannot masquerade as
+/// numerical verification.
+pub(crate) fn python_test_reference_defects(
+    objective: &str,
+    path: &str,
+    content: &str,
+) -> Vec<String> {
+    let mut defects = Vec::new();
+    if !is_python_test_file(path) {
+        return defects;
+    }
+    let obj_l = objective.to_ascii_lowercase();
+    if !(obj_l.contains("reference implementation")
+        || obj_l.contains("independent reference")
+        || obj_l.contains("explicit loops"))
+    {
+        return defects;
+    }
+
+    let mut ref_names: Vec<String> = Vec::new();
+    for line in content.lines() {
+        let ts = line.trim_start();
+        let after = ts
+            .strip_prefix("def ")
+            .or_else(|| ts.strip_prefix("async def "));
+        if let Some(rest) = after {
+            let name = rest.split('(').next().unwrap_or("").trim();
+            if (name.starts_with("_ref") || name.starts_with("_reference"))
+                && !ref_names.iter().any(|n| n == name)
+            {
+                ref_names.push(name.to_string());
+            }
+        }
+    }
+
+    if ref_names.len() < 2 {
+        defects.push(format!(
+            "objective requires independent reference implementations (`_ref_*` helpers re-derived with explicit loops/matmul using each module's actual weights), found {}; write genuine `_ref_*` helpers for math-bearing components and avoid `.zero_()` weight tautologies",
+            ref_names.len()
+        ));
+        return defects;
+    }
+
+    let lines: Vec<&str> = content.lines().collect();
+    let mut tests_using_ref = 0usize;
+    let mut i = 0usize;
+    while i < lines.len() {
+        let raw = lines[i];
+        let ts = raw.trim_start();
+        if ts.starts_with("def test_") || ts.starts_with("async def test_") {
+            let def_indent = raw.len() - ts.len();
+            let mut body = String::new();
+            let mut j = i + 1;
+            while j < lines.len() {
+                let b = lines[j];
+                let bt = b.trim();
+                if !bt.is_empty() && (b.len() - b.trim_start().len()) <= def_indent {
+                    break;
+                }
+                body.push_str(b);
+                body.push('\n');
+                j += 1;
+            }
+            if ref_names.iter().any(|r| body.contains(r.as_str())) {
+                tests_using_ref += 1;
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    if tests_using_ref < 2 {
+        defects.push(format!(
+            "found `{}` helper(s) ({}) but only {} `def test_*` function(s) invoke them; cross-check non-zero seeded module outputs against `_ref_*` outputs across math components",
+            ref_names.len(),
+            ref_names.join(", "),
+            tests_using_ref
+        ));
+    }
+
+    defects
+}
+
 /// `ast.parse` the file with python3 (no bytecode side effects). Returns None when the file
 /// parses, or when python3 is unavailable (the check is skipped, never blocking).
 pub(crate) async fn python_syntax_error(path: &str) -> Option<String> {

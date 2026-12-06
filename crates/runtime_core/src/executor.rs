@@ -1062,17 +1062,52 @@ impl RoboticExecutor {
                     vec![]
                 };
 
-                let mut new_lines = before;
+                let mut new_lines = before.clone();
                 new_lines.push(replacement.as_str());
-                new_lines.extend(after);
+                new_lines.extend(after.iter().copied());
 
-                let new_content = new_lines.join("\n");
+                let mut new_content = new_lines.join("\n");
                 if safe_path.extension().and_then(|e| e.to_str()) == Some("py")
                     && py_syntax_error_for_edit(&content).await.is_none()
                 {
-                    if let Some(err) = py_syntax_error_for_edit(&new_content).await {
-                        let lo = start_idx.saturating_sub(2);
-                        let hi = std::cmp::min(end_idx_actual + 3, lines.len());
+                    let mut py_err = None;
+                    let trimmed_repl = replacement.trim_start();
+                    let top_level_decl = trimmed_repl.starts_with("def ")
+                        || trimmed_repl.starts_with("async def ")
+                        || trimmed_repl.starts_with("class ")
+                        || trimmed_repl.starts_with("import ")
+                        || trimmed_repl.starts_with("from ")
+                        || trimmed_repl.starts_with('@');
+                    if start_idx == end_idx_actual
+                        && !replacement.contains('\n')
+                        && !replacement.starts_with(char::is_whitespace)
+                        && !trimmed_repl.is_empty()
+                        && !top_level_decl
+                    {
+                        let orig_indent: String = lines[start_idx]
+                            .chars()
+                            .take_while(|c| *c == ' ' || *c == '\t')
+                            .collect();
+                        if !orig_indent.is_empty() {
+                            let indented_line = format!("{}{}", orig_indent, replacement);
+                            let mut indented_lines = before.clone();
+                            indented_lines.push(indented_line.as_str());
+                            indented_lines.extend(after.iter().copied());
+                            let candidate = indented_lines.join("\n");
+                            if py_syntax_error_for_edit(&candidate).await.is_none() {
+                                new_content = candidate;
+                            } else {
+                                py_err = py_syntax_error_for_edit(&new_content).await;
+                            }
+                        } else {
+                            py_err = py_syntax_error_for_edit(&new_content).await;
+                        }
+                    } else {
+                        py_err = py_syntax_error_for_edit(&new_content).await;
+                    }
+                    if let Some(err) = py_err {
+                        let lo = start_idx.saturating_sub(4);
+                        let hi = std::cmp::min(end_idx_actual + 4, lines.len());
                         let ctx: Vec<String> = (lo..hi)
                             .map(|i| format!("{:>5}| {}", i + 1, lines[i]))
                             .collect();
@@ -1156,11 +1191,9 @@ impl RoboticExecutor {
             MotorAction::DiffPatch { path, search, replace } => {
                 let safe_path = sanitize(&path)?;
                 let original = tokio::fs::read_to_string(&safe_path).await?;
-                let patched = crate::diff::DiffEngine::apply(&original, &search, &replace)
-                    .map_err(|e| {
-                        // PRE-FLIGHT CONTEXT: show current file content near
-                        // the search target so the strategist can see what
-                        // the file actually looks like after prior patches.
+                let patched = match crate::diff::DiffEngine::apply(&original, &search, &replace) {
+                    Ok(p) => p,
+                    Err(e) => {
                         let search_lines: Vec<&str> = search
                             .lines()
                             .map(|l| l.trim())
@@ -1168,15 +1201,26 @@ impl RoboticExecutor {
                             .collect();
                         let source_lines: Vec<&str> = original.lines().collect();
                         let mut ctx = String::new();
+                        let win_len = search_lines.len().max(1);
+                        let mut best_match: Option<(usize, usize)> = None;
                         for (i, src_line) in source_lines.iter().enumerate() {
                             let src_trimmed = src_line.trim();
                             if search_lines.iter().any(|s| *s == src_trimmed) {
-                                let start = i.saturating_sub(15);
-                                let end = (i + 16).min(source_lines.len());
-                                for (j, l) in source_lines[start..end].iter().enumerate() {
-                                    ctx.push_str(&format!("{:4} | {}\n", start + j + 1, l));
+                                let win_end = (i + win_len + 4).min(source_lines.len());
+                                let score = source_lines[i..win_end]
+                                    .iter()
+                                    .filter(|l| search_lines.contains(&l.trim()))
+                                    .count();
+                                if best_match.is_none_or(|(_, best)| score > best) {
+                                    best_match = Some((i, score));
                                 }
-                                break;
+                            }
+                        }
+                        if let Some((best_i, _)) = best_match {
+                            let start = best_i.saturating_sub(10);
+                            let end = (best_i + win_len + 10).min(source_lines.len());
+                            for (j, l) in source_lines[start..end].iter().enumerate() {
+                                ctx.push_str(&format!("{:4} | {}\n", start + j + 1, l));
                             }
                         }
                         if ctx.is_empty() {
@@ -1185,11 +1229,35 @@ impl RoboticExecutor {
                                 ctx.push_str(&format!("{:4} | {}\n", j + 1, l));
                             }
                         }
-                        anyhow::anyhow!(
-                            "{}\n\n[CURRENT_FILE_STATE]\n{}\n\nSearch block is stale after a prior patch. Re-read the file and propose a corrected search block.",
-                            e, ctx
-                        )
-                    })?;
+                        return Ok(format!(
+                            "[DIFF_PATCH_REJECTED] {} NOT applied (file unchanged): {}\n\n[CURRENT_FILE_STATE]\n{}\nSearch block failed to match uniquely. Use exact lines from [CURRENT_FILE_STATE] (with surrounding context if ambiguous) or `replace_lines`.",
+                            path, e, ctx
+                        ));
+                    }
+                };
+                if safe_path.extension().and_then(|e| e.to_str()) == Some("py")
+                    && py_syntax_error_for_edit(&original).await.is_none()
+                {
+                    if let Some(err) = py_syntax_error_for_edit(&patched).await {
+                        let source_lines: Vec<&str> = original.lines().collect();
+                        let patched_lines: Vec<&str> = patched.lines().collect();
+                        let diff_i = source_lines
+                            .iter()
+                            .zip(patched_lines.iter())
+                            .position(|(a, b)| a != b)
+                            .unwrap_or_else(|| source_lines.len().min(patched_lines.len()));
+                        let lo = diff_i.saturating_sub(6);
+                        let hi = (diff_i + 12).min(source_lines.len());
+                        let mut ctx = String::new();
+                        for (j, l) in source_lines[lo..hi].iter().enumerate() {
+                            ctx.push_str(&format!("{:4} | {}\n", lo + j + 1, l));
+                        }
+                        return Ok(format!(
+                            "[DIFF_PATCH_REJECTED] {} NOT applied (file unchanged): result would not parse as Python: {}\n\n[CURRENT_FILE_STATE]\n{}",
+                            path, err, ctx
+                        ));
+                    }
+                }
                 tokio::fs::write(&safe_path, &patched).await?;
                 _dist.broadcast_file_shift(&path, "diff_patch");
                 *self.action_cache.lock().await = crate::memory_cortex::ActionCache::new();

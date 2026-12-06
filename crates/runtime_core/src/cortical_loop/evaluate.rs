@@ -255,6 +255,40 @@ impl CorticalLoop {
                 // 2) If this action's evidence reduced unmet non-belief conditions, it is
                 //    progress and may not be penalized.
                 let mut eval = eval;
+                let ev_trim = evidence.trim_start();
+                if (ev_trim.starts_with("[ACTION FAILED]")
+                    || ev_trim.starts_with("[REPLACE_LINES_REJECTED]")
+                    || ev_trim.starts_with("[DIFF_PATCH_REJECTED]")
+                    || ev_trim.starts_with("[WRITE_NOOP]"))
+                    && !evidence.contains("_OK]")
+                    && eval.confidence_modifier > 0.0
+                {
+                    eval.confidence_modifier = 0.0;
+                }
+                let is_read_or_search_only = (ev_trim.starts_with("[READ_OK]")
+                    || ev_trim.starts_with("[READ_CHUNK_OK]")
+                    || ev_trim.starts_with("[READ_FUNCTION_OK]")
+                    || ev_trim.starts_with("[SEARCH_CODE_OK]"))
+                    && !evidence.contains("[CMD_OK]")
+                    && !evidence.contains("[WRITE_OK]")
+                    && !evidence.contains("[WRITE_ACCEPTED]");
+                if is_read_or_search_only
+                    && session.contract.is_mutation_task
+                    && eval.confidence_modifier > 0.15
+                {
+                    self.log(format!(
+                        "\x1b[1;33m>> [EVAL CALIBRATION]\x1b[0m Clamped read/search modifier on mutation task: {:.2} -> 0.15",
+                        eval.confidence_modifier
+                    ));
+                    eval.confidence_modifier = 0.15;
+                }
+                if ev_trim.contains("[WRITE_CONFORMANCE_FAILED]") && eval.confidence_modifier > 0.0 {
+                    self.log(format!(
+                        "\x1b[1;33m>> [EVAL CALIBRATION]\x1b[0m Clamped modifier after conformance failure: {:.2} -> 0.00",
+                        eval.confidence_modifier
+                    ));
+                    eval.confidence_modifier = 0.0;
+                }
                 if let Some(rel) = search_relevance_score {
                     if rel >= 0.70 {
                         let boosted = ((rel - 0.50) * 0.50).clamp(0.10, 0.25);
@@ -504,7 +538,14 @@ impl CorticalLoop {
 
                 if is_halt_action
                     && (deterministic_contract_satisfied || physical_completion_ready)
-                    && (eval.confidence_modifier >= 0.0 || session.contract.read_only)
+                    && (eval.confidence_modifier >= 0.0
+                        || session.contract.read_only
+                        || (deterministic_contract_satisfied
+                            && session.local_evidence.contains("[CONFORMANCE_PASSED]")
+                            && !session
+                                .local_evidence
+                                .lines()
+                                .any(|l| l.trim_start().starts_with("[WRITE_CONFORMANCE_FAILED]"))))
                 {
                     let strategy_for_verification = format!(
                         "MISSION OBJECTIVE:\n{}\n\nCURRENT STRATEGY:\n{}",

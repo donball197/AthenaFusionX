@@ -254,7 +254,7 @@ pub fn tool_declarations_for_strategy(
     let allowed_tools: Option<&[&str]> = if strategy.starts_with("surgical_edit_or_inspect:") {
         Some(&["read_file", "read_file_chunk", "search_code", "replace_lines", "diff_patch"])
     } else if strategy.starts_with("surgical_edit:") {
-        Some(&["replace_lines", "diff_patch"])
+        Some(&["replace_lines", "diff_patch", "search_code"])
     } else if strategy.starts_with("edit_or_write:") {
         Some(&["replace_lines", "diff_patch", "write_file"])
     } else {
