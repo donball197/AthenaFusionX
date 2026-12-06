@@ -41,8 +41,24 @@ pub fn build_enhanced_mission(
                             .next()
                             .and_then(|x| x.trim().parse::<usize>().ok());
                         if let Some(n) = n {
-                            let s = n.saturating_sub(14).max(1);
-                            let e = (n + 3).min(lines.len());
+                            let name = l.trim_start_matches("- ").split(" @ ").next().unwrap_or("");
+                            let def_prefix = format!("def {}(", name);
+                            let (s, e) = match lines.iter().position(|x| x.starts_with(&def_prefix)) {
+                                Some(st) => {
+                                    let en = lines[st + 1..]
+                                        .iter()
+                                        .position(|x| {
+                                            x.starts_with("def ")
+                                                || x.starts_with('@')
+                                                || x.starts_with("class ")
+                                                || x.starts_with("# ---")
+                                        })
+                                        .map(|k| st + 1 + k)
+                                        .unwrap_or(lines.len());
+                                    (st + 1, en.max(st + 1))
+                                }
+                                None => (n.saturating_sub(14).max(1), (n + 3).min(lines.len())),
+                            };
                             snippets.push_str(&format!("\n{}\nSOURCE lines {}-{}:\n", l, s, e));
                             for i in s..=e {
                                 snippets.push_str(&format!("{:>5} | {}\n", i, lines[i - 1]));
@@ -52,7 +68,7 @@ pub fn build_enhanced_mission(
                 }
             }
             format!(
-                "{}\n\n[PHASE MANDATE: SURGICAL REPAIR]\nThe deliverable `{}` already exists on disk and failed conformance. Fix ONLY the failing lines using `replace_lines` or `diff_patch` (do NOT rewrite the whole file with `write_file`). Do NOT propose read_file, read_file_chunk or search_code: the failing code is shown below. Emit one `diff_patch` per failing test in a single JSON array; copy the search text exactly from the SOURCE lines.{}",
+                "{}\n\n[PHASE MANDATE: SURGICAL REPAIR]\nThe deliverable `{}` already exists on disk and failed conformance. Fix ONLY the failing lines using `replace_lines` or `diff_patch` (do NOT rewrite the whole file with `write_file`). Do NOT propose read_file, read_file_chunk or search_code: the failing code is shown below. Emit one `diff_patch` per failing test in a single JSON array; copy the search text exactly from the SOURCE lines. For a test that needs more than two changed lines, emit one `patch_function` instead (fields: path, function_name, new_body): new_body is the complete function body WITHOUT the `def` line, written at column 0 with no leading indentation (the tool re-indents it).{}",
                 mission,
                 target,
                 snippets
