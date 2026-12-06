@@ -405,7 +405,7 @@ fn main() -> Result<()> {
             let mut already_resolved_count = 0;
             let mut safe_count = 0;
             let mut unknown_count = 0;
-            let mut _triage_error_count = 0;
+            let mut triage_error_count = 0;
             let mut audit_records: Vec<AuditFindingRecord> = Vec::new();
             let heal_sandbox = if auto_heal && sandbox_verify {
                 let sb = HealSandbox::create(&scan_path)?;
@@ -1251,7 +1251,7 @@ fn main() -> Result<()> {
                                 }
                             }
                             Err(e) => {
-                                _triage_error_count += 1;
+                                triage_error_count += 1;
                                 println!("        [⚠️ API Error] {}", e);
                             }
                         }
@@ -1311,6 +1311,7 @@ fn main() -> Result<()> {
 
             let remediation_clean = failed_fix_count == 0
                 && unknown_count == 0
+                && triage_error_count == 0
                 && unconfirmed_count == 0
                 && actionable_count == (fixed_count + already_resolved_count)
                 && tests_passed;
