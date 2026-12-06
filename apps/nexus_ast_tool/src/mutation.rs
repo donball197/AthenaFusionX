@@ -10,7 +10,7 @@ use proc_macro2::LineColumn;
 use syn::spanned::Spanned;
 use syn::{parse_file, Item, ItemFn, Visibility};
 use thiserror::Error;
-use tree_sitter::{Parser, Query, QueryCursor};
+use tree_sitter::{Parser, QueryCursor};
 
 #[derive(Error, Debug)]
 pub enum MutationError {
@@ -187,7 +187,7 @@ fn find_rust_function_body(source: &str, symbol: &str) -> MutationResult<(usize,
         ));
     }
 
-    let query = Query::new(&language, "(function_item name: (identifier) @name)").map_err(|e| {
+    let query = crate::query_cache::cached(&language, "rust", "(function_item name: (identifier) @name)").map_err(|e| {
         MutationError::InvalidPayload(format!("Tree-sitter Rust function query failed: {e}"))
     })?;
 
@@ -322,7 +322,7 @@ fn extract_tree_sitter_payload_body(payload: &str) -> MutationResult<String> {
         ));
     }
 
-    let query = Query::new(&language, "(function_item body: (block) @body)").map_err(|e| {
+    let query = crate::query_cache::cached(&language, "rust", "(function_item body: (block) @body)").map_err(|e| {
         MutationError::InvalidPayload(format!("Tree-sitter Rust payload query failed: {e}"))
     })?;
 
