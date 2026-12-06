@@ -25,10 +25,37 @@ pub fn build_enhanced_mission(
                 .map(|c| c.lines().filter(|l| !l.trim().is_empty()).count() >= 10)
                 .unwrap_or(false);
         if surgical_repair {
+            let ev = crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
+                .to_string();
+            let mut snippets = String::new();
+            if let Some(pos) = ev.rfind("[CONFORMANCE_PROGRESS]") {
+                let src = std::fs::read_to_string(target.as_str()).unwrap_or_default();
+                let lines: Vec<&str> = src.lines().collect();
+                for l in ev[pos..].lines().skip(1).take_while(|l| l.starts_with("- test_")) {
+                    if let Some(at) = l.find(" @ ") {
+                        let n = l[at + 3..]
+                            .split(" :: ")
+                            .next()
+                            .unwrap_or("")
+                            .rsplit(':')
+                            .next()
+                            .and_then(|x| x.trim().parse::<usize>().ok());
+                        if let Some(n) = n {
+                            let s = n.saturating_sub(14).max(1);
+                            let e = (n + 3).min(lines.len());
+                            snippets.push_str(&format!("\n{}\nSOURCE lines {}-{}:\n", l, s, e));
+                            for i in s..=e {
+                                snippets.push_str(&format!("{:>5} | {}\n", i, lines[i - 1]));
+                            }
+                        }
+                    }
+                }
+            }
             format!(
-                "{}\n\n[PHASE MANDATE: SURGICAL REPAIR]\nThe deliverable `{}` already exists on disk and failed conformance. Fix ONLY the failing lines using `replace_lines` or `diff_patch` (do NOT rewrite the whole file with `write_file`).",
+                "{}\n\n[PHASE MANDATE: SURGICAL REPAIR]\nThe deliverable `{}` already exists on disk and failed conformance. Fix ONLY the failing lines using `replace_lines` or `diff_patch` (do NOT rewrite the whole file with `write_file`). Do NOT propose read_file, read_file_chunk or search_code: the failing code is shown below. Emit one `diff_patch` per failing test in a single JSON array; copy the search text exactly from the SOURCE lines.{}",
                 mission,
-                target
+                target,
+                snippets
             )
         } else {
             format!(
