@@ -574,6 +574,12 @@ impl PolyglotScanner {
         let call_graph = CallGraphIndex::build(&loaded_files);
 
         for (path, content, file_lang) in &loaded_files {
+            let tree = {
+                let mut parser = Parser::new();
+                let l = file_lang.tree_sitter_language_for_path(path);
+                if parser.set_language(&l).is_err() { continue; }
+                match parser.parse(content, None) { Some(t) => t, None => continue }
+            };
             let is_tsx = *file_lang == SupportedLanguage::TypeScript
                 && path.extension().and_then(|s| s.to_str()) == Some("tsx");
             for (rule, rule_lang, query) in &compiled_rules {
@@ -594,6 +600,7 @@ impl PolyglotScanner {
                     if let Ok(mut discovered) = Self::parse_security_with_callgraph(
                         path,
                         content,
+                        &tree,
                         *file_lang,
                         active_query,
                         &rule.id,
@@ -666,25 +673,25 @@ impl PolyglotScanner {
         rule_id: &str,
         severity: &str,
     ) -> Result<Vec<SecurityFinding>> {
-        Self::parse_security_with_callgraph(path, source, lang, query, rule_id, severity, None)
-    }
-
-    fn parse_security_with_callgraph(
-        path: &Path,
-        source: &str,
-        lang: SupportedLanguage,
-        query: &Query,
-        rule_id: &str,
-        severity: &str,
-        call_graph: Option<&CallGraphIndex>,
-    ) -> Result<Vec<SecurityFinding>> {
         let mut parser = Parser::new();
         let ts_lang = lang.tree_sitter_language_for_path(path);
         parser.set_language(&ts_lang)?;
         let tree = parser
             .parse(source, None)
             .ok_or_else(|| anyhow!("Tree-sitter parse failure for {:?}", path))?;
+        Self::parse_security_with_callgraph(path, source, &tree, lang, query, rule_id, severity, None)
+    }
 
+    fn parse_security_with_callgraph(
+        path: &Path,
+        source: &str,
+        tree: &tree_sitter::Tree,
+        lang: SupportedLanguage,
+        query: &Query,
+        rule_id: &str,
+        severity: &str,
+        call_graph: Option<&CallGraphIndex>,
+    ) -> Result<Vec<SecurityFinding>> {
         let mut cursor = QueryCursor::new();
         let matches = cursor.matches(query, tree.root_node(), source.as_bytes());
 
