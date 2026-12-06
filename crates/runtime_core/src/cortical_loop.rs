@@ -551,7 +551,9 @@ impl CorticalLoop {
                     });
                 }
 
-                if session.budget.is_exhausted(turn) {
+                if session.budget.is_exhausted(turn)
+                    && !matches!(state, CortexState::Execute { .. })
+                {
                     if current_belief >= 0.80
                         && session.consecutive_mutation_vetoes < 2
                         && turn < 160
