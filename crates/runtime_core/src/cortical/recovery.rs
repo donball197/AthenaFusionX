@@ -118,6 +118,11 @@ impl CorticalLoop {
                 .or_else(|| active_strategy.strip_prefix("edit_or_write:"))
                 .or_else(|| active_strategy.strip_prefix("surgical_edit:"))
                 .or_else(|| active_strategy.strip_prefix("surgical_edit_or_inspect:"))
+                .or_else(|| {
+                    active_strategy
+                        .strip_prefix("patch_function:")
+                        .and_then(|rest| rest.rsplit_once(':').map(|(p, _)| p).or(Some(rest)))
+                })
                 .map(str::trim)
                 .is_some_and(|target| {
                     session.contract.required_artifact_paths.iter().any(|a| a.path == target)

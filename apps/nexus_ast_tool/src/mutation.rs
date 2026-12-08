@@ -438,6 +438,248 @@ fn replace_rust_function_body(
     Ok(mutated)
 }
 
+fn try_upsert_missing_python_function(
+    source: &str,
+    symbol: &str,
+    payload: &str,
+) -> Option<String> {
+    let trimmed = payload.trim();
+    if trimmed.is_empty() || !SupportedLanguage::Python.parses_cleanly(source) {
+        return None;
+    }
+    let ts_lang = SupportedLanguage::Python.tree_sitter_language();
+    let mut parser = Parser::new();
+    parser.set_language(&ts_lang).ok()?;
+    let tree = parser.parse(trimmed, None)?;
+    let root = tree.root_node();
+    if root.has_error() {
+        return None;
+    }
+    let mut has_matching_fn = false;
+    let mut cursor = root.walk();
+    for child in root.children(&mut cursor) {
+        let fn_node = if child.kind() == "function_definition" {
+            Some(child)
+        } else if child.kind() == "decorated_definition" {
+            child
+                .child_by_field_name("definition")
+                .filter(|d| d.kind() == "function_definition")
+        } else {
+            None
+        };
+        if let Some(fnode) = fn_node {
+            if fnode
+                .child_by_field_name("name")
+                .and_then(|n| n.utf8_text(trimmed.as_bytes()).ok())
+                == Some(symbol)
+            {
+                has_matching_fn = true;
+                break;
+            }
+        }
+    }
+    if !has_matching_fn {
+        return None;
+    }
+
+    let lines: Vec<&str> = source.split_inclusive('\n').collect();
+    let insert_before_idx = if !symbol.starts_with("test_") {
+        lines.iter().position(|l| {
+            l.starts_with("def test_")
+                || l.starts_with("async def test_")
+                || l.starts_with("if __name__")
+        })
+    } else {
+        lines.iter().position(|l| l.starts_with("if __name__"))
+    };
+
+    let mutated = if let Some(mut idx) = insert_before_idx {
+        while idx > 0 && lines[idx - 1].starts_with('@') {
+            idx -= 1;
+        }
+        let byte_pos: usize = lines[..idx].iter().map(|l| l.len()).sum();
+        let prefix = &source[..byte_pos];
+        let suffix = &source[byte_pos..];
+        let sep_before = if prefix.is_empty() || prefix.ends_with("\n\n") {
+            ""
+        } else if prefix.ends_with('\n') {
+            "\n"
+        } else {
+            "\n\n"
+        };
+        format!("{prefix}{sep_before}{trimmed}\n\n\n{suffix}")
+    } else if source.trim().is_empty() {
+        format!("{trimmed}\n")
+    } else if source.ends_with("\n\n") {
+        format!("{source}{trimmed}\n")
+    } else if source.ends_with('\n') {
+        format!("{source}\n{trimmed}\n")
+    } else {
+        format!("{source}\n\n{trimmed}\n")
+    };
+
+    if SupportedLanguage::Python.parses_cleanly(&mutated) {
+        Some(mutated)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod python_upsert_tests {
+    use super::ReplaceFunctionBody;
+    use std::path::Path;
+
+    #[test]
+    fn python_upsert_inserts_missing_ref_helper_before_tests() {
+        let src = "import torch\n\n\ndef test_one():\n    assert True\n";
+        let payload = "def _ref_scale(x):\n    return x * 2\n";
+        let out = ReplaceFunctionBody::apply_for_path(
+            Path::new("tests/test_vision_unit.py"),
+            src,
+            "_ref_scale",
+            payload,
+        )
+        .expect("should upsert missing helper");
+        let ref_pos = out.find("def _ref_scale(x):").unwrap();
+        let test_pos = out.find("def test_one():").unwrap();
+        assert!(ref_pos < test_pos, "helper should precede first test:\n{out}");
+        assert!(out.contains("return x * 2"));
+    }
+}
+
+/// When a Python `patch_function` payload is itself a complete function definition
+/// (`def <symbol>(...): ...`), replace the target `function_definition` node in full
+/// so signature/parameter/return-type edits are applied rather than discarded.
+fn try_replace_python_full_function(
+    source: &str,
+    symbol: &str,
+    payload: &str,
+) -> Option<String> {
+    let trimmed = payload.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let ts_lang = SupportedLanguage::Python.tree_sitter_language();
+    let mut parser = Parser::new();
+    parser.set_language(&ts_lang).ok()?;
+
+    // Verify payload parses cleanly as a single top-level Python function (optionally decorated).
+    let payload_tree = parser.parse(trimmed, None)?;
+    let payload_root = payload_tree.root_node();
+    if payload_root.has_error() || payload_root.named_child_count() != 1 {
+        return None;
+    }
+    let payload_child = payload_root.named_child(0)?;
+    let (payload_fn_node, payload_has_decorators) = if payload_child.kind() == "function_definition" {
+        (payload_child, false)
+    } else if payload_child.kind() == "decorated_definition" {
+        let inner = payload_child
+            .child_by_field_name("definition")
+            .filter(|d| d.kind() == "function_definition")?;
+        (inner, true)
+    } else {
+        return None;
+    };
+    let payload_name = payload_fn_node
+        .child_by_field_name("name")
+        .and_then(|n| n.utf8_text(trimmed.as_bytes()).ok())?;
+    if payload_name != symbol {
+        return None;
+    }
+
+    // Locate the unique matching function in `source`.
+    let src_tree = parser.parse(source, None)?;
+    let src_root = src_tree.root_node();
+    if src_root.has_error() {
+        return None;
+    }
+    let query = crate::query_cache::cached(
+        &ts_lang,
+        "python",
+        SupportedLanguage::Python.symbol_query(),
+    )
+    .ok()?;
+    let name_idx = query.capture_names().iter().position(|n| *n == "name")?;
+
+    let mut matches_nodes = Vec::new();
+    let mut cursor = QueryCursor::new();
+    for m in cursor.matches(&query, src_root, source.as_bytes()) {
+        let Some(name_cap) = m.captures.iter().find(|c| c.index as usize == name_idx) else {
+            continue;
+        };
+        if name_cap.node.utf8_text(source.as_bytes()).ok() != Some(symbol) {
+            continue;
+        }
+        let Some(fn_node) = name_cap
+            .node
+            .parent()
+            .filter(|p| p.kind() == "function_definition")
+        else {
+            continue;
+        };
+        let target_node = if payload_has_decorators {
+            fn_node
+                .parent()
+                .filter(|p| p.kind() == "decorated_definition")
+                .unwrap_or(fn_node)
+        } else {
+            fn_node
+        };
+        matches_nodes.push(target_node.byte_range());
+    }
+    if matches_nodes.len() != 1 {
+        return None;
+    }
+    let range = &matches_nodes[0];
+    let mut replace_start = range.start;
+    let line_start = source[..replace_start].rfind('\n').map_or(0, |nl| nl + 1);
+    let target_indent = if source[line_start..replace_start]
+        .chars()
+        .all(|c| c == ' ' || c == '\t')
+    {
+        let ind = &source[line_start..replace_start];
+        replace_start = line_start;
+        ind
+    } else {
+        ""
+    };
+
+    // Re-indent the full definition relative to its first line so both top-level
+    // and class-method definitions preserve nesting cleanly.
+    let first_non_empty = trimmed.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    let base_strip = first_non_empty
+        .chars()
+        .take_while(|c| c.is_whitespace())
+        .count();
+    let reindented = trimmed
+        .lines()
+        .map(|line| {
+            if line.trim().is_empty() {
+                String::new()
+            } else {
+                let lead = line.chars().take_while(|c| c.is_whitespace()).count();
+                let strip_n = lead.min(base_strip);
+                let rest: String = line.chars().skip(strip_n).collect();
+                format!("{target_indent}{rest}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let mut mutated = String::with_capacity(source.len() + reindented.len());
+    mutated.push_str(&source[..replace_start]);
+    mutated.push_str(&reindented);
+    mutated.push_str(&source[range.end..]);
+
+    if SupportedLanguage::Python.parses_cleanly(&mutated) {
+        Some(mutated)
+    } else {
+        None
+    }
+}
+
 impl ReplaceFunctionBody {
     /// Validate a model body payload against the source language selected
     /// from the target path. The mutation engine, not the model, owns the
@@ -459,8 +701,23 @@ impl ReplaceFunctionBody {
             ))
         })?;
 
-        let context = PolyglotDiffEngine::analyze_source_with_language(language, source, symbol)
-            .map_err(MutationError::Other)?;
+        if language == SupportedLanguage::Python
+            && try_replace_python_full_function(source, symbol, payload).is_some()
+        {
+            return Ok(());
+        }
+
+        let context = match PolyglotDiffEngine::analyze_source_with_language(language, source, symbol) {
+            Ok(ctx) => ctx,
+            Err(err) => {
+                if language == SupportedLanguage::Python
+                    && try_upsert_missing_python_function(source, symbol, payload).is_some()
+                {
+                    return Ok(());
+                }
+                return Err(MutationError::Other(err));
+            }
+        };
 
         let normalized = normalize_polyglot_payload(language, payload, &context.original_body);
 
@@ -488,8 +745,23 @@ impl ReplaceFunctionBody {
             ))
         })?;
 
-        let context = PolyglotDiffEngine::analyze_source_with_language(language, source, symbol)
-            .map_err(MutationError::Other)?;
+        if language == SupportedLanguage::Python {
+            if let Some(replaced) = try_replace_python_full_function(source, symbol, payload) {
+                return Ok(replaced);
+            }
+        }
+
+        let context = match PolyglotDiffEngine::analyze_source_with_language(language, source, symbol) {
+            Ok(ctx) => ctx,
+            Err(err) => {
+                if language == SupportedLanguage::Python {
+                    if let Some(inserted) = try_upsert_missing_python_function(source, symbol, payload) {
+                        return Ok(inserted);
+                    }
+                }
+                return Err(MutationError::Other(err));
+            }
+        };
 
         // The payload may be either a bare body block (e.g. `a + b`) or a
         // complete function definition (e.g. `pub fn add(...) -> i32 { a + b }`).
@@ -1351,5 +1623,18 @@ mod python_patch_regression {
             mutated, expected,
             "nested indent under `if` must be preserved; got:\n{mutated}"
         );
+    }
+
+    #[test]
+    fn python_full_def_payload_updates_signature_and_parameters() {
+        let source = "def _ref_conv(x, w):\n    return x @ w\n";
+        let path = Path::new("tests/test_vision_unit.py");
+        let payload = "def _ref_conv(x, w, patch_size: int = 4) -> object:\n    return (x, w, patch_size)\n";
+
+        let mutated = ReplaceFunctionBody::apply_for_path(path, source, "_ref_conv", payload)
+            .expect("Python signature update must succeed");
+
+        assert!(mutated.contains("patch_size: int = 4"), "got:\n{mutated}");
+        assert!(mutated.contains("return (x, w, patch_size)"), "got:\n{mutated}");
     }
 }

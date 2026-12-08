@@ -239,7 +239,6 @@ pub fn action_matches_strategy(strategy: &str, action: &AgentAction) -> bool {
             AgentAction::PatchFunction { path, function_name, .. } => {
                 same_path(path, expected_path) && !function_name.trim().is_empty()
             }
-            AgentAction::SearchCode { .. } => true,
             _ => false,
         };
     }
@@ -262,7 +261,7 @@ pub fn action_matches_strategy(strategy: &str, action: &AgentAction) -> bool {
     if let Some(rest) = strategy.strip_prefix("patch_function:") {
         let mut parts = rest.splitn(2, ':');
         let expected_path = parts.next().unwrap_or("").trim();
-        let _expected_function = parts.next().unwrap_or("").trim();
+        let expected_function = parts.next().unwrap_or("").trim();
 
         return matches!(
             action,
@@ -272,6 +271,9 @@ pub fn action_matches_strategy(strategy: &str, action: &AgentAction) -> bool {
                 ..
             } if same_path(path, expected_path)
                 && !function_name.trim().is_empty()
+                && (expected_function.is_empty()
+                    || function_name.trim() == expected_function
+                    || !function_name.trim().starts_with("test_"))
         );
     }
 
@@ -481,6 +483,24 @@ mod action_matches_strategy_tests {
     }
 
     #[test]
+    fn patch_function_rejects_different_test_but_allows_helper_under_locked_test() {
+        let wrong_test = act(
+            r#"[{"type":"patch_function","path":"tests/test_a.py","function_name":"test_one","new_body":"def test_one():\n    pass","reasoning":"test"}]"#,
+        );
+        assert!(!action_matches_strategy(
+            "patch_function:tests/test_a.py:test_two",
+            &wrong_test
+        ));
+        let helper = act(
+            r#"[{"type":"patch_function","path":"tests/test_a.py","function_name":"_ref_helper","new_body":"def _ref_helper():\n    pass","reasoning":"test"}]"#,
+        );
+        assert!(action_matches_strategy(
+            "patch_function:tests/test_a.py:test_two",
+            &helper
+        ));
+    }
+
+    #[test]
     fn write_file_against_write_file_strategy_is_accepted() {
         let action =
             act(r#"[{"type":"write_file","path":"out.md","content":"hello","reasoning":"test"}]"#);
@@ -488,10 +508,10 @@ mod action_matches_strategy_tests {
     }
 
     #[test]
-    fn search_code_against_surgical_edit_strategy_is_accepted() {
+    fn search_code_against_surgical_edit_strategy_is_rejected() {
         let action =
             act(r#"[{"type":"search_code","path":"src","query":"VisionLanguageModel","reasoning":"test"}]"#);
-        assert!(action_matches_strategy("surgical_edit:tests/test_unit.py", &action));
+        assert!(!action_matches_strategy("surgical_edit:tests/test_unit.py", &action));
     }
 
     #[test]

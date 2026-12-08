@@ -113,7 +113,7 @@ pub fn all_tool_declarations() -> Vec<FunctionDeclaration> {
         ),
         FunctionDeclaration::for_action(
             "patch_function",
-            "Replace an entire Rust function body using AST surgery.",
+            "Replace a function/method item (or insert a new Python `def function_name(...):` helper/test if not yet present) using AST surgery across Python, Rust, JS/TS, Go, and C/C++.",
             &["path", "function_name", "new_body", "reasoning"],
             json!({
                 "path": { "type": "string" },
@@ -258,8 +258,16 @@ pub fn tool_declarations_for_strategy(
             "diff_patch",
             "patch_function",
         ])
+    } else if strategy.starts_with("patch_function:") {
+        Some(&[
+            "patch_function",
+            "diff_patch",
+            "search_code",
+            "read_file",
+            "read_file_chunk",
+        ])
     } else if strategy.starts_with("surgical_edit:") {
-        Some(&["replace_lines", "diff_patch", "patch_function", "search_code"])
+        Some(&["replace_lines", "diff_patch", "patch_function"])
     } else if strategy.starts_with("edit_or_write:") {
         Some(&["replace_lines", "diff_patch", "patch_function", "write_file"])
     } else {
@@ -395,26 +403,87 @@ pub fn parse_tool_call(tool_name: &str, args: &serde_json::Value) -> Result<Agen
             function_name: get_str("function_name")?,
             reasoning: get_str("reasoning")?,
         }),
-        "read_file_chunk" => Ok(AgentAction::ReadFileChunk {
-            _thought_process: None,
-            path: get_str("path")?,
-            start_line: get_int("start_line")?,
-            max_lines: get_int("max_lines")?,
-            reasoning: get_str("reasoning")?,
-        }),
+        "read_file_chunk" => {
+            let start_line = get_int("start_line")
+                .or_else(|_| get_int("offset"))?
+                .max(1);
+            let get_chunk_len = |field: &str| -> Result<usize, String> {
+                match get_int(field) {
+                    Ok(0) => Ok(600),
+                    Ok(n) => Ok(n),
+                    Err(e) => {
+                        let is_non_pos = args.get(field).is_some_and(|v| {
+                            v.as_i64().is_some_and(|n| n <= 0)
+                                || v.as_f64().is_some_and(|f| f <= 0.0)
+                                || v.as_str()
+                                    .is_some_and(|s| s.trim().parse::<f64>().is_ok_and(|f| f <= 0.0))
+                        });
+                        if is_non_pos { Ok(600) } else { Err(e) }
+                    }
+                }
+            };
+            let max_lines = if args.get("max_lines").is_some() {
+                get_chunk_len("max_lines")?
+            } else if args.get("limit").is_some() {
+                get_chunk_len("limit")?
+            } else if args.get("end_line").is_some() {
+                get_int("end_line")?
+                    .saturating_sub(start_line)
+                    .saturating_add(1)
+            } else {
+                120
+            }
+            .max(1);
+            Ok(AgentAction::ReadFileChunk {
+                _thought_process: None,
+                path: get_str("path")?,
+                start_line,
+                max_lines,
+                reasoning: get_str("reasoning")?,
+            })
+        }
         "search_code" => Ok(AgentAction::SearchCode {
             _thought_process: None,
             path: get_str("path")?,
             query: get_str("query")?,
             reasoning: get_str("reasoning")?,
         }),
-        "write_file" => Ok(AgentAction::WriteFile {
-            _thought_process: None,
-            path: get_str("path")?,
-            content: get_str("content")?,
-            reasoning: get_str("reasoning")?,
-            confidence: 0.95,
-        }),
+        "write_file" => {
+            let path = get_str("path")?;
+            let mut content = get_str("content")?;
+            let trimmed = content.trim_start();
+            if trimmed.starts_with('[') || trimmed.starts_with('{') {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                    let obj_opt = val
+                        .as_array()
+                        .and_then(|arr| arr.first())
+                        .and_then(|v| v.as_object())
+                        .or_else(|| val.as_object());
+                    if let Some(obj) = obj_opt {
+                        let is_write =
+                            obj.get("type").and_then(|v| v.as_str()) == Some("write_file");
+                        let same_path = obj
+                            .get("path")
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|p_val| {
+                                p_val.trim_start_matches("./") == path.trim_start_matches("./")
+                            });
+                        if is_write && same_path {
+                            if let Some(inner) = obj.get("content").and_then(|v| v.as_str()) {
+                                content = inner.to_string();
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(AgentAction::WriteFile {
+                _thought_process: None,
+                path,
+                content,
+                reasoning: get_str("reasoning")?,
+                confidence: 0.95,
+            })
+        }
         "atomic_patch" => {
             let patches_val = args.get("patches").ok_or("Missing patches field".to_string())?;
             let patches: Vec<crate::agent_protocol::FilePatch> =

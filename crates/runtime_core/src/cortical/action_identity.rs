@@ -62,9 +62,26 @@ pub(crate) fn action_key(action: &AgentAction) -> String {
     if let AgentAction::DiffPatch { path, search, replace, .. } = action {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        search.hash(&mut h);
-        replace.hash(&mut h);
+        let norm = |s: &str, hasher: &mut std::collections::hash_map::DefaultHasher| {
+            for line in s.lines() {
+                let t = line.trim();
+                if t.is_empty() || t.starts_with('#') || t.starts_with("//") {
+                    continue;
+                }
+                let code = t.split('#').next().unwrap_or(t).trim_end();
+                if !code.is_empty() {
+                    code.hash(hasher);
+                }
+            }
+        };
+        norm(search, &mut h);
+        "|".hash(&mut h);
+        norm(replace, &mut h);
         return format!("diff_patch:{}:{:016x}", path, h.finish());
+    }
+
+    if let AgentAction::ReadFileChunk { path, start_line, max_lines, .. } = action {
+        return format!("read_file_chunk:{}:{}:{}", path, start_line, max_lines);
     }
 
     if let AgentAction::ReplaceLines { path, start_line, end_line, replacement, .. } = action {
@@ -105,6 +122,31 @@ pub(crate) fn action_touches_path(action: &crate::agent_protocol::AgentAction, p
 }
 
 #[cfg(test)]
+mod diff_patch_comment_normalization_tests {
+    use super::action_key;
+    use crate::agent_protocol::AgentAction;
+
+    #[test]
+    fn comment_and_blank_line_tweaks_share_diff_patch_key() {
+        let a = AgentAction::DiffPatch {
+            _thought_process: None,
+            path: "tests/test_vision_unit.py".into(),
+            search: "images = torch.randn(1, 3, 16, 16)".into(),
+            replace: "# first comment\nimages = torch.randn(1, 3, 32, 32)\n".into(),
+            reasoning: "try 32".into(),
+        };
+        let b = AgentAction::DiffPatch {
+            _thought_process: None,
+            path: "tests/test_vision_unit.py".into(),
+            search: "images = torch.randn(1, 3, 16, 16)  ".into(),
+            replace: "\n# completely different comment\nimages = torch.randn(1, 3, 32, 32)  # inline\n".into(),
+            reasoning: "retry 32".into(),
+        };
+        assert_eq!(action_key(&a), action_key(&b));
+    }
+}
+
+#[cfg(test)]
 mod diff_patch_identity_tests {
     use super::action_key;
     use crate::agent_protocol::AgentAction;
@@ -134,5 +176,24 @@ mod diff_patch_identity_tests {
         };
         assert_eq!(action_key(&p1), action_key(&p1_same));
         assert_ne!(action_key(&p1), action_key(&p2));
+    }
+
+    #[test]
+    fn read_file_chunk_key_includes_max_lines() {
+        let short = AgentAction::ReadFileChunk {
+            _thought_process: None,
+            path: "tests/test_model_correctness.py".into(),
+            start_line: 601,
+            max_lines: 1,
+            reasoning: "r1".into(),
+        };
+        let wider = AgentAction::ReadFileChunk {
+            _thought_process: None,
+            path: "tests/test_model_correctness.py".into(),
+            start_line: 601,
+            max_lines: 18,
+            reasoning: "r2".into(),
+        };
+        assert_ne!(action_key(&short), action_key(&wider));
     }
 }

@@ -259,6 +259,7 @@ impl CorticalLoop {
                 &action,
                 AgentAction::WriteFile { _thought_process: None, .. }
                     | AgentAction::DiffPatch { _thought_process: None, .. }
+                    | AgentAction::PatchFunction { _thought_process: None, .. }
                     | AgentAction::ReplaceLines { _thought_process: None, .. }
             ) {
                 if let Some(ref p) = attempted_path {
@@ -425,6 +426,19 @@ impl CorticalLoop {
                     Some((path_part.to_string(), hash_part.to_string()))
                 })
                 .collect();
+            let prior_conf_reasons: std::collections::HashMap<(String, String), String> = session
+                .local_evidence
+                .lines()
+                .filter_map(|l| l.trim_start().strip_prefix("[CONF_STATE_REASON:"))
+                .filter_map(|rest| {
+                    let inner = rest.strip_suffix(']')?;
+                    let mut parts = inner.splitn(3, ':');
+                    let path_part = parts.next()?;
+                    let hash_part = parts.next()?;
+                    let reason_part = parts.next()?;
+                    Some(((path_part.to_string(), hash_part.to_string()), reason_part.to_string()))
+                })
+                .collect();
             if !prior_conf_hashes.is_empty() && !mutation_paths.is_empty() {
                 let mut reverted_paths: Vec<String> = Vec::new();
                 for p in &mutation_paths {
@@ -450,16 +464,37 @@ impl CorticalLoop {
                         if let Some(Some(old_content)) = pre_turn_file_contents.get(p) {
                             let _ = tokio::fs::write(p, old_content).await;
                         }
+                        let reason_note = prior_conf_reasons
+                            .get(&(p.clone(), post_hash.clone()))
+                            .map(|r| format!(" Failure at that state was: `{}`.", r))
+                            .unwrap_or_default();
+                        let p_norm = p.trim_start_matches("./");
+                        let mut osc_patched_fns: Vec<String> = Vec::new();
+                        for l in latest_evidence.lines() {
+                            if let Some(rest) = l.trim().strip_prefix("[PATCH_FUNCTION_OK]") {
+                                if let Some((pp, fp)) = rest.trim().rsplit_once(':') {
+                                    let pp_trim = pp.trim().trim_start_matches("./");
+                                    let fn_trim = fp.split_whitespace().next().unwrap_or("").trim();
+                                    if (pp_trim == p_norm || pp.trim() == p.as_str())
+                                        && !fn_trim.is_empty()
+                                        && !osc_patched_fns.iter().any(|x| x == fn_trim)
+                                    {
+                                        osc_patched_fns.push(fn_trim.to_string());
+                                    }
+                                }
+                            }
+                        }
                         let msg = format!(
-                            "[DIFF_PATCH_REJECTED] Oscillation detected on `{}`: this edit restored an earlier code state (hash `{}`) that ALREADY FAILED conformance. Do NOT undo or toggle a previously changed assertion just because the test now fails on a later line—check `[CONFORMANCE_PROGRESS]` and `Defect 1` for the exact failing line and fix ONLY the remaining broken assertion or another failing test.",
-                            p, post_hash
+                            "[DIFF_PATCH_REJECTED] Oscillation detected on `{}`: this edit restored an earlier code state (hash `{}`) that ALREADY FAILED conformance.{} Do NOT undo or toggle a previously changed assertion just because the test now fails on a later line—check `[CONFORMANCE_PROGRESS]` and `Defect 1` for the exact failing line and fix ONLY the remaining broken assertion or another failing test.",
+                            p, post_hash, reason_note
                         );
                         self.log(format!("\x1b[1;31m>> [OSCILLATION GUARD] {}\x1b[0m", msg));
                         let mut kept_local = String::new();
                         for line in session.local_evidence.lines() {
                             let drop = (line.contains("[WRITE_OK]")
                                 || line.contains("[DIFF_PATCH_OK]")
-                                || line.contains("[REPLACE_LINES_OK]"))
+                                || line.contains("[REPLACE_LINES_OK]")
+                                || line.contains("[PATCH_FUNCTION_OK]"))
                                 && line.contains(p.as_str());
                             if !drop {
                                 kept_local.push_str(line);
@@ -469,12 +504,19 @@ impl CorticalLoop {
                         session.local_evidence = kept_local;
                         session.local_evidence.push_str(&msg);
                         session.local_evidence.push('\n');
+                        for fn_trim in &osc_patched_fns {
+                            session.local_evidence.push_str(&format!(
+                                "[AST_TARGET_STALLED]:{}:{}\n",
+                                p, fn_trim
+                            ));
+                        }
 
                         let mut kept_latest = String::new();
                         for line in latest_evidence.lines() {
                             let drop = (line.contains("[WRITE_OK]")
                                 || line.contains("[DIFF_PATCH_OK]")
-                                || line.contains("[REPLACE_LINES_OK]"))
+                                || line.contains("[REPLACE_LINES_OK]")
+                                || line.contains("[PATCH_FUNCTION_OK]"))
                                 && line.contains(p.as_str());
                             if !drop {
                                 kept_latest.push_str(line);
@@ -508,6 +550,8 @@ impl CorticalLoop {
             && (latest_evidence.contains("[WRITE_OK]")
                 || latest_evidence.contains("[WRITE_NOOP]")
                 || latest_evidence.contains("[DIFF_PATCH_OK]")
+                || latest_evidence.contains("[PATCH_FUNCTION_OK]")
+                || latest_evidence.contains("[PATCH_IDEMPOTENT_OK]")
                 || latest_evidence.contains("[REPLACE_LINES_OK]"))
         {
             let objective = session.contract.objective.clone();
@@ -623,6 +667,7 @@ impl CorticalLoop {
             if !failures.is_empty() {
                 let mut slice_blocks: Vec<String> = Vec::new();
                 let mut conf_state_hashes: Vec<(String, String)> = Vec::new();
+                let mut conf_state_reasons: Vec<(String, String, String)> = Vec::new();
                 let mut any_existing_multiline = false;
                 for fail in &failures {
                     let path_part = fail.split(':').next().unwrap_or("").trim().trim_matches('`');
@@ -634,17 +679,27 @@ impl CorticalLoop {
                     }
                     if let Ok(disk_content) = tokio::fs::read_to_string(path_part).await {
                         let h = format!("{:016x}", normalized_code_state_hash(&disk_content));
-                        conf_state_hashes.push((path_part.to_string(), h));
+                        let reason = summarize_conf_reason(fail);
+                        conf_state_hashes.push((path_part.to_string(), h.clone()));
+                        if !reason.is_empty() {
+                            conf_state_reasons.push((path_part.to_string(), h, reason));
+                        }
                         let non_empty =
                             disk_content.lines().filter(|l| !l.trim().is_empty()).count();
                         if non_empty >= 10 {
                             any_existing_multiline = true;
-                            let numbered =
+                            let base_numbered =
                                 extract_numbered_failure_slices(&disk_content, fail, path_part);
-                            if !numbered.is_empty() {
+                            let enriched = enrich_conformance_slice_with_context(
+                                &disk_content,
+                                fail,
+                                path_part,
+                                &base_numbered,
+                            );
+                            if !enriched.is_empty() {
                                 slice_blocks.push(format!(
                                     "[CONFORMANCE_FILE_SLICE] {}\n{}\n[END_CONFORMANCE_FILE_SLICE]",
-                                    path_part, numbered
+                                    path_part, enriched
                                 ));
                             }
                         }
@@ -652,7 +707,7 @@ impl CorticalLoop {
                 }
                 let joined_failures = failures.join(" | ");
                 let inspect_hint = if joined_failures.contains("pytest check failed:") {
-                    " First inspect any imported package `__init__.py` or defining source modules via `read_file` / `search_code` if pytest failed with ImportError, ModuleNotFoundError, AttributeError, TypeError, NameError, or AssertionError / shape mismatch."
+                    " Fix failing tests directly via `patch_function` (preferred AST surgery) or `diff_patch` using the source already read. Only inspect an UNREAD defining module via `read_file` / `search_code` if pytest failed with ImportError, ModuleNotFoundError, or AttributeError on an unread symbol."
                 } else {
                     ""
                 };
@@ -675,13 +730,39 @@ impl CorticalLoop {
                     if path_part.is_empty() {
                         continue;
                     }
+                    let norm_part = path_part.trim_start_matches("./");
+                    let mut idempotent_fns: Vec<String> = Vec::new();
+                    for line in latest_evidence.lines() {
+                        let t = line.trim();
+                        if let Some(rest) = t.strip_prefix("[PATCH_IDEMPOTENT_OK]") {
+                            if let Some((p_part, fn_part)) = rest.trim().rsplit_once(':') {
+                                let p_trim = p_part.trim().trim_start_matches("./");
+                                let fn_trim = fn_part.trim();
+                                if (p_trim == norm_part || p_part.trim() == path_part)
+                                    && !fn_trim.is_empty()
+                                    && !latest_evidence.contains(&format!(
+                                        "[PATCH_FUNCTION_OK] {}:{}",
+                                        p_part.trim(),
+                                        fn_trim
+                                    ))
+                                    && !idempotent_fns.iter().any(|x| x == fn_trim)
+                                {
+                                    idempotent_fns.push(fn_trim.to_string());
+                                }
+                            }
+                        }
+                    }
                     let mut kept = String::new();
                     for line in session.local_evidence.lines() {
+                        let matches_path = line.contains(path_part)
+                            || (!norm_part.is_empty() && line.contains(norm_part));
                         let drop = ((line.contains("[WRITE_OK]")
                             || line.contains("[WRITE_NOOP]")
                             || line.contains("[DIFF_PATCH_OK]")
+                            || line.contains("[PATCH_FUNCTION_OK]")
+                            || line.contains("[PATCH_IDEMPOTENT_OK]")
                             || line.contains("[REPLACE_LINES_OK]"))
-                            && line.contains(path_part))
+                            && matches_path)
                             || line.trim() == format!("[WRITE_ACCEPTED] {}", path_part);
                         if !drop {
                             kept.push_str(line);
@@ -691,10 +772,44 @@ impl CorticalLoop {
                     session.local_evidence = kept;
                     if latest_evidence.contains("[REPLACE_LINES_OK]")
                         || latest_evidence.contains("[DIFF_PATCH_OK]")
+                        || latest_evidence.contains("[PATCH_FUNCTION_OK]")
                     {
+                        let file_wide_edit = latest_evidence.contains("[REPLACE_LINES_OK]")
+                            || latest_evidence.contains("[DIFF_PATCH_OK]");
+                        let mut patched_fns: Vec<String> = Vec::new();
+                        if !file_wide_edit {
+                            for line in latest_evidence.lines() {
+                                if let Some(rest) = line.trim().strip_prefix("[PATCH_FUNCTION_OK]") {
+                                    if let Some((p_part, fn_part)) = rest.trim().rsplit_once(':') {
+                                        let p_trim = p_part.trim().trim_start_matches("./");
+                                        let fn_trim = fn_part.split_whitespace().next().unwrap_or("").trim();
+                                        if (p_trim == norm_part || p_part.trim() == path_part)
+                                            && !fn_trim.is_empty()
+                                            && !patched_fns.iter().any(|x| x == fn_trim)
+                                        {
+                                            patched_fns.push(fn_trim.to_string());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if !file_wide_edit && !patched_fns.is_empty() {
+                            session.local_evidence.push_str(&format!(
+                                "[CONFORMANCE_EDIT_NOTE] Surgical edit applied to `{}` (patched: {}); earlier READ_OK/READ_CHUNK_OK line numbers for this file are stale.\n",
+                                path_part,
+                                patched_fns.join(",")
+                            ));
+                        } else {
+                            session.local_evidence.push_str(&format!(
+                                "[CONFORMANCE_EDIT_NOTE] Surgical edit applied to `{}`; earlier READ_OK/READ_CHUNK_OK line numbers for this file are stale.\n",
+                                path_part
+                            ));
+                        }
+                    }
+                    for fn_trim in &idempotent_fns {
                         session.local_evidence.push_str(&format!(
-                            "[CONFORMANCE_EDIT_NOTE] Surgical edit applied to `{}`; earlier READ_OK/READ_CHUNK_OK line numbers for this file are stale.\n",
-                            path_part
+                            "[AST_TARGET_STALLED]:{}:{}\n",
+                            path_part, fn_trim
                         ));
                     }
                 }
@@ -849,12 +964,41 @@ impl CorticalLoop {
                         let show = |v: &Vec<String>| {
                             if v.is_empty() { "none".to_string() } else { v.join(", ") }
                         };
+                        let had_mutation = latest_evidence.contains("[WRITE_OK]")
+                            || latest_evidence.contains("[PATCH_FUNCTION_OK]")
+                            || latest_evidence.contains("[DIFF_PATCH_OK]")
+                            || latest_evidence.contains("[REPLACE_LINES_OK]");
+                        fn same_non_numeric_pattern(a: &str, b: &str) -> bool {
+                            let norm = |s: &str| -> String {
+                                let mut out = String::with_capacity(s.len());
+                                let mut in_num = false;
+                                for ch in s.chars() {
+                                    if ch.is_ascii_digit() || (in_num && matches!(ch, '.' | 'e' | 'E' | '+' | '-')) {
+                                        if !in_num {
+                                            out.push('#');
+                                            in_num = true;
+                                        }
+                                    } else {
+                                        in_num = false;
+                                        out.push(ch);
+                                    }
+                                }
+                                out
+                            };
+                            norm(a) == norm(b)
+                        }
                         let mut sites_txt = String::new();
                         for (name, loc, err) in &now_sites {
                             let tag = match before_sites.iter().find(|(n, _, _)| n == name) {
                                 None => "new failure".to_string(),
+                                Some((_, _, _)) if !had_mutation => {
+                                    "UNCHANGED source (no file edit occurred; do NOT repeat same action)".to_string()
+                                }
                                 Some((_, _, pe)) if pe == err => {
                                     "UNCHANGED since the last run (your last edit did not change this failure)".to_string()
+                                }
+                                Some((_, _, pe)) if same_non_numeric_pattern(pe, err) => {
+                                    "SAME assertion pattern (only random/numeric diff changed; inspect helper or detach weights)".to_string()
                                 }
                                 Some((_, _, pe)) => format!(
                                     "assertion CHANGED since the last run (progress); it was: {}",
@@ -871,6 +1015,13 @@ impl CorticalLoop {
                 }
                 for (hp, hhex) in &conf_state_hashes {
                     let tag = format!("[CONF_STATE_HASH:{}:{}]", hp, hhex);
+                    if !session.local_evidence.contains(&tag) {
+                        session.local_evidence.push_str(&tag);
+                        session.local_evidence.push('\n');
+                    }
+                }
+                for (hp, hhex, reason) in &conf_state_reasons {
+                    let tag = format!("[CONF_STATE_REASON:{}:{}:{}]", hp, hhex, reason);
                     if !session.local_evidence.contains(&tag) {
                         session.local_evidence.push_str(&tag);
                         session.local_evidence.push('\n');
@@ -900,9 +1051,9 @@ impl CorticalLoop {
                     })
                     .count();
 
-                if conformance_fails >= 12 {
+                if conformance_fails >= 20 {
                     session.local_evidence.push_str(
-                        "[WRITE_CONFORMANCE_TERMINAL] Could not produce a conforming file after 12 attempts. No WRITE_OK or completion claim is authorized.\n",
+                        "[WRITE_CONFORMANCE_TERMINAL] Could not produce a conforming file after 20 attempts. No WRITE_OK or completion claim is authorized.\n",
                     );
                     return Ok(CortexState::Fail {
                         belief: 0.0,
@@ -1141,6 +1292,698 @@ mod conformance_oscillation_tests {
         let c = "def f():\n    x = 2\n    assert x == 1\n";
         assert_eq!(normalized_code_state_hash(a), normalized_code_state_hash(b));
         assert_ne!(normalized_code_state_hash(a), normalized_code_state_hash(c));
+    }
+}
+
+fn sanitize_single_line(s: &str, max_chars: usize) -> String {
+    let collapsed = s
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(']', ")");
+    collapsed.chars().take(max_chars).collect()
+}
+
+fn summarize_conf_reason(details: &str) -> String {
+    let mut failed_test: Option<String> = None;
+    let mut assertion_or_err: Option<String> = None;
+    let mut tb_loc: Option<String> = None;
+
+    for raw in details.lines() {
+        let t = raw.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if failed_test.is_none() {
+            if let Some(fpos) = t.find("FAILED ") {
+                failed_test = Some(t[fpos..].to_string());
+            }
+        }
+        if assertion_or_err.is_none()
+            && (t.starts_with("E   ")
+                || t.contains("AssertionError")
+                || t.contains("ValueError:")
+                || t.contains("TypeError:")
+                || t.contains("AttributeError:")
+                || t.contains("ImportError:")
+                || t.contains("NameError:")
+                || t.contains("RuntimeError:"))
+        {
+            assertion_or_err = Some(t.to_string());
+        }
+        if let Some(pos) = t.find(".py:") {
+            let start = t[..pos]
+                .rfind(|c: char| c.is_whitespace() || c == '"')
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            let after = &t[pos + 4..];
+            let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if !digits.is_empty() {
+                tb_loc = Some(format!("{}:{}", &t[start..pos + 3], digits));
+            }
+        }
+    }
+
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(ft) = failed_test {
+        parts.push(ft);
+    }
+    if let Some(ae) = assertion_or_err {
+        parts.push(ae);
+    }
+    if let Some(loc) = tb_loc {
+        parts.push(format!("at {}", loc));
+    }
+    if !parts.is_empty() {
+        return sanitize_single_line(&parts.join(" | "), 240);
+    }
+    let fallback = details
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or(details);
+    sanitize_single_line(fallback, 240)
+}
+
+fn find_python_def_block(lines: &[&str], def_idx: usize) -> usize {
+    let def_indent = lines[def_idx].len() - lines[def_idx].trim_start().len();
+    let mut end_idx = def_idx + 1;
+    while end_idx < lines.len() {
+        let l = lines[end_idx];
+        let trimmed = l.trim();
+        if !trimmed.is_empty() && !trimmed.starts_with('#') {
+            let indent = l.len() - l.trim_start().len();
+            if indent <= def_indent
+                && (trimmed.starts_with("def ")
+                    || trimmed.starts_with("async def ")
+                    || trimmed.starts_with("class ")
+                    || trimmed.starts_with('@'))
+            {
+                break;
+            }
+        }
+        end_idx += 1;
+    }
+    while end_idx > def_idx + 1 && lines[end_idx - 1].trim().is_empty() {
+        end_idx -= 1;
+    }
+    end_idx
+}
+
+fn format_range_with_header_and_hit(
+    lines: &[&str],
+    def_idx: usize,
+    end_idx: usize,
+    hit_line_1based: Option<usize>,
+) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let span = end_idx.saturating_sub(def_idx);
+    let mut start = def_idx;
+    while start > 0 && lines[start - 1].trim_start().starts_with('@') {
+        start -= 1;
+    }
+    if span <= 48 {
+        for idx in start..end_idx {
+            let mark = if hit_line_1based == Some(idx + 1) { ">" } else { " " };
+            out.push((idx + 1, format!("{}{:4} | {}", mark, idx + 1, lines[idx])));
+        }
+        return out;
+    }
+    let hit0 = hit_line_1based
+        .and_then(|ln| ln.checked_sub(1))
+        .filter(|&i| i >= start && i < end_idx);
+    let head_end = (def_idx + 14).min(end_idx);
+    for idx in start..head_end {
+        let mark = if hit_line_1based == Some(idx + 1) { ">" } else { " " };
+        out.push((idx + 1, format!("{}{:4} | {}", mark, idx + 1, lines[idx])));
+    }
+    if let Some(h0) = hit0 {
+        if h0 >= head_end {
+            let tail_start = h0.saturating_sub(12).max(head_end);
+            let tail_end = (h0 + 10).min(end_idx);
+            if tail_start > head_end {
+                out.push((0, "  ... | (omitted setup lines)".to_string()));
+            }
+            for idx in tail_start..tail_end {
+                let mark = if idx == h0 { ">" } else { " " };
+                out.push((idx + 1, format!("{}{:4} | {}", mark, idx + 1, lines[idx])));
+            }
+        }
+    }
+    out
+}
+
+fn extract_enclosing_failing_tests(content: &str, details: &str, path: &str) -> String {
+    let lines: Vec<&str> = content.lines().collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    let basename = std::path::Path::new(path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(path);
+
+    let mut test_names: Vec<String> = Vec::new();
+    let mut seen_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for raw in details.lines() {
+        let t = raw.trim();
+        if let Some(rest) = t.strip_prefix("FAILED ") {
+            let target = rest.split_whitespace().next().unwrap_or("");
+            if let Some((_, fn_part)) = target.rsplit_once("::") {
+                let fn_name = fn_part.split('[').next().unwrap_or(fn_part).trim();
+                if !fn_name.is_empty() && seen_names.insert(fn_name.to_string()) {
+                    test_names.push(fn_name.to_string());
+                }
+            }
+        }
+    }
+
+    let mut hit_lines_for_file: Vec<usize> = Vec::new();
+    for raw in details.lines() {
+        let mut from = 0;
+        while let Some(rel) = raw[from..].find(basename) {
+            let after = &raw[from + rel + basename.len()..];
+            if let Some(rest) = after.strip_prefix(':') {
+                let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                if let Ok(ln) = digits.parse::<usize>() {
+                    if ln >= 1 && ln <= lines.len() && !hit_lines_for_file.contains(&ln) {
+                        hit_lines_for_file.push(ln);
+                    }
+                }
+            }
+            from += rel + basename.len();
+        }
+    }
+
+    let mut def_blocks: Vec<(usize, usize, Option<usize>)> = Vec::new();
+    let mut seen_defs: std::collections::HashSet<usize> = std::collections::HashSet::new();
+
+    for tname in &test_names {
+        if def_blocks.len() >= 12 {
+            break;
+        }
+        let pat_sync = format!("def {}(", tname);
+        let pat_async = format!("async def {}(", tname);
+        if let Some(def_idx) = lines.iter().position(|l| {
+            let tr = l.trim_start();
+            tr.starts_with(&pat_sync) || tr.starts_with(&pat_async)
+        }) {
+            if seen_defs.insert(def_idx) {
+                let end_idx = find_python_def_block(&lines, def_idx);
+                let hit = hit_lines_for_file
+                    .iter()
+                    .copied()
+                    .find(|&ln| ln >= def_idx + 1 && ln <= end_idx);
+                def_blocks.push((def_idx, end_idx, hit));
+            }
+        }
+    }
+
+    for &ln in &hit_lines_for_file {
+        if def_blocks.len() >= 12 {
+            break;
+        }
+        let mut i = ln - 1;
+        loop {
+            let tr = lines[i].trim_start();
+            if tr.starts_with("def ") || tr.starts_with("async def ") {
+                if seen_defs.insert(i) {
+                    let end_idx = find_python_def_block(&lines, i);
+                    def_blocks.push((i, end_idx, Some(ln)));
+                }
+                break;
+            }
+            if i == 0 {
+                break;
+            }
+            i -= 1;
+        }
+    }
+
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut emitted_line_nums: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    for (def_idx, end_idx, hit) in def_blocks {
+        if out_lines.len() >= 320 {
+            break;
+        }
+        for (ln_num, rendered) in format_range_with_header_and_hit(&lines, def_idx, end_idx, hit) {
+            if ln_num == 0 || emitted_line_nums.insert(ln_num) {
+                out_lines.push(rendered);
+            }
+        }
+    }
+    out_lines.join("\n")
+}
+
+fn collect_python_call_and_fixture_names(text: &str) -> std::collections::BTreeSet<String> {
+    let mut names = std::collections::BTreeSet::new();
+    let skip_calls: std::collections::HashSet<&'static str> = [
+        "def", "if", "elif", "for", "while", "with", "assert", "return", "print", "len", "range",
+        "enumerate", "zip", "isinstance", "hasattr", "getattr", "list", "dict", "set", "tuple",
+        "int", "float", "str", "bool", "min", "max", "sum", "abs", "all", "any", "sorted",
+        "super", "type", "raises", "parametrize", "usefixtures", "fixture", "mark",
+        "manual_seed", "no_grad", "randn", "zeros", "ones", "full", "empty", "tensor", "arange",
+        "cat", "allclose", "equal", "cross_entropy", "silu", "gelu", "softmax", "layer_norm",
+        "conv2d", "rsqrt",
+    ]
+    .into_iter()
+    .collect();
+    let skip_fixtures: std::collections::HashSet<&'static str> = [
+        "self", "cls", "tmp_path", "tmpdir", "monkeypatch", "capsys", "capfd", "caplog",
+        "request", "recwarn", "pytestconfig",
+    ]
+    .into_iter()
+    .collect();
+
+    let chars: Vec<char> = text.chars().collect();
+    for i in 0..chars.len() {
+        if chars[i] == '(' {
+            let mut j = i;
+            while j > 0 && (chars[j - 1].is_ascii_alphanumeric() || chars[j - 1] == '_') {
+                j -= 1;
+            }
+            if j < i && (j == 0 || chars[j - 1] != '.') {
+                let ident: String = chars[j..i].iter().collect();
+                if !ident.is_empty()
+                    && !ident.starts_with(|c: char| c.is_ascii_digit())
+                    && !skip_calls.contains(ident.as_str())
+                {
+                    names.insert(ident);
+                }
+            }
+        }
+    }
+
+    // Collect parameters from `def test_...(...)` signatures (including multiline).
+    let lines: Vec<&str> = text.lines().collect();
+    let mut idx = 0;
+    while idx < lines.len() {
+        let tr = lines[idx].trim_start();
+        if tr.starts_with("def test_") || tr.starts_with("async def test_") {
+            let mut sig = String::new();
+            let mut k = idx;
+            while k < lines.len() && k < idx + 10 {
+                sig.push_str(lines[k]);
+                sig.push(' ');
+                if lines[k].contains(')') {
+                    break;
+                }
+                k += 1;
+            }
+            if let (Some(open), Some(close)) = (sig.find('('), sig.find(')')) {
+                if close > open + 1 {
+                    for param in sig[open + 1..close].split(',') {
+                        let pname = param
+                            .split(':')
+                            .next()
+                            .unwrap_or("")
+                            .split('=')
+                            .next()
+                            .unwrap_or("")
+                            .trim();
+                        if !pname.is_empty()
+                            && pname.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                            && !skip_fixtures.contains(pname)
+                        {
+                            names.insert(pname.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(uf_pos) = tr.find("usefixtures(") {
+            let rest = &tr[uf_pos + "usefixtures(".len()..];
+            let inside = rest.split(')').next().unwrap_or("");
+            for tok in inside.split(',') {
+                let fname = tok.trim().trim_matches('"').trim_matches('\'');
+                if !fname.is_empty() && !skip_fixtures.contains(fname) {
+                    names.insert(fname.to_string());
+                }
+            }
+        }
+        idx += 1;
+    }
+
+    names
+}
+
+fn extract_python_defs_by_name(
+    source: &str,
+    names: &std::collections::BTreeSet<String>,
+    already_shown_text: &str,
+    max_lines: usize,
+) -> Vec<String> {
+    let lines: Vec<&str> = source.lines().collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut used = 0usize;
+    for name in names {
+        if used >= max_lines {
+            break;
+        }
+        let pat_def = format!("def {}(", name);
+        let pat_async = format!("async def {}(", name);
+        let pat_cls_paren = format!("class {}(", name);
+        let pat_cls_colon = format!("class {}:", name);
+        if already_shown_text.contains(&pat_def)
+            || already_shown_text.contains(&pat_async)
+            || already_shown_text.contains(&pat_cls_paren)
+            || already_shown_text.contains(&pat_cls_colon)
+        {
+            continue;
+        }
+        let Some(def_idx) = lines.iter().position(|l| {
+            let tr = l.trim_start();
+            (tr.starts_with(&pat_def)
+                || tr.starts_with(&pat_async)
+                || tr.starts_with(&pat_cls_paren)
+                || tr.starts_with(&pat_cls_colon))
+                && (l.len() - tr.len()) == 0
+        }) else {
+            continue;
+        };
+        let mut start = def_idx;
+        while start > 0 && lines[start - 1].trim_start().starts_with('@') {
+            start -= 1;
+        }
+        let end_idx = find_python_def_block(&lines, def_idx).min(start + 28);
+        for idx in start..end_idx {
+            out.push(format!("  {:4} | {}", idx + 1, lines[idx]));
+            used += 1;
+        }
+    }
+    out
+}
+
+fn resolve_traceback_path(raw_path: &str, test_path: &str) -> Option<std::path::PathBuf> {
+    let trimmed = raw_path.trim().trim_matches('"');
+    if trimmed.is_empty()
+        || trimmed.contains(".venv/")
+        || trimmed.contains("site-packages")
+        || trimmed.starts_with("/usr/")
+        || trimmed.starts_with("/lib/")
+    {
+        return None;
+    }
+    let p = std::path::Path::new(trimmed);
+    if p.is_file() {
+        return Some(p.to_path_buf());
+    }
+    let test_p = std::path::Path::new(test_path);
+    let mut dir_opt = test_p.parent();
+    while let Some(dir) = dir_opt {
+        if dir.as_os_str().is_empty() {
+            break;
+        }
+        let cand = dir.join(p);
+        if cand.is_file() {
+            return Some(cand);
+        }
+        dir_opt = dir.parent();
+    }
+    None
+}
+
+fn extract_traceback_source_slices(details: &str, test_path: &str) -> Vec<String> {
+    let norm_test = test_path.trim_start_matches("./");
+    let mut frames: Vec<(std::path::PathBuf, usize)> = Vec::new();
+    let mut seen: std::collections::HashSet<(std::path::PathBuf, usize)> =
+        std::collections::HashSet::new();
+
+    for raw in details.lines() {
+        let t = raw.trim();
+        // Form 1: File "path/to/file.py", line 330, in func
+        if let Some(fpos) = t.find("File \"") {
+            let after_f = &t[fpos + 6..];
+            if let Some(qend) = after_f.find('"') {
+                let fpath = &after_f[..qend];
+                if let Some(lpos) = after_f[qend..].find("line ") {
+                    let digits: String = after_f[qend + lpos + 5..]
+                        .chars()
+                        .take_while(|c| c.is_ascii_digit())
+                        .collect();
+                    if let Ok(ln) = digits.parse::<usize>() {
+                        if let Some(resolved) = resolve_traceback_path(fpath, test_path) {
+                            let rstr = resolved.to_string_lossy();
+                            if rstr.trim_start_matches("./") != norm_test
+                                && seen.insert((resolved.clone(), ln))
+                            {
+                                frames.push((resolved, ln));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Form 2: path/to/file.py:330: ValueError
+        let mut search_from = 0;
+        while let Some(rel) = t[search_from..].find(".py:") {
+            let py_end = search_from + rel + 3;
+            let start = t[..py_end]
+                .rfind(|c: char| c.is_whitespace() || c == '"' || c == '`')
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            let fpath = &t[start..py_end];
+            let digits: String = t[py_end + 1..]
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if let Ok(ln) = digits.parse::<usize>() {
+                if let Some(resolved) = resolve_traceback_path(fpath, test_path) {
+                    let rstr = resolved.to_string_lossy();
+                    if rstr.trim_start_matches("./") != norm_test
+                        && seen.insert((resolved.clone(), ln))
+                    {
+                        frames.push((resolved, ln));
+                    }
+                }
+            }
+            search_from = py_end + 1;
+        }
+        if frames.len() >= 4 {
+            break;
+        }
+    }
+
+    let mut blocks = Vec::new();
+    for (resolved, ln) in frames.into_iter().take(4) {
+        let Ok(src) = std::fs::read_to_string(&resolved) else {
+            continue;
+        };
+        let lines: Vec<&str> = src.lines().collect();
+        if ln == 0 || ln > lines.len() {
+            continue;
+        }
+        let s = ln.saturating_sub(11).max(1);
+        let e = (ln + 10).min(lines.len());
+        let mut body = Vec::new();
+        for idx in s..=e {
+            let mark = if idx == ln { ">" } else { " " };
+            body.push(format!("{}{:4} | {}", mark, idx, lines[idx - 1]));
+        }
+        blocks.push(format!(
+            "[TRACEBACK_SOURCE] {}:{}\n{}\n[END_TRACEBACK_SOURCE]",
+            resolved.to_string_lossy(),
+            ln,
+            body.join("\n")
+        ));
+    }
+    blocks
+}
+
+fn enrich_conformance_slice_with_context(
+    disk_content: &str,
+    details: &str,
+    path: &str,
+    base_slice: &str,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let multi_test_slice = extract_enclosing_failing_tests(disk_content, details, path);
+    let primary_slice = if !multi_test_slice.is_empty() {
+        multi_test_slice
+    } else {
+        base_slice.to_string()
+    };
+    if path.ends_with(".py") && !primary_slice.contains("   1 | ") {
+        let mut header_end = 0usize;
+        let all_lines: Vec<&str> = disk_content.lines().collect();
+        for (idx, line) in all_lines.iter().take(45).enumerate() {
+            let trimmed = line.trim_start();
+            if idx == line.len().saturating_sub(line.trim_start().len()) {}
+            if !line.starts_with(' ')
+                && !line.starts_with('\t')
+                && (trimmed.starts_with("def ")
+                    || trimmed.starts_with("async def ")
+                    || trimmed.starts_with("class ")
+                    || trimmed.starts_with('@'))
+            {
+                break;
+            }
+            header_end = idx + 1;
+        }
+        while header_end > 0 && all_lines[header_end - 1].trim().is_empty() {
+            header_end -= 1;
+        }
+        let has_import = all_lines[..header_end].iter().any(|l| {
+            let t = l.trim_start();
+            t.starts_with("import ") || t.starts_with("from ")
+        });
+        if has_import {
+            let header_body: Vec<String> = all_lines[..header_end]
+                .iter()
+                .enumerate()
+                .map(|(i, l)| format!("{:4} | {}", i + 1, l))
+                .collect();
+            parts.push(format!("# Module header & imports:\n{}", header_body.join("\n")));
+        }
+    }
+    if !primary_slice.is_empty() {
+        parts.push(primary_slice.clone());
+    }
+
+    // Extract referenced helpers/fixtures from the primary slice (and 1-hop dependencies).
+    let mut refs = collect_python_call_and_fixture_names(&primary_slice);
+    let mut helper_lines = extract_python_defs_by_name(disk_content, &refs, &primary_slice, 200);
+    if !helper_lines.is_empty() {
+        let hop2 = collect_python_call_and_fixture_names(&helper_lines.join("\n"));
+        refs.extend(hop2);
+        let extra_shown = format!("{}\n{}", primary_slice, helper_lines.join("\n"));
+        let mut hop2_lines = extract_python_defs_by_name(disk_content, &refs, &extra_shown, 100);
+        helper_lines.append(&mut hop2_lines);
+    }
+
+    // Also inspect sibling/parent conftest.py for unresolved fixture parameters.
+    let test_p = std::path::Path::new(path);
+    for dir in [test_p.parent(), test_p.parent().and_then(|d| d.parent())]
+        .into_iter()
+        .flatten()
+    {
+        let conftest = dir.join("conftest.py");
+        if conftest.is_file() {
+            if let Ok(cf_src) = std::fs::read_to_string(&conftest) {
+                let shown = format!("{}\n{}", primary_slice, helper_lines.join("\n"));
+                let mut cf_lines = extract_python_defs_by_name(&cf_src, &refs, &shown, 40);
+                if !cf_lines.is_empty() {
+                    helper_lines.push(format!("# from {}", conftest.to_string_lossy()));
+                    helper_lines.append(&mut cf_lines);
+                }
+            }
+        }
+    }
+
+    if !helper_lines.is_empty() {
+        parts.push(format!("# Referenced helpers & fixtures:\n{}", helper_lines.join("\n")));
+    }
+
+    let tb_blocks = extract_traceback_source_slices(details, path);
+    if !tb_blocks.is_empty() {
+        parts.push(tb_blocks.join("\n"));
+    }
+
+    parts.join("\n")
+}
+
+#[cfg(test)]
+mod conformance_context_enrichment_tests {
+    use super::{
+        enrich_conformance_slice_with_context, extract_enclosing_failing_tests,
+        extract_traceback_source_slices, summarize_conf_reason,
+    };
+
+    #[test]
+    fn summarize_conf_reason_keeps_assertion_and_location_on_one_line() {
+        let details = "tests/test_a.py: FAILED tests/test_a.py::test_fwd
+E   ValueError: expected [B, 3, 32, 32]
+glm53_flash/vision.py:330: ValueError
+";
+        let r = summarize_conf_reason(details);
+        assert!(!r.contains('\n'));
+        assert!(!r.contains(']'));
+        assert!(r.contains("test_fwd"));
+        assert!(r.contains("ValueError"));
+        assert!(r.contains("glm53_flash/vision.py:330"));
+    }
+
+    #[test]
+    fn enclosing_failing_tests_brackets_long_functions_and_multi_failures() {
+        let mut src = String::new();
+        src.push_str("def _helper_cfg():
+    return 16
+
+");
+        src.push_str("def test_one():
+    cfg = _helper_cfg()
+");
+        for i in 0..90 {
+            src.push_str(&format!("    v_{} = {}
+", i, i));
+        }
+        src.push_str("    assert cfg == 999
+
+");
+        src.push_str("def test_two():
+    assert False
+");
+
+        let details = "FAILED tests/test_u.py::test_one - AssertionError
+FAILED tests/test_u.py::test_two - AssertionError
+tests/test_u.py:96: AssertionError
+tests/test_u.py:99: AssertionError
+";
+        let sliced = extract_enclosing_failing_tests(&src, details, "tests/test_u.py");
+        assert!(sliced.contains("def test_one():"), "missing test_one header");
+        assert!(sliced.contains("assert cfg == 999"), "missing deep failing assertion");
+        assert!(sliced.contains("def test_two():"), "missing second failing test");
+
+        let enriched = enrich_conformance_slice_with_context(&src, details, "tests/test_u.py", "");
+        assert!(enriched.contains("def _helper_cfg():"), "missing ordinary helper");
+    }
+
+    #[test]
+    fn traceback_source_slices_resolves_imported_module_relative_to_test_root() {
+        let dir = std::env::temp_dir().join(format!(
+            "athena_tb_slice_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("pkg")).unwrap();
+        std::fs::create_dir_all(dir.join("tests")).unwrap();
+        std::fs::write(
+            dir.join("pkg/vision.py"),
+            "line1 = 1
+line2 = 2
+raise ValueError('bad shape')
+line4 = 4
+",
+        )
+        .unwrap();
+        std::fs::write(dir.join("tests/test_u.py"), "def test_x():
+    pass
+").unwrap();
+
+        let details = "pkg/vision.py:3: ValueError: bad shape
+";
+        let test_path = dir.join("tests/test_u.py").to_string_lossy().to_string();
+        let blocks = extract_traceback_source_slices(details, &test_path);
+        assert_eq!(blocks.len(), 1);
+        assert!(blocks[0].contains("[TRACEBACK_SOURCE]"));
+        assert!(blocks[0].contains(">   3 | raise ValueError('bad shape')"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn conformance_slice_includes_module_import_header_when_present() {
+        let mut src = String::from("from __future__ import annotations\nimport torch\n\n");
+        for i in 0..10 {
+            src.push_str(&format!("def _pad_{}():\n    pass\n\n", i));
+        }
+        src.push_str("def test_target():\n    assert answer_only_labels is not None\n");
+        let details = "FAILED tests/test_u.py::test_target - NameError: name 'answer_only_labels' is not defined\ntests/test_u.py:25: NameError\n";
+        let enriched = enrich_conformance_slice_with_context(&src, details, "tests/test_u.py", "");
+        assert!(enriched.contains("# Module header & imports:"), "missing import header");
+        assert!(enriched.contains("   2 | import torch"), "missing numbered import line");
+        assert!(enriched.contains("def test_target():"), "missing failing test");
     }
 }
 

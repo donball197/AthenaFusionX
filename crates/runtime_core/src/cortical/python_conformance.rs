@@ -473,20 +473,120 @@ pub(crate) fn python_test_reference_defects(
         return defects;
     }
 
+    let lines: Vec<&str> = content.lines().collect();
     let mut ref_names: Vec<String> = Vec::new();
-    for line in content.lines() {
-        let ts = line.trim_start();
+    let mut trivial_refs: Vec<String> = Vec::new();
+    let mut idx = 0usize;
+    while idx < lines.len() {
+        let raw = lines[idx];
+        let ts = raw.trim_start();
         let after = ts
             .strip_prefix("def ")
             .or_else(|| ts.strip_prefix("async def "));
         if let Some(rest) = after {
             let name = rest.split('(').next().unwrap_or("").trim();
-            if (name.starts_with("_ref") || name.starts_with("_reference"))
-                && !ref_names.iter().any(|n| n == name)
-            {
-                ref_names.push(name.to_string());
+            if name.starts_with("_ref") || name.starts_with("_reference") {
+                let def_indent = raw.len() - ts.len();
+                let mut sig_buf = rest.to_string();
+                let mut j = idx + 1;
+                while !sig_buf.contains("):") && !sig_buf.contains("->") && j < lines.len() {
+                    sig_buf.push(' ');
+                    sig_buf.push_str(lines[j].trim());
+                    j += 1;
+                }
+                let params: Vec<String> = sig_buf
+                    .split('(')
+                    .nth(1)
+                    .and_then(|s| s.split(')').next())
+                    .unwrap_or("")
+                    .split(',')
+                    .filter_map(|p| {
+                        let p = p
+                            .split('=')
+                            .next()
+                            .unwrap_or("")
+                            .split(':')
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .trim_start_matches('*')
+                            .trim();
+                        if p.is_empty() || p == "self" || p == "cls" {
+                            None
+                        } else {
+                            Some(p.to_string())
+                        }
+                    })
+                    .collect();
+
+                let mut body_lines: Vec<String> = Vec::new();
+                let mut in_docstring: Option<&str> = None;
+                let mut k = idx + 1;
+                while k < lines.len() {
+                    let b = lines[k];
+                    let bt = b.trim();
+                    if !bt.is_empty() && (b.len() - b.trim_start().len()) <= def_indent {
+                        break;
+                    }
+                    if let Some(q) = in_docstring {
+                        if bt.contains(q) {
+                            in_docstring = None;
+                        }
+                        k += 1;
+                        continue;
+                    }
+                    if bt.starts_with("\"\"\"") || bt.starts_with("'''") {
+                        let q = if bt.starts_with("\"\"\"") { "\"\"\"" } else { "'''" };
+                        let rest_doc = &bt[3..];
+                        if !rest_doc.contains(q) {
+                            in_docstring = Some(q);
+                        }
+                        k += 1;
+                        continue;
+                    }
+                    if !bt.is_empty() && !bt.starts_with('#') {
+                        body_lines.push(bt.to_string());
+                    }
+                    k += 1;
+                }
+
+                let body_joined = body_lines.join("\n");
+                let has_math_or_weights = [
+                    ".weight", ".bias", "@", "torch.", "F.", "nn.functional.",
+                    "math.", "np.", "numpy.", "matmul", "bmm", "einsum",
+                    "for ", "range(", "sum(", ".rsqrt", ".softmax", ".silu",
+                    ".gelu", ".sigmoid", ".tanh", ".mean(", ".sum(", ".pow(",
+                    ".sqrt(", " + ", " - ", " * ", " / ", "_ref",
+                ]
+                .iter()
+                .any(|tok| body_joined.contains(tok));
+                let calls_param_directly = params.iter().any(|p| {
+                    body_joined.contains(&format!("{}(", p))
+                        || body_joined.contains(&format!("{}.forward(", p))
+                });
+                let is_trivial = (!has_math_or_weights && body_lines.len() <= 3)
+                    || (calls_param_directly && !has_math_or_weights);
+
+                if is_trivial {
+                    if !trivial_refs.iter().any(|n| n == name) {
+                        trivial_refs.push(name.to_string());
+                    }
+                } else if !ref_names.iter().any(|n| n == name) {
+                    ref_names.push(name.to_string());
+                }
+                idx = k;
+                continue;
             }
         }
+        idx += 1;
+    }
+
+    if !trivial_refs.is_empty() {
+        defects.push(format!(
+            "reference helper(s) {} appear to be trivial pass-through wrappers calling the module under test (`return module(...)`) rather than independent reference math; rewrite `_ref_*` helpers using explicit loops/matmul/indexing over `.weight`/`.bias` parameters",
+            trivial_refs.join(", ")
+        ));
+        return defects;
     }
 
     if ref_names.len() < 2 {
@@ -497,7 +597,6 @@ pub(crate) fn python_test_reference_defects(
         return defects;
     }
 
-    let lines: Vec<&str> = content.lines().collect();
     let mut tests_using_ref = 0usize;
     let mut i = 0usize;
     while i < lines.len() {
@@ -755,5 +854,56 @@ if __name__ == '__main__':
         .is_empty());
         assert!(is_python_test_file("a/b/test_foo.py"));
         assert!(!is_python_test_file("a/b/foo.py"));
+    }
+}
+
+#[cfg(test)]
+mod reference_implementation_tests {
+    use super::python_test_reference_defects;
+
+    const OBJ: &str = "Write pytest unit tests with independent reference implementations (_ref_*) using explicit loops/matmul.";
+
+    #[test]
+    fn rejects_trivial_passthrough_ref_helpers() {
+        let bad = r#"import pytest
+
+def _ref_attn(hidden_states, module):
+    return module(hidden_states)
+
+def _ref_mlp(x, layer):
+    return layer.forward(x)
+
+def test_attn():
+    assert _ref_attn(None, None) is None
+
+def test_mlp():
+    assert _ref_mlp(None, None) is None
+"#;
+        let d = python_test_reference_defects(OBJ, "tests/test_vision_unit.py", bad);
+        assert!(d.iter().any(|m| m.contains("trivial pass-through")), "{d:?}");
+    }
+
+    #[test]
+    fn accepts_genuine_weight_based_ref_helpers() {
+        let good = r#"import torch
+
+def _ref_linear(x, layer):
+    out = x @ layer.weight.t()
+    if layer.bias is not None:
+        out = out + layer.bias
+    return out
+
+def _ref_rmsnorm(x, norm):
+    rms = torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + norm.eps)
+    return x * rms * norm.weight
+
+def test_linear():
+    assert _ref_linear is not None
+
+def test_rmsnorm():
+    assert _ref_rmsnorm is not None
+"#;
+        let d = python_test_reference_defects(OBJ, "tests/test_vision_unit.py", good);
+        assert!(d.is_empty(), "unexpected defects: {:?}", d);
     }
 }

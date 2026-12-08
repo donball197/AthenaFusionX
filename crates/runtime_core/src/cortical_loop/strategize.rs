@@ -367,7 +367,40 @@ impl CorticalLoop {
                         .unwrap_or(false)
             });
             if target_existing_multiline && !requires_structured_deliverable_early {
-                let s = format!("surgical_edit_or_inspect:{}", unwritten_targets[0]);
+                let target = &unwritten_targets[0];
+                let cleaned_ev = strip_read_bodies_for_markers(&session.local_evidence);
+                let slice_attached = cleaned_ev
+                    .rfind("[WRITE_CONFORMANCE_FAILED]")
+                    .is_some_and(|pos| {
+                        session.local_evidence[pos..]
+                            .contains(&format!("[CONFORMANCE_FILE_SLICE] {}", target))
+                    });
+                let latest_fail_needs_unread_inspect = cleaned_ev
+                    .rfind("[WRITE_CONFORMANCE_FAILED]")
+                    .is_some_and(|pos| {
+                        let tail = &cleaned_ev[pos..];
+                        !recon_ready_for_write
+                            || tail.contains("ModuleNotFoundError:")
+                            || tail.contains("No module named ")
+                    });
+                let s = if ast_test_repair_enabled()
+                    && slice_attached
+                    && !cleaned_ev.contains(&format!("[AST_UNADDRESSABLE_PIVOTED]:{}", target))
+                {
+                    if let Some(failing_fn) =
+                        next_failing_python_repair_symbol(&session.local_evidence, Some(target))
+                    {
+                        format!("patch_function:{}:{}", target, failing_fn)
+                    } else if !read_loop_vetoed_since_edit && latest_fail_needs_unread_inspect {
+                        format!("surgical_edit_or_inspect:{}", target)
+                    } else {
+                        format!("surgical_edit:{}", target)
+                    }
+                } else if slice_attached && !latest_fail_needs_unread_inspect {
+                    format!("surgical_edit:{}", target)
+                } else {
+                    format!("surgical_edit_or_inspect:{}", target)
+                };
                 self.log(format!(
                     "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m Pytest conformance failed on existing file; locking strategy to `{}`.",
                     s
@@ -400,8 +433,25 @@ impl CorticalLoop {
                 && prior_attempt
                 && !requires_structured_deliverable_early
             {
-                if pytest_failure_unresolved && !read_loop_vetoed_since_edit {
+                let slice_attached = cleaned_ev
+                    .rfind("[WRITE_CONFORMANCE_FAILED]")
+                    .is_some_and(|pos| {
+                        session.local_evidence[pos..].contains(&format!("[CONFORMANCE_FILE_SLICE] {}", target))
+                    });
+                if pytest_failure_unresolved && !read_loop_vetoed_since_edit && !slice_attached {
                     format!("surgical_edit_or_inspect:{}", target)
+                } else if ast_test_repair_enabled()
+                    && pytest_failure_unresolved
+                    && slice_attached
+                    && !cleaned_ev.contains(&format!("[AST_UNADDRESSABLE_PIVOTED]:{}", target))
+                {
+                    if let Some(failing_fn) =
+                        next_failing_python_repair_symbol(&session.local_evidence, Some(target))
+                    {
+                        format!("patch_function:{}:{}", target, failing_fn)
+                    } else {
+                        format!("surgical_edit:{}", target)
+                    }
                 } else {
                     format!("surgical_edit:{}", target)
                 }
@@ -774,6 +824,11 @@ impl CorticalLoop {
                 .or_else(|| active_strategy.strip_prefix("edit_or_write:"))
                 .or_else(|| active_strategy.strip_prefix("surgical_edit_or_inspect:"))
                 .or_else(|| active_strategy.strip_prefix("surgical_edit:"))
+                .or_else(|| {
+                    active_strategy
+                        .strip_prefix("patch_function:")
+                        .and_then(|rest| rest.rsplit_once(':').map(|(p, _)| p).or(Some(rest)))
+                })
                 .map(str::trim)
                 .map(str::to_string)
             {
@@ -789,9 +844,8 @@ impl CorticalLoop {
                 if prior_attempt && existing_multiline {
                     // DEADLOCK BREAKER: 3+ strategy violations OR 3+ critic
                     // vetoes since last progress means the lock blocks repair.
-                    let violation_count = strategy_violation_count(&session.local_evidence);
                     let clean_ev = strip_read_bodies_for_markers(&session.local_evidence);
-                    let vetoes_since_progress = {
+                    let (violation_count, vetoes_since_progress) = {
                         let lines: Vec<&str> = clean_ev.lines().collect();
                         let last_ok = lines.iter()
                             .rposition(|l| {
@@ -806,7 +860,9 @@ impl CorticalLoop {
                                     || t.starts_with("[CONFORMANCE_EDIT_NOTE]")
                             })
                             .unwrap_or(0);
-                        lines.iter()
+                        let since_progress = lines[last_ok..].join("\n");
+                        let v_count = strategy_violation_count(&since_progress);
+                        let c_vetoes = lines.iter()
                             .skip(last_ok)
                             .filter(|l| {
                                 let t = l.trim_start();
@@ -817,8 +873,33 @@ impl CorticalLoop {
                                     || t.starts_with("[REPLACE_LINES_REJECTED]")
                                     || t.starts_with("[DIFF_PATCH_REJECTED]")
                             })
-                            .count()
+                            .count();
+                        (v_count, c_vetoes)
                     };
+                    let slice_attached = cleaned_ev
+                        .rfind("[WRITE_CONFORMANCE_FAILED]")
+                        .is_some_and(|pos| {
+                            session.local_evidence[pos..]
+                                .contains(&format!("[CONFORMANCE_FILE_SLICE] {}", target_path))
+                        });
+                    let latest_fail_needs_unread_inspect = cleaned_ev
+                        .rfind("[WRITE_CONFORMANCE_FAILED]")
+                        .is_some_and(|pos| {
+                            let tail = &cleaned_ev[pos..];
+                            !recon_ready_for_write
+                                || tail.contains("ModuleNotFoundError:")
+                                || tail.contains("No module named ")
+                        });
+                    let _has_ast_repair_target = ast_test_repair_enabled()
+                        && pytest_failure_unresolved
+                        && slice_attached
+                        && !cleaned_ev
+                            .contains(&format!("[AST_UNADDRESSABLE_PIVOTED]:{}", target_path))
+                        && next_failing_python_repair_symbol(
+                            &session.local_evidence,
+                            Some(&target_path),
+                        )
+                        .is_some();
                     if stuck_forced_reread_target.is_some() {
                         // Keep the forced read_file:<path> active until [READ_OK] lands.
                     } else if violation_count >= 3 || vetoes_since_progress >= 3 {
@@ -827,7 +908,9 @@ impl CorticalLoop {
                                 deadlock_coder_target = Some(target_path.clone());
                             }
                             active_strategy = String::new();
-                        } else if read_loop_vetoed_since_edit {
+                        } else if read_loop_vetoed_since_edit
+                            || (slice_attached && !latest_fail_needs_unread_inspect)
+                        {
                             active_strategy = format!("surgical_edit:{}", target_path);
                         } else {
                             active_strategy = format!("surgical_edit_or_inspect:{}", target_path);
@@ -837,7 +920,27 @@ impl CorticalLoop {
                             violation_count, vetoes_since_progress, target_path
                         ));
                     } else {
-                        let next_strategy = if (pytest_inspect_pending || pytest_failure_unresolved)
+                        let next_strategy = if ast_test_repair_enabled()
+                            && pytest_failure_unresolved
+                            && slice_attached
+                            && !cleaned_ev
+                                .contains(&format!("[AST_UNADDRESSABLE_PIVOTED]:{}", target_path))
+                        {
+                            if let Some(failing_fn) = next_failing_python_repair_symbol(
+                                &session.local_evidence,
+                                Some(&target_path),
+                            ) {
+                                format!("patch_function:{}:{}", target_path, failing_fn)
+                            } else if pytest_inspect_pending
+                                && !read_loop_vetoed_since_edit
+                                && (!slice_attached || latest_fail_needs_unread_inspect)
+                            {
+                                format!("surgical_edit_or_inspect:{}", target_path)
+                            } else {
+                                format!("surgical_edit:{}", target_path)
+                            }
+                        } else if (pytest_inspect_pending || pytest_failure_unresolved)
+                            && (!slice_attached || latest_fail_needs_unread_inspect)
                             && !read_loop_vetoed_since_edit
                         {
                             format!("surgical_edit_or_inspect:{}", target_path)
@@ -1054,6 +1157,69 @@ impl CorticalLoop {
         // mutates evidence, so it cannot accumulate or self-match.
         let conf_feedback =
             crate::cortical::prompt_builder::conformance_feedback(&session.local_evidence);
+        let locked_target_hint = if let Some(rest) = active_strategy.strip_prefix("patch_function:") {
+            let mut parts = rest.splitn(2, ':');
+            let lpath = parts.next().unwrap_or("").trim();
+            let lfn = parts.next().unwrap_or("").trim();
+            if !lpath.is_empty() && !lfn.is_empty() {
+                let mut hint = format!(
+                    "\n[ACTIVE LOCKED TARGET] Strategy is pinned to `patch_function:{}:{}`. Edit ONLY `{}` (or a non-`test_` `_ref_*` helper that `{}` calls — `patch_function` permits helper edits under a locked test target). Do NOT inspect or edit skipped earlier tests!",
+                    lpath, lfn, lfn, lfn
+                );
+                if conf_feedback.contains("NameError:")
+                    || conf_feedback.contains("ImportError:")
+                    || conf_feedback.contains("ModuleNotFoundError:")
+                {
+                    hint.push_str(&format!(
+                        "\n[MISSING IMPORT HINT] If pytest failed with NameError/ImportError for a missing symbol from the module under test, use `diff_patch` on the top-level imports of `{}` rather than hiding imports inside one test function.",
+                        lpath
+                    ));
+                }
+                if !conf_feedback.contains(&format!("def {}(", lfn))
+                    && !conf_feedback.contains(&format!("async def {}(", lfn))
+                {
+                    if let Ok(src) = std::fs::read_to_string(lpath) {
+                        let lines: Vec<&str> = src.lines().collect();
+                        let p_sync = format!("def {}(", lfn);
+                        let p_async = format!("async def {}(", lfn);
+                        if let Some(def_idx) = lines.iter().position(|l| {
+                            let tr = l.trim_start();
+                            tr.starts_with(&p_sync) || tr.starts_with(&p_async)
+                        }) {
+                            let base_indent = lines[def_idx].len() - lines[def_idx].trim_start().len();
+                            let mut end_idx = def_idx + 1;
+                            while end_idx < lines.len() {
+                                let l = lines[end_idx];
+                                let tr = l.trim_start();
+                                if !tr.is_empty()
+                                    && !tr.starts_with('#')
+                                    && (l.len() - tr.len()) <= base_indent
+                                {
+                                    break;
+                                }
+                                end_idx += 1;
+                            }
+                            let rendered: Vec<String> = lines[def_idx..end_idx.min(def_idx + 80)]
+                                .iter()
+                                .enumerate()
+                                .map(|(off, l)| format!("{:4} | {}", def_idx + off + 1, l))
+                                .collect();
+                            hint.push_str(&format!(
+                                "\n[LOCKED_FUNCTION_SOURCE] {}:{}\n{}",
+                                lpath,
+                                lfn,
+                                rendered.join("\n")
+                            ));
+                        }
+                    }
+                }
+                hint
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
         let enhanced_mission = if conf_feedback.is_empty() {
             enhanced_mission
         } else {
@@ -1062,8 +1228,8 @@ impl CorticalLoop {
                     .to_string(),
             );
             format!(
-                "{}\n{}\n[REPAIR RULES] The source modules the tests exercise are read-only ground truth. When an assertion fails because the module's ACTUAL output differs from the test's expectation (the failure shows the actual value), change the expectation to the actual behavior, derived from the config or inputs where possible. Do NOT revert or toggle back an earlier fix just because a later assertion line in the same test fails—read the exact line number in Defect 1 / [CONFORMANCE_PROGRESS] and fix only the remaining broken line. When multiple independent tests fail, you may batch multiple `diff_patch` actions in one JSON array, or replace an entire failing function via `patch_function` (supply the complete `def ...:` function including its signature). Use `search_code` on the defining module if unsure of expected shapes or arguments.",
-                enhanced_mission, conf_feedback
+                "{}\n{}\n[REPAIR RULES] The source modules the tests exercise are read-only ground truth. When an assertion fails because the module's ACTUAL output differs from the test's expectation (the failure shows the actual value), change the expectation to the actual behavior, derived from the config or inputs where possible. Do NOT revert or toggle back an earlier fix just because a later assertion line in the same test fails—read the exact line number in [CONFORMANCE_PROGRESS] / Defect details and fix only the remaining broken line. When multiple independent tests fail, you may batch multiple `diff_patch` actions in one JSON array, or replace an entire failing function via `patch_function` (supply the complete `def ...:` function including its signature). Use `search_code` on the defining module if unsure of expected shapes or arguments.{}",
+                enhanced_mission, conf_feedback, locked_target_hint
             )
         };
 
@@ -1073,59 +1239,141 @@ impl CorticalLoop {
         } else {
             proposal_strategy
         };
-        session.budget.record_call();
 
-        let raw_proposal = match EpistemicEngine::propose_action(
-            &self.client,
-            &self.api_key,
-            &enhanced_mission,
-            &proposal_strategy,
-            world_context,
-            &evidence_history,
-        )
-        .await
+        let direct_coder_py_path: Option<String> = active_strategy
+            .strip_prefix("write_file:")
+            .map(str::trim)
+            .filter(|p| p.ends_with(".py") && !std::path::Path::new(p).is_file())
+            .map(str::to_string);
+        let mut direct_coder_code: Option<String> = None;
+        if let Some(ref dpath) = direct_coder_py_path {
+            self.log(format!(
+                "\x1b[1;35m>> [CODER FAST-PATH]\x1b[0m New Python deliverable `{}`; generating directly via coder_write.",
+                dpath
+            ));
+            session.budget.record_call();
+            direct_coder_code = self.coder_write(session, dpath, &[]).await;
+        }
+
+        let clean_ev_for_halt = strip_read_bodies_for_markers(&session.local_evidence);
+        let conformance_passed_for_halt = clean_ev_for_halt.contains("[CONFORMANCE_PASSED]")
+            && !clean_ev_for_halt
+                .lines()
+                .any(|l| l.trim_start().starts_with("[WRITE_CONFORMANCE_FAILED]"));
+        let direct_conformance_halt: Option<String> = if proposal_strategy == "halt"
+            && !session.contract.read_only
+            && unwritten_targets.is_empty()
+            && conformance_passed_for_halt
+            && !halt_rejected_since_last_write(&session.local_evidence)
         {
-            Ok(p) => p,
-            Err(e) => {
-                self.log(format!("\x1b[31m>> [STRATEGIST FAULT]\x1b[0m {}", e));
+            let digest = auto_halt_report_gate_pass(&session.local_evidence);
+            let artifacts = session
+                .contract
+                .required_artifact_paths
+                .iter()
+                .map(|a| format!("`{}`", a.path))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let summary = if artifacts.is_empty() {
+                format!(
+                    "All required artifacts were written, verified against independent requirements, and passed pytest conformance checks.\n\n[VERIFIED COMPLETION DIGEST]\n{}",
+                    digest
+                )
+            } else {
+                format!(
+                    "Required artifact(s) {} were written, verified against independent requirements, and passed pytest conformance checks.\n\n[VERIFIED COMPLETION DIGEST]\n{}",
+                    artifacts, digest
+                )
+            };
+            self.log(format!(
+                "\x1b[1;35m>> [HALT FAST-PATH]\x1b[0m Conformance passed cleanly on `{}`; synthesizing `halt` directly ({} chars).",
+                active_strategy,
+                summary.len()
+            ));
+            Some(summary)
+        } else {
+            None
+        };
+
+        let (mut raw_proposal, mut actions, mut extract_failed) = match (
+            direct_coder_py_path,
+            direct_coder_code,
+            direct_conformance_halt,
+        ) {
+            (Some(dpath), Some(code), _) => {
+                let synth = vec![AgentAction::WriteFile {
+                    _thought_process: None,
+                    path: dpath,
+                    content: code,
+                    reasoning: "Direct coder generation for new Python deliverable.".to_string(),
+                    confidence: 0.9,
+                }];
+                ("[direct coder_write]".to_string(), synth, false)
+            }
+            (_, _, Some(halt_reasoning)) => {
+                let synth = vec![AgentAction::Halt {
+                    _thought_process: None,
+                    reasoning: halt_reasoning,
+                }];
+                ("[direct conformance_halt]".to_string(), synth, false)
+            }
+            _ => {
+                session.budget.record_call();
+
+                let raw_proposal = match EpistemicEngine::propose_action(
+                    &self.client,
+                    &self.api_key,
+                    &enhanced_mission,
+                    &proposal_strategy,
+                    world_context,
+                    &evidence_history,
+                )
+                .await
                 {
-                    let msg = e.to_string();
-                    if msg.contains("429") || msg.contains("Overloaded") {
-                        tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+                    Ok(p) => p,
+                    Err(e) => {
+                        self.log(format!("\x1b[31m>> [STRATEGIST FAULT]\x1b[0m {}", e));
+                        {
+                            let msg = e.to_string();
+                            if msg.contains("429") || msg.contains("Overloaded") {
+                                tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+                            }
+                        }
+                        return Ok(CortexState::Strategize);
                     }
-                }
-                return Ok(CortexState::Strategize);
+                };
+
+                self.dump_debug(turn, "strategist_output", &raw_proposal);
+                self.log(format!("\x1b[35m>> [STRATEGIST PROPOSAL]:\x1b[0m {}", raw_proposal));
+
+                // 3. Immediately Extract Typed Actions from Proposal
+                // Strip chat-template control tokens (e.g. `<|end|>`,
+                // `<|start|>`, `<|channel|>`, `<|constrain|>`) and repair
+                // common JSON escape issues BEFORE handing the proposal to the
+                // parser. These tokens leak into the strategist's raw output
+                // periodically and cause extract_actions to fail JSON parsing;
+                // the whole turn is lost and belief decays. The
+                // proposal_sanitize module already handles this shape for
+                // parsed JSON values; we strip at the string level here so the
+                // JSON parser can even see the structure.
+                let raw_proposal = {
+                    let stripped: String = crate::proposal_sanitize::strip_control_tokens(&raw_proposal);
+                    crate::json_parser::sanitize_json_escapes(&stripped)
+                };
+                let (actions, extract_failed) =
+                    match crate::json_parser::extract_actions(&raw_proposal) {
+                        Ok(parsed) => (parsed, false),
+                        Err(parse_err) => {
+                            self.log(format!(
+                                "\x1b[31m>> [CORTEX PARSE] extract_actions rejected proposal: {}\x1b[0m",
+                                parse_err
+                            ));
+                            (Vec::new(), true)
+                        }
+                    };
+                (raw_proposal, actions, extract_failed)
             }
         };
-
-        self.dump_debug(turn, "strategist_output", &raw_proposal);
-        self.log(format!("\x1b[35m>> [STRATEGIST PROPOSAL]:\x1b[0m {}", raw_proposal));
-
-        // 3. Immediately Extract Typed Actions from Proposal
-        // Strip chat-template control tokens (e.g. `<|end|>`,
-        // `<|start|>`, `<|channel|>`, `<|constrain|>`) and repair
-        // common JSON escape issues BEFORE handing the proposal to the
-        // parser. These tokens leak into the strategist's raw output
-        // periodically and cause extract_actions to fail JSON parsing;
-        // the whole turn is lost and belief decays. The
-        // proposal_sanitize module already handles this shape for
-        // parsed JSON values; we strip at the string level here so the
-        // JSON parser can even see the structure.
-        let mut raw_proposal = {
-            let stripped: String = crate::proposal_sanitize::strip_control_tokens(&raw_proposal);
-            crate::json_parser::sanitize_json_escapes(&stripped)
-        };
-        let (mut actions, mut extract_failed) =
-            match crate::json_parser::extract_actions(&raw_proposal) {
-                Ok(parsed) => (parsed, false),
-                Err(parse_err) => {
-                    self.log(format!(
-                        "\x1b[31m>> [CORTEX PARSE] extract_actions rejected proposal: {}\x1b[0m",
-                        parse_err
-                    ));
-                    (Vec::new(), true)
-                }
-            };
         for action in &mut actions {
             if let AgentAction::WriteFile { path, content, .. } = action {
                 *content = crate::proposal_sanitize::expand_python_semicolons(
@@ -1835,6 +2083,13 @@ impl CorticalLoop {
             defects.extend(crate::cortical::python_conformance::python_deliverable_stub_defects(
                 &cpath, &ccontent,
             ));
+            defects.extend(
+                crate::cortical::python_conformance::python_test_reference_defects(
+                    &session.contract.objective,
+                    &cpath,
+                    &ccontent,
+                ),
+            );
             if cpath.contains("test") && !ccontent.contains("def test_") {
                 defects
                     .push("test file must define at least one `def test_*` function".to_string());
@@ -2150,6 +2405,38 @@ impl CorticalLoop {
         // comparing against h_content rejected correct write_file
         // proposals as STRATEGY VIOLATIONS. When write_phase_ready is
         // false, active_strategy == h_content and behavior is unchanged.
+        if actions.len() > 1
+            && (active_strategy.starts_with("patch_function:")
+                || active_strategy.starts_with("surgical_edit:"))
+        {
+            let matching_unstalled: Vec<AgentAction> = actions
+                .iter()
+                .filter(|a| {
+                    let s_ok = crate::cortical::strategy_match::action_matches_strategy(
+                        &active_strategy,
+                        a,
+                    );
+                    let is_stalled = match a {
+                        AgentAction::PatchFunction { path, function_name, .. } => {
+                            stalled_python_repair_symbols(&session.local_evidence, Some(path))
+                                .contains(function_name.trim())
+                        }
+                        _ => false,
+                    };
+                    s_ok && !is_stalled
+                })
+                .cloned()
+                .collect();
+            if !matching_unstalled.is_empty() && matching_unstalled.len() < actions.len() {
+                self.log(format!(
+                    "\x1b[1;33m>> [BATCH SALVAGE]\x1b[0m Dropped {} stalled/mismatched action(s) under `{}`; keeping {} valid action(s).",
+                    actions.len() - matching_unstalled.len(),
+                    active_strategy,
+                    matching_unstalled.len()
+                ));
+                actions = matching_unstalled;
+            }
+        }
         if let Some(first_action) = actions.first() {
             let strategy_ok = crate::cortical::strategy_match::action_matches_strategy(
                 &active_strategy,
@@ -2285,16 +2572,78 @@ impl CorticalLoop {
                     AgentAction::ExecuteCommand { command, .. } if command.contains("pytest")
                 );
 
-            if !strategy_ok
-                && !advances_unmet
-                && !veto_recon_ok
-                && !veto_pivot_ok
-                && !dir_child_read_ok
-                && !mandatory_pivot_ok
-                && !audit_read_pivot_ok
-                && !cross_action_pivot_ok
-                && !post_read_mutation_pivot_ok
-                && !surgical_pytest_run_ok
+            let stalled_patch_target = match first_action {
+                AgentAction::PatchFunction { path, function_name, .. }
+                    if active_strategy.starts_with("patch_function:") =>
+                {
+                    stalled_python_repair_symbols(&session.local_evidence, Some(path))
+                        .contains(function_name.trim())
+                }
+                _ => false,
+            };
+            let latest_conf_tail = session
+                .local_evidence
+                .rfind("[WRITE_CONFORMANCE_FAILED]")
+                .map(|pos| &session.local_evidence[pos..])
+                .unwrap_or("");
+            let top_level_import_diff_ok = active_strategy.starts_with("patch_function:")
+                && (latest_conf_tail.contains("NameError:")
+                    || latest_conf_tail.contains("ImportError:")
+                    || latest_conf_tail.contains("ModuleNotFoundError:"))
+                && matches!(
+                    first_action,
+                    AgentAction::DiffPatch { .. } | AgentAction::ReplaceLines { .. }
+                )
+                && active_strategy
+                    .strip_prefix("patch_function:")
+                    .and_then(|r| r.splitn(2, ':').next())
+                    .map(str::trim)
+                    .is_some_and(|ep| {
+                        crate::cortical::strategy_match::action_matches_strategy(
+                            &format!("surgical_edit:{}", ep),
+                            first_action,
+                        )
+                    });
+            let external_module_inspect_ok = active_strategy
+                .strip_prefix("patch_function:")
+                .and_then(|r| r.splitn(2, ':').next())
+                .map(str::trim)
+                .is_some_and(|locked_path| match first_action {
+                    AgentAction::SearchCode { path, .. }
+                    | AgentAction::ReadFile { path, .. }
+                    | AgentAction::ReadFileChunk { path, .. }
+                    | AgentAction::ReadFunction { path, .. } => {
+                        let p = path.trim();
+                        !p.is_empty()
+                            && !path_matches_python_target(p, Some(locked_path))
+                            && p != locked_path
+                            && !session
+                                .local_evidence
+                                .contains(&format!("[READ_OK] {}", p))
+                    }
+                    _ => false,
+                });
+            let locked_patch_fn_mismatch = active_strategy.starts_with("patch_function:")
+                && ((!strategy_ok && !top_level_import_diff_ok && !external_module_inspect_ok)
+                    || stalled_patch_target);
+            let violation_decay = if unresolved_pytest_conformance_failure(&session.local_evidence) {
+                0.05
+            } else {
+                0.20
+            };
+            if ((!strategy_ok && !top_level_import_diff_ok && !external_module_inspect_ok)
+                || stalled_patch_target)
+                && (locked_patch_fn_mismatch
+                    || stalled_patch_target
+                    || (!advances_unmet
+                        && !veto_recon_ok
+                        && !veto_pivot_ok
+                        && !dir_child_read_ok
+                        && !mandatory_pivot_ok
+                        && !audit_read_pivot_ok
+                        && !cross_action_pivot_ok
+                        && !post_read_mutation_pivot_ok
+                        && !surgical_pytest_run_ok))
                 && !active_strategy.is_empty()
             {
                 self.log(format!(
@@ -2305,7 +2654,12 @@ impl CorticalLoop {
 
                 let mut belief_after = current_belief;
                 if let Some(h_id) = session.best_hypothesis_id {
-                    Self::decay_hypothesis_belief(session, h_id, 0.20);
+                    let keep_floor_for_pivot = active_strategy.starts_with("patch_function:")
+                        && unresolved_pytest_conformance_failure(&session.local_evidence)
+                        && current_belief <= 0.25;
+                    if !keep_floor_for_pivot {
+                        Self::decay_hypothesis_belief(session, h_id, violation_decay);
+                    }
                     if let Some(node) = session.graph.nodes.get(&h_id) {
                         belief_after = node.belief_score;
                         self.log(format!(
@@ -2315,12 +2669,47 @@ impl CorticalLoop {
                     }
                 }
 
-                let violation_obs = format!(
-                    "[STRATEGY_VIOLATION] Selected strategy `{}` \
-                     produced an incompatible action. Proposal rejected; \
-                     underlying hypothesis decayed to allow strategy pivot.",
-                    active_strategy
-                );
+                let violation_obs = if stalled_patch_target {
+                    let target_fn = match first_action {
+                        AgentAction::PatchFunction { function_name, .. } => function_name.trim(),
+                        _ => "",
+                    };
+                    let expected_fn = active_strategy
+                        .strip_prefix("patch_function:")
+                        .and_then(|r| r.splitn(2, ':').nth(1))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    match expected_fn {
+                        Some(ef) if ef != target_fn => format!(
+                            "[STRATEGY_VIOLATION] Target `{}` already stalled/loop-vetoed since the last edit; do NOT re-propose `{}`. Emit `patch_function` for `{}` instead.",
+                            target_fn, target_fn, ef
+                        ),
+                        _ => format!(
+                            "[STRATEGY_VIOLATION] Target `{}` already stalled/loop-vetoed since the last edit; patch a DIFFERENT failing symbol.",
+                            target_fn
+                        ),
+                    }
+                } else if let Some(target_path) = active_strategy.strip_prefix("surgical_edit:") {
+                    let (tool_name, _) = action_tool_and_target(first_action);
+                    format!(
+                        "[STRATEGY_VIOLATION] `{}` REQUIRES an edit action (`patch_function`, `diff_patch`, or `replace_lines`) targeting `{}`. Do NOT emit `{}` again.",
+                        active_strategy, target_path, tool_name
+                    )
+                } else if let Some(rest) = active_strategy.strip_prefix("patch_function:") {
+                    let (tool_name, actual_target) = action_tool_and_target(first_action);
+                    let target_str = actual_target.unwrap_or("unknown");
+                    format!(
+                        "[STRATEGY_VIOLATION] `{}` REQUIRES `patch_function` for `{}` (received `{}` targeting `{}`). Do NOT emit `{}` (`read_file`/`read_file_chunk` are disabled here); emit `patch_function` with a single `def` for the locked function/helper.",
+                        active_strategy, rest, tool_name, target_str, tool_name
+                    )
+                } else {
+                    format!(
+                        "[STRATEGY_VIOLATION] Selected strategy `{}` \
+                         produced an incompatible action. Proposal rejected; \
+                         underlying hypothesis decayed to allow strategy pivot.",
+                        active_strategy
+                    )
+                };
 
                 session.local_evidence.push_str(&violation_obs);
                 session.local_evidence.push('\n');
@@ -2338,7 +2727,7 @@ impl CorticalLoop {
                     evidence_len: violation_obs.len(),
                     belief_before: current_belief,
                     belief_after,
-                    eval_modifier: -0.20,
+                    eval_modifier: -violation_decay,
                     unmet_before: Vec::new(),
                     unmet_after: Vec::new(),
                     provider: None,
@@ -2397,15 +2786,15 @@ impl CorticalLoop {
                 }
             }
             if prioritized.trim().is_empty() {
-                session.local_evidence.chars().take(80_000).collect()
-            } else if prioritized.chars().count() <= 85_000 {
+                session.local_evidence.chars().take(120_000).collect()
+            } else if prioritized.chars().count() <= 130_000 {
                 prioritized
             } else {
                 let tail_slice: String = prioritized
                     .rfind("[CONFORMANCE_FILE_SLICE]")
-                    .map(|pos| prioritized[pos..].chars().take(15_000).collect())
+                    .map(|pos| prioritized[pos..].chars().take(20_000).collect())
                     .unwrap_or_default();
-                let head_budget = 85_000usize.saturating_sub(tail_slice.chars().count() + 64);
+                let head_budget = 130_000usize.saturating_sub(tail_slice.chars().count() + 64);
                 let mut head: String = prioritized.chars().take(head_budget).collect();
                 if !tail_slice.is_empty() && !head.contains(&tail_slice) {
                     head.push_str("\n\n");
@@ -2434,16 +2823,23 @@ impl CorticalLoop {
         let test_quality_rules = if is_python_test_file(path) {
             concat!(
                 "PYTHON TEST QUALITY RULES:\n",
+                "- Write top-level `def test_*` functions (do NOT wrap tests in `class Test...:` containers) so each test is directly addressable by AST repair.\n",
                 "- If the objective asks for independent reference implementations or explicit loops/matmul, define dedicated `def _ref_*` helper functions that compute outputs directly from each module's ACTUAL weights/parameters (never new `torch.randn` weights) and cross-check non-zero seeded inputs (`torch.manual_seed`) via `torch.allclose` in `def test_*` functions.\n",
                 "- NEVER rely on `.zero_()` weight tautologies as your only forward-math check for layers/blocks.\n",
                 "- Use `with pytest.raises(...):` for error/validation tests rather than `try: ... assert False ... except ...: pass`.\n",
-                "- Import ONLY symbols verified in the read source modules or `__init__.py`.\n\n"
+                "- Never replace real model classes under test with ad-hoc `type(...)` / `lambda` mock stubs returning `torch.randn(...)`; instantiate the real classes from the module with small configs.\n",
+                "- Audit EVERY exported function and class referenced in any test or `_ref_*` helper against the top-level imports so no test fails with `NameError`.\n",
+                "- Match every `_ref_<submodule>` helper's first parameter to the exact leaf submodule class under test (parent container `_ref_*` helpers must pass `block.attention` / `block.mlp` etc. into leaf `_ref_*` helpers, never the parent block itself).\n",
+                "- Double-check every import, helper parameter name, tensor dtype (never call `torch.randn_like` on integer tensors), and weight reshape/transpose against the read source (only import symbols verified in the source modules or `__init__.py`).\n\n"
             )
         } else {
             ""
         };
-        let mut feedback =
-            format!("The previous attempt had these defects:\n- {}\n", first_defects.join("\n- "));
+        let mut feedback = if first_defects.is_empty() {
+            String::new()
+        } else {
+            format!("The previous attempt had these defects:\n- {}\n", first_defects.join("\n- "))
+        };
         for attempt in 0..3usize {
             let slice = &models[attempt.min(models.len() - 1)..];
             let prompt = format!(
@@ -2637,6 +3033,389 @@ pub(super) async fn run_delegated_python_test_check(path: &str) -> Option<Result
     }
 }
 
+pub(crate) fn ast_test_repair_enabled() -> bool {
+    !std::env::var("NEXUS_AST_TEST_REPAIR")
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "0" | "false" | "FALSE" | "no" | "NO"))
+}
+
+fn is_valid_py_ident(s: &str) -> bool {
+    !s.is_empty()
+        && s != "<module>"
+        && s.chars().all(|c| c.is_alphanumeric() || c == '_')
+        && !s.chars().next().unwrap().is_ascii_digit()
+}
+
+fn path_matches_python_target(fpath: &str, target_path: Option<&str>) -> bool {
+    let f = fpath.trim().trim_start_matches("./");
+    if !f.ends_with(".py") {
+        return false;
+    }
+    match target_path {
+        Some(tp) => {
+            let t = tp.trim().trim_start_matches("./");
+            if t == f || t.ends_with(&format!("/{}", f)) {
+                return true;
+            }
+            t.rsplit('/')
+                .next()
+                .is_some_and(|base| f == base || f.ends_with(&format!("/{}", base)))
+        }
+        None => f.starts_with("tests/") || f.contains("/tests/") || f.starts_with("test_"),
+    }
+}
+
+pub(crate) fn next_failing_python_repair_symbol(
+    evidence: &str,
+    target_path: Option<&str>,
+) -> Option<String> {
+    let clean = strip_read_bodies_for_markers(evidence);
+    let pos = clean.rfind("[WRITE_CONFORMANCE_FAILED]")?;
+    let tail = &clean[pos..];
+
+    let mut candidates: Vec<String> = Vec::new();
+    let mut cur_test: Option<String> = None;
+    let mut cur_inner: Option<String> = None;
+
+    let flush_block = |candidates: &mut Vec<String>,
+                       cur_test: &mut Option<String>,
+                       cur_inner: &mut Option<String>| {
+        if let Some(inner) = cur_inner.take() {
+            if !candidates.iter().any(|c| c == &inner) {
+                candidates.push(inner);
+            }
+        }
+        if let Some(test_fn) = cur_test.take() {
+            if !candidates.iter().any(|c| c == &test_fn) {
+                candidates.push(test_fn);
+            }
+        }
+    };
+
+    for line in tail.lines() {
+        let t = line.trim();
+        if t.starts_with("[CONFORMANCE_FILE_SLICE]")
+            || t.starts_with("[CONF_STATE_")
+            || t.starts_with("[AST_TARGET_STALLED]")
+            || t.starts_with("[CONFORMANCE_EDIT_NOTE]")
+        {
+            break;
+        }
+        if t.len() > 6 && t.starts_with("___") && t.ends_with("___") {
+            flush_block(&mut candidates, &mut cur_test, &mut cur_inner);
+            let name = t.trim_matches('_').trim();
+            let fn_name =
+                name.rsplit('.').next().unwrap_or(name).split('[').next().unwrap_or("").trim();
+            if fn_name.starts_with("test_") && is_valid_py_ident(fn_name) {
+                cur_test = Some(fn_name.to_string());
+            }
+            continue;
+        }
+        if t.starts_with("===") && t.ends_with("===") && !t.contains("FAILURES") {
+            flush_block(&mut candidates, &mut cur_test, &mut cur_inner);
+            continue;
+        }
+        if cur_test.is_some() {
+            if let Some((left, right)) = t.split_once(": in ") {
+                if let Some((fpath, linestr)) = left.rsplit_once(':') {
+                    let linestr = linestr.trim();
+                    if !linestr.is_empty()
+                        && linestr.chars().all(|c| c.is_ascii_digit())
+                        && path_matches_python_target(fpath, target_path)
+                    {
+                        let fn_name = right.split_whitespace().next().unwrap_or("").trim();
+                        if is_valid_py_ident(fn_name) {
+                            cur_inner = Some(fn_name.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(rest) = t.strip_prefix("FAILED ") {
+            let id = rest.split_whitespace().next().unwrap_or("");
+            let fn_name =
+                id.rsplit("::").next().unwrap_or(id).split('[').next().unwrap_or("").trim();
+            if fn_name.starts_with("test_")
+                && is_valid_py_ident(fn_name)
+                && !candidates.iter().any(|c| c == fn_name)
+            {
+                candidates.push(fn_name.to_string());
+            }
+        }
+    }
+    flush_block(&mut candidates, &mut cur_test, &mut cur_inner);
+
+    let stalled = stalled_python_repair_symbols(evidence, target_path);
+    candidates.into_iter().find(|c| !stalled.contains(c))
+}
+
+pub(crate) fn stalled_python_repair_symbols(
+    evidence: &str,
+    target_path: Option<&str>,
+) -> std::collections::HashSet<String> {
+    let clean = strip_read_bodies_for_markers(evidence);
+    let mut stalled = std::collections::HashSet::<String>::new();
+    let mut recent_mutated_fn: Option<String> = None;
+
+    for line in clean.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("[CONFORMANCE_EDIT_NOTE]") {
+            let note_path = rest.split('`').nth(1).unwrap_or("").trim();
+            let matches_target = note_path.is_empty()
+                || target_path.is_none_or(|tp| {
+                    path_matches_python_target(note_path, Some(tp)) || tp.trim() == note_path
+                });
+            if matches_target {
+                if let Some(p_idx) = rest.find("(patched:") {
+                    let after = &rest[p_idx + "(patched:".len()..];
+                    let fn_list = after.split(')').next().unwrap_or("");
+                    let mut cleared_helper = false;
+                    for raw_fn in fn_list.split(',') {
+                        let fn_trim = raw_fn.trim().trim_matches('`');
+                        if is_valid_py_ident(fn_trim) {
+                            stalled.remove(fn_trim);
+                            if !fn_trim.starts_with("test_") {
+                                cleared_helper = true;
+                            }
+                        }
+                    }
+                    if cleared_helper {
+                        stalled.retain(|s| !s.starts_with("test_"));
+                    }
+                    recent_mutated_fn = None;
+                } else {
+                    stalled.clear();
+                    recent_mutated_fn = None;
+                }
+            }
+        } else if let Some(rest) = t.strip_prefix("[PATCH_FUNCTION_OK]") {
+            if let Some((p, fn_name)) = rest.trim().rsplit_once(':') {
+                if target_path.is_none_or(|tp| {
+                    path_matches_python_target(p, Some(tp)) || tp.trim() == p.trim()
+                }) {
+                    let fn_trim = fn_name.split_whitespace().next().unwrap_or("").trim();
+                    if is_valid_py_ident(fn_trim) {
+                        stalled.remove(fn_trim);
+                        if !fn_trim.starts_with("test_") {
+                            stalled.retain(|s| !s.starts_with("test_"));
+                        }
+                    }
+                    recent_mutated_fn = None;
+                }
+            }
+        } else if let Some(rest) = t
+            .strip_prefix("[WRITE_OK]")
+            .or_else(|| t.strip_prefix("[DIFF_PATCH_OK]"))
+            .or_else(|| t.strip_prefix("[REPLACE_LINES_OK]"))
+        {
+            let p = rest.split_whitespace().next().unwrap_or("").trim();
+            let matches_target = p.is_empty()
+                || target_path.is_none_or(|tp| {
+                    path_matches_python_target(p, Some(tp)) || tp.trim() == p
+                });
+            if matches_target {
+                stalled.clear();
+                recent_mutated_fn = None;
+            }
+        } else if let Some(rest) = t.strip_prefix("[AST_TARGET_STALLED]:") {
+            if let Some((p, fn_name)) = rest.rsplit_once(':') {
+                if target_path.is_none_or(|tp| {
+                    path_matches_python_target(p, Some(tp)) || tp.trim() == p.trim()
+                }) && is_valid_py_ident(fn_name.trim())
+                {
+                    stalled.insert(fn_name.trim().to_string());
+                }
+            }
+        } else if let Some(rest) = t.strip_prefix("[PATCH_IDEMPOTENT_OK]") {
+            if let Some((p, fn_name)) = rest.trim().rsplit_once(':') {
+                if target_path.is_none_or(|tp| {
+                    path_matches_python_target(p, Some(tp)) || tp.trim() == p.trim()
+                }) && is_valid_py_ident(fn_name.trim())
+                {
+                    stalled.insert(fn_name.trim().to_string());
+                }
+            }
+        } else if t.starts_with("[LOOP_VETO]") {
+            let mut search = t;
+            while let Some(idx) = search.find("patch_function:") {
+                let after = &search[idx + "patch_function:".len()..];
+                let token = after.split([')', ' ', ',', ';']).next().unwrap_or("");
+                if let Some((prefix, _hash)) = token.rsplit_once(':') {
+                    if let Some((_p, fn_name)) = prefix.rsplit_once(':') {
+                        if is_valid_py_ident(fn_name.trim()) {
+                            stalled.insert(fn_name.trim().to_string());
+                        }
+                    }
+                }
+                search = after;
+            }
+        } else if let Some(rest) = t.strip_prefix("[PATCH_MUTATION_VERIFIED]") {
+            if let Some((_p, fn_name)) = rest.trim().rsplit_once(':') {
+                let fn_trim = fn_name.split_whitespace().next().unwrap_or("").trim();
+                if is_valid_py_ident(fn_trim) {
+                    recent_mutated_fn = Some(fn_trim.to_string());
+                }
+            }
+        } else if t.starts_with("[DIFF_PATCH_REJECTED]") {
+            if let Some(fn_name) = recent_mutated_fn.take() {
+                stalled.insert(fn_name);
+            }
+            if let Some(idx) = t.find("FAILED ") {
+                let id = t[idx + "FAILED ".len()..].split_whitespace().next().unwrap_or("");
+                let fn_name =
+                    id.rsplit("::").next().unwrap_or(id).split('[').next().unwrap_or("").trim();
+                if is_valid_py_ident(fn_name) {
+                    stalled.insert(fn_name.to_string());
+                }
+            }
+        }
+    }
+
+    stalled
+}
+
+#[allow(dead_code)]
+pub(crate) fn first_failing_python_test(evidence: &str) -> Option<String> {
+    next_failing_python_repair_symbol(evidence, None)
+}
+
+#[cfg(test)]
+mod ast_repair_target_tests {
+    use super::*;
+
+    #[test]
+    fn prioritizes_innermost_helper_in_target_file_over_imported_module() {
+        let ev = "\
+[WRITE_CONFORMANCE_FAILED] `glm-5.3-flash-from-scratch/tests/test_vision_unit.py`: pytest check failed:
+=================================== FAILURES ===================================
+__________________ test_direct_patch_image_encoder_invalid ____________________
+tests/test_vision_unit.py:322: in test_direct_patch_image_encoder_invalid
+    encoder = DirectPatchImageEncoder(dim=16, patch_size=5, image_size=33)
+glm53_flash/vision.py:316: in __init__
+    raise ValueError(\"bad\")
+E   ValueError: bad
+____________________ test_vision_transformer_block_mlp_ref _____________________
+tests/test_vision_unit.py:254: in test_vision_transformer_block_mlp_ref
+    ref = _ref_vision_swiglu(hidden)
+tests/test_vision_unit.py:77: in _ref_vision_swiglu
+    down = hidden @ down_proj_weight.T
+E   RuntimeError: shape mismatch
+";
+        assert_eq!(
+            next_failing_python_repair_symbol(
+                ev,
+                Some("glm-5.3-flash-from-scratch/tests/test_vision_unit.py")
+            )
+            .as_deref(),
+            Some("test_direct_patch_image_encoder_invalid")
+        );
+
+        let helper_first_ev = "\
+[WRITE_CONFORMANCE_FAILED] `glm-5.3-flash-from-scratch/tests/test_vision_unit.py`: pytest check failed:
+=================================== FAILURES ===================================
+____________________ test_vision_transformer_block_mlp_ref _____________________
+tests/test_vision_unit.py:254: in test_vision_transformer_block_mlp_ref
+    ref = _ref_vision_swiglu(hidden)
+tests/test_vision_unit.py:77: in _ref_vision_swiglu
+    down = hidden @ down_proj_weight.T
+E   RuntimeError: shape mismatch
+";
+        assert_eq!(
+            next_failing_python_repair_symbol(
+                helper_first_ev,
+                Some("glm-5.3-flash-from-scratch/tests/test_vision_unit.py")
+            )
+            .as_deref(),
+            Some("_ref_vision_swiglu")
+        );
+    }
+
+    #[test]
+    fn unrelated_patched_test_does_not_clear_stalled_symbols_but_helper_edit_resets_tests() {
+        let ev = "[AST_TARGET_STALLED]:glm-5.3-flash-from-scratch/tests/test_vision_unit.py:test_one
+[CONFORMANCE_EDIT_NOTE] Surgical edit applied to `glm-5.3-flash-from-scratch/tests/test_vision_unit.py` (patched: test_two); earlier READ_OK/READ_CHUNK_OK line numbers for this file are stale.
+[WRITE_CONFORMANCE_FAILED] `glm-5.3-flash-from-scratch/tests/test_vision_unit.py`: pytest check failed:
+=========================== short test summary info ============================
+FAILED tests/test_vision_unit.py::test_one - AssertionError
+FAILED tests/test_vision_unit.py::test_two - AssertionError
+";
+        assert_eq!(
+            next_failing_python_repair_symbol(
+                ev,
+                Some("glm-5.3-flash-from-scratch/tests/test_vision_unit.py")
+            )
+            .as_deref(),
+            Some("test_two")
+        );
+
+        let helper_edited = format!(
+            "{}\n[CONFORMANCE_EDIT_NOTE] Surgical edit applied to `glm-5.3-flash-from-scratch/tests/test_vision_unit.py` (patched: _ref_helper); stale.\n",
+            ev
+        );
+        assert_eq!(
+            next_failing_python_repair_symbol(
+                &helper_edited,
+                Some("glm-5.3-flash-from-scratch/tests/test_vision_unit.py")
+            )
+            .as_deref(),
+            Some("test_one")
+        );
+    }
+
+    #[test]
+    fn rotates_past_stalled_vetoed_and_rejected_symbols_and_resets_after_edit() {
+        let ev = "\
+[CONFORMANCE_EDIT_NOTE] Surgical edit applied to `glm-5.3-flash-from-scratch/tests/test_vision_unit.py`
+[AST_TARGET_STALLED]:glm-5.3-flash-from-scratch/tests/test_vision_unit.py:_ref_vision_swiglu
+[LOOP_VETO] Identical already attempted (patch_function:glm-5.3-flash-from-scratch/tests/test_vision_unit.py:test_vision_transformer_block_mlp_ref:1a5b633c9fbfaea8).
+[WRITE_CONFORMANCE_FAILED] `glm-5.3-flash-from-scratch/tests/test_vision_unit.py`: pytest check failed:
+=================================== FAILURES ===================================
+____________________ test_vision_transformer_block_mlp_ref _____________________
+tests/test_vision_unit.py:254: in test_vision_transformer_block_mlp_ref
+    ref = _ref_vision_swiglu(hidden)
+tests/test_vision_unit.py:77: in _ref_vision_swiglu
+    down = hidden @ down_proj_weight.T
+E   RuntimeError: shape mismatch
+=========================== short test summary info ============================
+FAILED tests/test_vision_unit.py::test_vision_transformer_block_mlp_ref - RuntimeError
+FAILED tests/test_vision_unit.py::test_multimodal_projector_forward - RuntimeError
+";
+        assert_eq!(
+            next_failing_python_repair_symbol(
+                ev,
+                Some("glm-5.3-flash-from-scratch/tests/test_vision_unit.py")
+            )
+            .as_deref(),
+            Some("test_multimodal_projector_forward")
+        );
+
+        let all_stalled = format!(
+            "{}\n[DIFF_PATCH_REJECTED] Oscillation detected: FAILED tests/test_vision_unit.py::test_multimodal_projector_forward\n",
+            ev
+        );
+        assert_eq!(
+            next_failing_python_repair_symbol(
+                &all_stalled,
+                Some("glm-5.3-flash-from-scratch/tests/test_vision_unit.py")
+            ),
+            None
+        );
+
+        let after_real_edit = format!(
+            "{}\n[CONFORMANCE_EDIT_NOTE] Surgical edit applied to `glm-5.3-flash-from-scratch/tests/test_vision_unit.py`\n",
+            all_stalled
+        );
+        assert_eq!(
+            next_failing_python_repair_symbol(
+                &after_real_edit,
+                Some("glm-5.3-flash-from-scratch/tests/test_vision_unit.py")
+            )
+            .as_deref(),
+            Some("_ref_vision_swiglu")
+        );
+    }
+}
+
 pub(crate) fn unresolved_pytest_conformance_needs_inspection(evidence: &str) -> bool {
     let cleaned = strip_read_bodies_for_markers(evidence);
     let mut last_pytest_fail: Option<usize> = None;
@@ -2826,7 +3605,7 @@ fn grep_evidence_present(evidence: &str) -> bool {
 fn strategy_violation_count(evidence: &str) -> usize {
     strip_read_bodies_for_markers(evidence)
         .lines()
-        .filter(|l| l.trim_start().starts_with("[STRATEGY_VIOLATION] Selected strategy"))
+        .filter(|l| l.trim_start().starts_with("[STRATEGY_VIOLATION]"))
         .count()
 }
 

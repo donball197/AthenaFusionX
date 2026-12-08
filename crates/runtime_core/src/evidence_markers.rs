@@ -119,6 +119,16 @@ pub fn write_path_satisfied(evidence: &str, path: &str) -> bool {
             let rest = rest.trim();
             let p = rest.rsplit_once(" in ").map(|(_, after)| after).unwrap_or(rest).trim();
             p == target || crate::evidence_paths::paths_equivalent(p, target)
+        } else if let Some(rest) = l.strip_prefix("[PATCH_FUNCTION_OK]") {
+            let rest = rest.trim();
+            let p = if let Some((_, after)) = rest.rsplit_once(" in ") {
+                after.trim()
+            } else if let Some((before, _)) = rest.rsplit_once(':') {
+                before.trim()
+            } else {
+                rest
+            };
+            p == target || crate::evidence_paths::paths_equivalent(p, target)
         } else {
             false
         }

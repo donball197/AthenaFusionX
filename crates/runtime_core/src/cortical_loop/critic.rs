@@ -784,6 +784,26 @@ impl CorticalLoop {
                     }
                     return Ok(CortexState::Strategize);
                 }
+                if path.trim().ends_with(".py") {
+                    let top_level_defs = new_body
+                        .lines()
+                        .filter(|l| l.starts_with("def ") || l.starts_with("async def "))
+                        .count();
+                    if top_level_defs > 1 {
+                        self.log(format!(
+                            "\x1b[1;31m>> [PATCH PAYLOAD REJECTED]\x1b[0m new_body for `{}` contains {} top-level def blocks; patch_function replaces only one function.",
+                            function_name, top_level_defs
+                        ));
+                        session.local_evidence.push_str(&format!(
+                            "[PATCH_PAYLOAD_REJECTED] `patch_function` replaces ONLY the single function `{}`, but `new_body` contained {} top-level `def` blocks (extra functions would be dropped). Keep ONLY `def {}(...):` in `new_body` (inline any local config/setup inside `{}` instead of adding a new helper), or emit separate `patch_function`/`diff_patch` actions.\n",
+                            function_name, top_level_defs, function_name.trim(), function_name.trim()
+                        ));
+                        if let Some(h_id) = session.best_hypothesis_id {
+                            Self::decay_hypothesis_belief(session, h_id, 0.05);
+                        }
+                        return Ok(CortexState::Strategize);
+                    }
+                }
             }
         }
 
@@ -796,6 +816,7 @@ impl CorticalLoop {
         // Use the exact same ReplaceFunctionBody strategy that the executor
         // will use. This is validation only: nothing is written here.
         let mut patch_mutation_verified = false;
+        let mut idempotent_targets: Vec<(String, String)> = Vec::new();
 
         for action in &actions {
             match classify_patch_action(action).await {
@@ -815,6 +836,7 @@ impl CorticalLoop {
                         "[PATCH_IDEMPOTENT_OK] {}:{} requested function body is already satisfied.",
                         path, function_name
                     ));
+                    idempotent_targets.push((path, function_name));
                     // REGRESSION FIX (idempotent-in-compound-mission):
                     // Do NOT push [PATCH_IDEMPOTENT_OK] into session evidence
                     // here. This is CRITIC time: no file write has occurred and
@@ -837,6 +859,40 @@ impl CorticalLoop {
                     ));
                 }
             }
+        }
+
+        if !idempotent_targets.is_empty()
+            && !patch_mutation_verified
+            && super::strategize::unresolved_pytest_conformance_failure(&session.local_evidence)
+        {
+            for (p, fn_name) in &idempotent_targets {
+                let stalled_tag = format!("[AST_TARGET_STALLED]:{}:{}", p, fn_name);
+                let since_edit = session
+                    .local_evidence
+                    .rfind("[CONFORMANCE_EDIT_NOTE]")
+                    .map(|i| &session.local_evidence[i..])
+                    .unwrap_or(&session.local_evidence);
+                if !since_edit.contains(&stalled_tag) {
+                    session.local_evidence.push_str(&stalled_tag);
+                    session.local_evidence.push('\n');
+                }
+            }
+            let targets_str = idempotent_targets
+                .iter()
+                .map(|(p, f)| format!("{}:{}", p, f))
+                .collect::<Vec<_>>()
+                .join(", ");
+            self.log(format!(
+                "\x1b[1;33m>> [CRITIC NO-OP VETO]\x1b[0m PatchFunction on `{}` matches disk during unresolved pytest conformance; rejecting without re-running pytest.",
+                targets_str
+            ));
+            session.local_evidence.push_str(&format!(
+                "[CRITIC_VETO] PatchFunction on `{}` is a NO-OP (proposed body matches existing file; zero bytes changed while pytest is still failing). Do NOT re-emit the unchanged body. Patch the inner failing helper (e.g. `_ref_*`) with the actual fix, or move to the next failing test.\n",
+                targets_str
+            ));
+            session.last_critic_rejected_actions = Some(current_action_keys);
+            session.last_critic_rejected_at_evidence_len = Some(session.local_evidence.len());
+            return Ok(CortexState::Strategize);
         }
 
         // BUG-19: a proposal that deterministically resolves at
@@ -933,38 +989,73 @@ impl CorticalLoop {
                 &session.local_evidence,
             ))
         {
+            fn tail_has_slice_without_mutation(tail: &str, path: &str) -> bool {
+                let norm = path.trim_start_matches("./");
+                let needle = format!("[CONFORMANCE_FILE_SLICE] {}", norm);
+                let alt_needle = format!("[CONFORMANCE_FILE_SLICE] ./{}", norm);
+                tail.rfind(&needle)
+                    .or_else(|| tail.rfind(&alt_needle))
+                    .is_some_and(|spos| {
+                        let after_slice = &tail[spos..];
+                        !after_slice.contains("[REPLACE_LINES_OK]")
+                            && !after_slice.contains("[DIFF_PATCH_OK]")
+                            && !after_slice.contains("[PATCH_FUNCTION_OK]")
+                    })
+            }
+
             let post_pytest_diagnostic = match &actions[0] {
                 AgentAction::ReadFile { _thought_process: None, path, .. } => {
-                    // After a successful mutation, the file content changed
-                    // so line numbers in evidence are stale — allow re-read
-                    let mutation_succeeded = session.local_evidence.contains("[REPLACE_LINES_OK]")
-                        || session.local_evidence.contains("[DIFF_PATCH_OK]")
-                        || session.local_evidence.contains("[CONFORMANCE_EDIT_NOTE]");
+                    let cleaned =
+                        super::strategize::strip_read_bodies_for_markers(&session.local_evidence);
+                    let latest_fail_tail = cleaned
+                        .rfind("[WRITE_CONFORMANCE_FAILED]")
+                        .map(|pos| &cleaned[pos..]);
+                    let slice_covers_path = latest_fail_tail
+                        .is_some_and(|tail| tail_has_slice_without_mutation(tail, path));
+                    // After a successful mutation since the latest conformance failure (or overall
+                    // outside conformance recovery), line numbers in evidence are stale — allow re-read.
+                    let scope = latest_fail_tail.unwrap_or(cleaned.as_str());
+                    let mutation_succeeded = scope.contains("[REPLACE_LINES_OK]")
+                        || scope.contains("[DIFF_PATCH_OK]")
+                        || scope.contains("[PATCH_FUNCTION_OK]")
+                        || scope.contains("[CONFORMANCE_EDIT_NOTE]");
                     std::path::Path::new(path).exists()
+                        && !slice_covers_path
                         && (!has_physical_read_in_own_evidence(&session.local_evidence, path)
                             || mutation_succeeded)
                 }
                 AgentAction::ReadFileChunk { _thought_process: None, path, start_line, .. } => {
                     let cleaned =
                         super::strategize::strip_read_bodies_for_markers(&session.local_evidence);
-                    let unread_since_conformance_fail =
-                        cleaned.rfind("[WRITE_CONFORMANCE_FAILED]").is_some_and(|pos| {
-                            let tail = &cleaned[pos..];
-                            !tail.contains(&format!("[READ_OK] {}", path))
-                                && !tail.contains(&format!("[READ_CHUNK_OK] File: {}", path))
-                        });
+                    let latest_fail_tail = cleaned
+                        .rfind("[WRITE_CONFORMANCE_FAILED]")
+                        .map(|pos| &cleaned[pos..]);
+                    let slice_covers_path = latest_fail_tail
+                        .is_some_and(|tail| tail_has_slice_without_mutation(tail, path));
+                    let norm = path.trim_start_matches("./");
+                    let unread_since_conformance_fail = latest_fail_tail.is_some_and(|tail| {
+                        !tail.contains(&format!("[READ_OK] {}", path))
+                            && !tail.contains(&format!("[READ_OK] {}", norm))
+                            && !tail.contains(&format!("[READ_CHUNK_OK] File: {}", path))
+                            && !tail.contains(&format!("[READ_CHUNK_OK] File: {}", norm))
+                            && !slice_covers_path
+                    });
                     let is_diagnostic_chunk_in_repair =
                         super::strategize::unresolved_pytest_conformance_failure(&session.local_evidence)
-                            && cleaned.rfind("[WRITE_CONFORMANCE_FAILED]").is_some_and(|pos| {
-                                let tail = &cleaned[pos..];
-                                tail.contains(path)
+                            && latest_fail_tail.is_some_and(|tail| {
+                                tail.contains(norm)
                                     && !tail.contains(&format!(
                                         "[READ_CHUNK_OK] File: {} | Lines {}-",
                                         path, start_line
                                     ))
-                                    && tail.matches("[READ_CHUNK_OK]").count() < 6
+                                    && !tail.contains(&format!(
+                                        "[READ_CHUNK_OK] File: {} | Lines {}-",
+                                        norm, start_line
+                                    ))
+                                    && tail.matches("[READ_CHUNK_OK]").count() < 3
                             });
                     std::path::Path::new(path).exists()
+                        && !slice_covers_path
                         && (!has_physical_read_in_own_evidence(&session.local_evidence, path)
                             || unread_since_conformance_fail
                             || is_diagnostic_chunk_in_repair)
@@ -1163,6 +1254,12 @@ impl CorticalLoop {
                     || critic_text.contains("already read")
                     || critic_text.contains("already been read")
                     || critic_text.contains("already contains")
+                    || critic_text.contains("already exists")
+                    || critic_text.contains("already available")
+                    || critic_text.contains("unnecessary")
+                    || critic_text.contains("won't advance")
+                    || critic_text.contains("wrong action")
+                    || critic_text.contains("not reading")
                     || critic_text.contains("re-reading")
                     || critic_text.contains("proceed immediately to writing")
                     || critic_text.contains("proceed immediately to patching");

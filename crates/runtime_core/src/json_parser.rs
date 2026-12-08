@@ -245,8 +245,13 @@ pub fn extract_actions(response: &str) -> Result<Vec<AgentAction>> {
     let clean_text = sanitize_json_escapes(json_str);
     let clean_text: String = first_json_value(&clean_text.to_string());
 
-    if clean_text.contains("00000000000000000000") || clean_text.len() > 35_000 {
-        tracing::error!("[CORTEX PARSE ABORT] Token Resonance block. Returning safe halt.");
+    let zero_run = clean_text.contains(&"0".repeat(64));
+    if zero_run || clean_text.len() > 150_000 {
+        tracing::error!(
+            len = clean_text.len(),
+            zero_run,
+            "[CORTEX PARSE ABORT] Token Resonance block. Returning safe halt."
+        );
         return Ok(vec![]);
     }
 
@@ -254,13 +259,19 @@ pub fn extract_actions(response: &str) -> Result<Vec<AgentAction>> {
         let process_obj = |obj: &mut serde_json::Map<String, serde_json::Value>| {
             // Float to Int normalization for model quirks
             for key in ["start_line", "max_lines", "end_line", "offset", "limit"] {
+                let is_len_key = key == "max_lines" || key == "limit";
                 if let Some(val) = obj.get_mut(key) {
-                    if let Some(s) = val.as_str() {
-                        if let Ok(f) = s.parse::<f64>() {
+                    let parsed = if let Some(s) = val.as_str() {
+                        s.trim().parse::<f64>().ok()
+                    } else {
+                        val.as_f64()
+                    };
+                    if let Some(f) = parsed {
+                        if is_len_key && f <= 0.0 {
+                            *val = serde_json::Value::from(600_u64);
+                        } else if f >= 0.0 {
                             *val = serde_json::Value::from(f as u64);
                         }
-                    } else if let Some(f) = val.as_f64() {
-                        *val = serde_json::Value::from(f as u64);
                     }
                 }
             }
@@ -535,6 +546,27 @@ mod tests {
                 assert_eq!(path, "src/lib.rs");
                 assert_eq!(start_line, 1);
                 assert_eq!(max_lines, 50);
+            }
+            other => panic!("expected ReadFileChunk, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn read_file_chunk_normalizes_negative_max_lines_to_600() {
+        let action = extract_single(
+            r#"[{"type":"read_file_chunk","path":"src/lib.rs","start_line":601,"max_lines":-1,"reasoning":"to eof"}]"#,
+        );
+        match action {
+            AgentAction::ReadFileChunk {
+                _thought_process: None,
+                path,
+                start_line,
+                max_lines,
+                ..
+            } => {
+                assert_eq!(path, "src/lib.rs");
+                assert_eq!(start_line, 601);
+                assert_eq!(max_lines, 600);
             }
             other => panic!("expected ReadFileChunk, got {:?}", other),
         }

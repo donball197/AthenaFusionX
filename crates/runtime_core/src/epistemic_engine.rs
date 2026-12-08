@@ -207,6 +207,7 @@ impl EpistemicEngine {
                         let ep_lower = model_endpoint.to_ascii_lowercase();
                         let effective_max_tokens = (if ep_lower.contains("nemotron-3-ultra")
                             || ep_lower.contains("nemotron-3.5")
+                            || ep_lower.contains("nemotron-3-nano")
                             || ep_lower.contains("laguna")
                             || (model_endpoint.contains("Beam") && retries >= 1)
                         {
@@ -1242,14 +1243,16 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
             crate::cortical_loop::strategize::unresolved_pytest_conformance_needs_inspection(
                 evidence_so_far,
             ) || strategy.contains("read_file/search_code");
-        let phase = if needs_pytest_inspection || strategy.starts_with("surgical_edit_or_inspect:")
+        let phase = if strategy.starts_with("patch_function:")
+            || strategy.starts_with("surgical_edit:")
+        {
+            crate::tools::schema::CognitivePhase::Execution
+        } else if needs_pytest_inspection || strategy.starts_with("surgical_edit_or_inspect:")
         {
             crate::tools::schema::CognitivePhase::All
         } else if strategy.starts_with("write_file:")
             || strategy.starts_with("edit_or_write:")
-            || strategy.starts_with("surgical_edit:")
             || strategy.starts_with("diff_patch:")
-            || strategy.starts_with("patch_function:")
             || strategy.starts_with("replace_lines:")
             || strategy.starts_with("synthesize_report:")
         {
@@ -1336,10 +1339,29 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
                         .find("[END_CONFORMANCE_FILE_SLICE]")
                         .map(|rel| s_pos + rel + "[END_CONFORMANCE_FILE_SLICE]".len())
                         .unwrap_or_else(|| evidence_so_far.len());
-                    let slice_snip: String = evidence_so_far[s_pos..end_pos].chars().take(3000).collect();
+                    let slice_snip: String = evidence_so_far[s_pos..end_pos].chars().take(10_000).collect();
                     pinned_failures.push_str(&slice_snip);
                     pinned_failures.push_str("\n\n");
                 }
+            }
+            let recent_vetoes: Vec<&str> = evidence_so_far
+                .lines()
+                .filter(|l| {
+                    let lt = l.trim_start();
+                    lt.starts_with("[AST_TARGET_STALLED]")
+                        || lt.starts_with("[LOOP_VETO]")
+                        || lt.starts_with("[DIFF_PATCH_REJECTED]")
+                        || lt.starts_with("[STRATEGY_VIOLATION]")
+                })
+                .collect();
+            let v_start = recent_vetoes.len().saturating_sub(10);
+            if v_start < recent_vetoes.len() {
+                pinned_failures.push_str("[PINNED VETOES / STALLED TARGETS - DO NOT REPEAT]\n");
+                for v in &recent_vetoes[v_start..] {
+                    pinned_failures.push_str(v);
+                    pinned_failures.push('\n');
+                }
+                pinned_failures.push_str("[END PINNED VETOES]\n\n");
             }
             format!(
                 "{}{}[... EARLIER HISTORY PRUNED FOR CONTEXT BUDGET ...]\n\n{}",
@@ -1349,19 +1371,39 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
             evidence_so_far.to_string()
         };
 
-        let (tool_ability_line, large_file_rules) = if strategy.starts_with("surgical_edit:")
+        let (tool_ability_line, large_file_rules) = if strategy.starts_with("patch_function:") {
+            (
+                "- TOOL ABILITY: AST function repair locked on the target in `STRATEGY`. Emit `patch_function` (AST-based; supply ONLY that single function starting with its `def`/`fn` signature) using `[CONFORMANCE_FILE_SLICE]` and pytest errors (`read_file`, `read_file_chunk`, and `search_code` are DISABLED).",
+                "CRITICAL AST REPAIR RULES (MANDATORY):\n1. `read_file_chunk`, `read_file`, and `search_code` are NOT available in this strategy. Do NOT request them.\n2. Focus ONLY on the function named in `STRATEGY` (or a same-file `_ref_*` helper it calls). Ignore any tests listed in `[AST_TARGET_STALLED]`.\n3. `patch_function` replaces ONLY ONE function: `new_body` MUST contain ONLY ONE top-level `def ...:` definition (never bundle new helper `def`s or other tests into `new_body`; inline any config/setup inside the function instead). Verify `new_body` differs from `[CONFORMANCE_FILE_SLICE]` and never re-emit a target in `[AST_TARGET_STALLED]` or `[LOOP_VETO]`.\n4. You MUST emit a `patch_function` tool call / JSON array right now.",
+            )
+        } else if strategy.starts_with("surgical_edit:")
             || strategy.starts_with("diff_patch:")
             || strategy.starts_with("replace_lines:")
-            || strategy.starts_with("patch_function:")
         {
             (
-                "- TOOL ABILITY: Surgical repair mode active. Emit `patch_function` (AST-based; supply the COMPLETE function including its `def`/`fn` signature), `diff_patch`, `replace_lines`, or `search_code` directly using `[CONFORMANCE_FILE_SLICE]` and pytest errors (`read_file_chunk`/`read_file` are disabled; do NOT search files already in `[READ_OK]`).",
-                "CRITICAL SURGICAL REPAIR RULES (MANDATORY):\n1. `read_file_chunk` and `read_file` are NOT available in this strategy (do NOT demand >= 90% coverage, and do NOT call `search_code` on a file already read in `[READ_OK]`).\n2. Fix failing tests by editing assertion AND setup lines in the enclosing function (`patch_function` replaces the entire function cleanly via AST if `new_body` starts with `def <name>(...):`, or batch multiple `diff_patch` actions). NEVER revert an earlier fix just because a later line fails.\n3. You MUST emit a tool call or valid JSON array containing `patch_function`, `diff_patch`, `replace_lines`, or `search_code` right now (never plain prose without JSON/tool call).",
+                "- TOOL ABILITY: Surgical repair mode active. Emit `patch_function` (AST-based; supply the COMPLETE function including its `def`/`fn` signature), `diff_patch`, or `replace_lines` directly using `[CONFORMANCE_FILE_SLICE]` and pytest errors (`read_file_chunk`/`read_file` are disabled; do NOT search files already in `[READ_OK]`).",
+                "CRITICAL SURGICAL REPAIR RULES (MANDATORY):\n1. `read_file_chunk` and `read_file` are NOT available in this strategy (do NOT demand >= 90% coverage, and do NOT call `search_code` on a file already read in `[READ_OK]`).\n2. Fix failing tests by editing assertion AND setup lines in the enclosing function (`patch_function` replaces the entire function cleanly via AST if `new_body` starts with `def <name>(...):`, or batch multiple `diff_patch` actions). Before emitting `patch_function`, verify `new_body` differs from `[CONFORMANCE_FILE_SLICE]` and never re-emit a target listed in `[AST_TARGET_STALLED]` or `[LOOP_VETO]`. If a test fails inside a helper function (e.g. `_ref_*`) in the same file, patch that helper directly with `patch_function` (and check helper argument types such as weight tensors like `module.norm1.weight` vs integers). NEVER revert an earlier fix just because a later line fails.\n3. You MUST emit a tool call or valid JSON array containing `patch_function`, `diff_patch`, or `replace_lines` right now (never plain prose without JSON/tool call).",
             )
         } else if strategy.starts_with("surgical_edit_or_inspect:") {
             (
                 "- TOOL ABILITY: Surgical repair or targeted inspect mode. Prefer `patch_function` (complete `def`/`fn` item), `diff_patch`, or `replace_lines`; only use `read_file_chunk` or `search_code` if a required line or unread module definition is missing from evidence.",
                 "CRITICAL SURGICAL REPAIR RULES (MANDATORY):\n1. You do NOT need >= 90% coverage of a deliverable file before repairing failing tests. Prefer `patch_function` (complete function with signature) or `diff_patch` using `[CONFORMANCE_FILE_SLICE]` and pytest errors. If a prior edit was vetoed as duplicate, widen the target range or replace the full function via `patch_function`.\n2. Only call `read_file_chunk` on an unread line range if a failing test is missing from evidence, and NEVER re-read or search a file/range already in `[READ_OK]` / `[COMPLETED EVIDENCE INDEX]` or vetoed by `[LOOP_VETO]` -- UNLESS modified by a prior patch (`[DIFF_PATCH_OK]`, `[PATCH_FUNCTION_OK]`, `[REPLACE_LINES_OK]`).\n3. Always end your response with a valid JSON action array or tool call.",
+            )
+        } else if strategy == "halt"
+            || strategy.starts_with("halt:")
+            || strategy.starts_with("synthesize_report:")
+        {
+            (
+                "- TOOL ABILITY: Synthesis & completion mode active. Emit `halt` now with an evidence-backed summary in `reasoning` (`read_file_chunk`, `read_file`, and `search_code` must NOT be called).",
+                "CRITICAL COMPLETION RULES (MANDATORY):\n1. Your node's evidence and mutation criteria are already met. Do NOT call `read_file_chunk`, `read_file`, or `search_code`.\n2. Do NOT demand >= 90% line coverage of newly written artifacts.\n3. Emit a JSON array containing a single `halt` action right now (e.g. `[{\"type\":\"halt\",\"reasoning\":\"...\"}]`) summarizing only verified evidence and artifacts from THIS node.",
+            )
+        } else if strategy.starts_with("write_file:")
+            || strategy.starts_with("execute_command:")
+            || strategy.starts_with("run_tests:")
+        {
+            (
+                "- TOOL ABILITY: Execution/artifact mode active. Operationalize `STRATEGY` directly with `write_file`, `execute_command`, or `run_tests`.",
+                "CRITICAL EXECUTION RULES (MANDATORY):\n1. Emit the exact native action required by `STRATEGY` right now (`write_file`, `execute_command`, or `run_tests`).\n2. Do NOT substitute `read_file_chunk` or wait for >= 90% coverage when `STRATEGY` already commands `write_file`, `execute_command`, or `run_tests`.",
             )
         } else {
             (
@@ -1427,6 +1469,7 @@ Examples:
 - write_file:<path> -> emit write_file for that exact path.
 - edit_or_write:<path> -> prefer replace_lines or diff_patch if the file exists; otherwise write_file.
 - surgical_edit:<path> -> emit patch_function (complete function including signature), diff_patch (preferred for small hunks), or replace_lines for that exact path (do NOT use write_file).
+- patch_function:<path>:<fn> -> emit patch_function for that exact path supplying the complete updated function including its `def`/`fn` signature (you may batch additional `patch_function` calls on that same path in the same array to update a called helper/caller or other failing functions together).
 - surgical_edit_or_inspect:<path> -> emit patch_function, diff_patch, or replace_lines for that exact path, or read_file_chunk/search_code only if unread source context is needed (do NOT use write_file).
 - synthesize_report:<path> -> emit the required report action.
 

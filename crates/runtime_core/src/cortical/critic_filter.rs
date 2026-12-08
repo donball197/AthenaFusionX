@@ -170,13 +170,16 @@ impl CorticalLoop {
         }
 
         if filtered_actions.is_empty() {
-            let edit_repeat = vetoed_keys
-                .iter()
-                .any(|k| k.starts_with("replace_lines:") || k.starts_with("diff_patch:"));
+            let patch_fn_repeat =
+                vetoed_keys.iter().any(|k| k.starts_with("patch_function:"));
+            let edit_repeat = patch_fn_repeat
+                || vetoed_keys.iter().any(|k| {
+                    k.starts_with("replace_lines:") || k.starts_with("diff_patch:")
+                });
             let in_conformance_repair =
                 crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
                     .contains("[WRITE_CONFORMANCE_FAILED]");
-            let decay_amount = if edit_repeat && in_conformance_repair { 0.03 } else { 0.20 };
+            let decay_amount = if edit_repeat && in_conformance_repair { 0.10 } else { 0.20 };
             if let Some(h_id) = session.best_hypothesis_id {
                 Self::decay_hypothesis_belief(session, h_id, decay_amount);
                 if let Some(node) = session.graph.nodes.get(&h_id) {
@@ -188,7 +191,12 @@ impl CorticalLoop {
             }
 
             let write_repeat = vetoed_keys.iter().any(|k| k.starts_with("write_file:"));
-            let loop_obs = if edit_repeat {
+            let loop_obs = if patch_fn_repeat {
+                format!(
+                    "[LOOP_VETO] Identical patch_function body already attempted ({}). Do NOT repeat that body or keep editing that stalled symbol; write a genuinely different fix or patch the NEXT failing symbol.",
+                    vetoed_keys.join(", ")
+                )
+            } else if edit_repeat {
                 format!(
                     "[LOOP_VETO] Identical replace_lines/diff_patch already attempted ({}). Change the target line range, fix indentation, or use `diff_patch` -- NEVER repeat the prior edit.",
                     vetoed_keys.join(", ")

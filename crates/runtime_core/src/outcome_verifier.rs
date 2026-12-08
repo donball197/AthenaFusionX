@@ -155,6 +155,8 @@ impl OutcomeVerifier {
                                 || line.starts_with("[WRITE_NOOP]")
                                 || line.starts_with("[DIFF_PATCH_OK]")
                                 || line.starts_with("[REPLACE_LINES_OK]")
+                                || line.starts_with("[PATCH_FUNCTION_OK]")
+                                || line.starts_with("[CONFORMANCE_PASSED]")
                             {
                                 last_ok = Some(offset);
                             } else if line.starts_with("[WRITE_CONFORMANCE_FAILED]")
@@ -503,6 +505,26 @@ mod tests {
         assert!(
             OutcomeVerifier::mission_completion_authorized(evidence_recovered, 1.0, &conditions),
             "fresh WRITE_OK after conformance failure must authorize"
+        );
+
+        // PATCH_FUNCTION_OK after conformance failure stripped WRITE_OK -> blocks while failing,
+        // authorizes once conformance passes.
+        let evidence_patch_fail = concat!(
+            "[PATCH_FUNCTION_OK] glm-5.3-flash-from-scratch/tests/test_vision_unit.py:test_vision_forward\n",
+            ">> [WRITE CONFORMANCE] [WRITE_CONFORMANCE_FAILED] pytest check failed: 1 failed, 63 passed\n",
+        );
+        assert!(
+            !OutcomeVerifier::mission_completion_authorized(evidence_patch_fail, 1.0, &conditions),
+            "WRITE_CONFORMANCE_FAILED after PATCH_FUNCTION_OK must block completion"
+        );
+
+        let evidence_patch_passed = concat!(
+            "[PATCH_FUNCTION_OK] glm-5.3-flash-from-scratch/tests/test_vision_unit.py:test_vision_forward\n",
+            "[CONFORMANCE_PASSED] All conformance and pytest checks PASSED for: glm-5.3-flash-from-scratch/tests/test_vision_unit.py.\n",
+        );
+        assert!(
+            OutcomeVerifier::mission_completion_authorized(evidence_patch_passed, 1.0, &conditions),
+            "PATCH_FUNCTION_OK + CONFORMANCE_PASSED after WRITE_OK strip must satisfy WritePathAcquired"
         );
     }
 
