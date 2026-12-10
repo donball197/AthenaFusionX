@@ -47,7 +47,7 @@ pub fn all_tool_declarations() -> Vec<FunctionDeclaration> {
             &["command", "reasoning"],
             json!({
                 "command": { "type": "string", "description": "The bash command to execute." },
-                "reasoning": { "type": "string", "description": "Why this command is necessary." },
+                "reasoning": { "type": "string", "description": "One concise sentence (under 25 words)." },
             }),
         ),
         FunctionDeclaration::for_action(
@@ -108,7 +108,7 @@ pub fn all_tool_declarations() -> Vec<FunctionDeclaration> {
                 "path": { "type": "string" },
                 "search": { "type": "string", "description": "Exact text snippet to find." },
                 "replace": { "type": "string", "description": "Exact replacement text." },
-                "reasoning": { "type": "string" },
+                "reasoning": { "type": "string", "description": "One concise sentence (under 25 words)." },
             }),
         ),
         FunctionDeclaration::for_action(
@@ -119,7 +119,7 @@ pub fn all_tool_declarations() -> Vec<FunctionDeclaration> {
                 "path": { "type": "string" },
                 "function_name": { "type": "string" },
                 "new_body": { "type": "string", "description": "Complete new function definition." },
-                "reasoning": { "type": "string" },
+                "reasoning": { "type": "string", "description": "One concise sentence (under 25 words)." },
             }),
         ),
         FunctionDeclaration::for_action(
@@ -131,7 +131,7 @@ pub fn all_tool_declarations() -> Vec<FunctionDeclaration> {
                 "start_line": { "type": "integer", "minimum": 1 },
                 "end_line": { "type": "integer", "minimum": 1 },
                 "replacement": { "type": "string", "description": "Content replacing the specified inclusive line range." },
-                "reasoning": { "type": "string", "description": "Why this surgical edit is necessary." },
+                "reasoning": { "type": "string", "description": "One concise sentence (under 25 words)." },
             }),
         ),
         FunctionDeclaration::for_action(
@@ -259,13 +259,7 @@ pub fn tool_declarations_for_strategy(
             "patch_function",
         ])
     } else if strategy.starts_with("patch_function:") {
-        Some(&[
-            "patch_function",
-            "diff_patch",
-            "search_code",
-            "read_file",
-            "read_file_chunk",
-        ])
+        Some(&["patch_function", "diff_patch", "search_code", "read_file", "read_file_chunk"])
     } else if strategy.starts_with("surgical_edit:") {
         Some(&["replace_lines", "diff_patch", "patch_function"])
     } else if strategy.starts_with("edit_or_write:") {
@@ -351,13 +345,8 @@ pub fn parse_tool_call(tool_name: &str, args: &serde_json::Value) -> Result<Agen
                 .unwrap_or_default()
                 .to_string());
         }
-        let val = args.get(field).or_else(|| {
-            if field == "path" {
-                args.get("filepath")
-            } else {
-                None
-            }
-        });
+        let val =
+            args.get(field).or_else(|| if field == "path" { args.get("filepath") } else { None });
         val.and_then(|v| v.as_str())
             .map(|s| s.to_string())
             .ok_or_else(|| format!("Missing or invalid field '{}' in tool call args", field))
@@ -404,9 +393,7 @@ pub fn parse_tool_call(tool_name: &str, args: &serde_json::Value) -> Result<Agen
             reasoning: get_str("reasoning")?,
         }),
         "read_file_chunk" => {
-            let start_line = get_int("start_line")
-                .or_else(|_| get_int("offset"))?
-                .max(1);
+            let start_line = get_int("start_line").or_else(|_| get_int("offset"))?.max(1);
             let get_chunk_len = |field: &str| -> Result<usize, String> {
                 match get_int(field) {
                     Ok(0) => Ok(600),
@@ -415,10 +402,15 @@ pub fn parse_tool_call(tool_name: &str, args: &serde_json::Value) -> Result<Agen
                         let is_non_pos = args.get(field).is_some_and(|v| {
                             v.as_i64().is_some_and(|n| n <= 0)
                                 || v.as_f64().is_some_and(|f| f <= 0.0)
-                                || v.as_str()
-                                    .is_some_and(|s| s.trim().parse::<f64>().is_ok_and(|f| f <= 0.0))
+                                || v.as_str().is_some_and(|s| {
+                                    s.trim().parse::<f64>().is_ok_and(|f| f <= 0.0)
+                                })
                         });
-                        if is_non_pos { Ok(600) } else { Err(e) }
+                        if is_non_pos {
+                            Ok(600)
+                        } else {
+                            Err(e)
+                        }
                     }
                 }
             };
@@ -427,9 +419,7 @@ pub fn parse_tool_call(tool_name: &str, args: &serde_json::Value) -> Result<Agen
             } else if args.get("limit").is_some() {
                 get_chunk_len("limit")?
             } else if args.get("end_line").is_some() {
-                get_int("end_line")?
-                    .saturating_sub(start_line)
-                    .saturating_add(1)
+                get_int("end_line")?.saturating_sub(start_line).saturating_add(1)
             } else {
                 120
             }
@@ -462,10 +452,8 @@ pub fn parse_tool_call(tool_name: &str, args: &serde_json::Value) -> Result<Agen
                     if let Some(obj) = obj_opt {
                         let is_write =
                             obj.get("type").and_then(|v| v.as_str()) == Some("write_file");
-                        let same_path = obj
-                            .get("path")
-                            .and_then(|v| v.as_str())
-                            .is_some_and(|p_val| {
+                        let same_path =
+                            obj.get("path").and_then(|v| v.as_str()).is_some_and(|p_val| {
                                 p_val.trim_start_matches("./") == path.trim_start_matches("./")
                             });
                         if is_write && same_path {
@@ -630,7 +618,11 @@ mod surgical_strategy_tool_tests {
     fn surgical_edit_exposes_only_patch_tools() {
         assert_eq!(
             names(CognitivePhase::Execution, "surgical_edit:pkg/tests/test_module.py"),
-            vec!["diff_patch".to_string(), "patch_function".to_string(), "replace_lines".to_string()]
+            vec![
+                "diff_patch".to_string(),
+                "patch_function".to_string(),
+                "replace_lines".to_string()
+            ]
         );
     }
 
@@ -651,10 +643,7 @@ mod surgical_strategy_tool_tests {
 
     #[test]
     fn surgical_strategies_are_not_forced_to_one_native_tool() {
-        assert_eq!(
-            native_tool_name_for_strategy("surgical_edit:pkg/tests/test_module.py"),
-            None
-        );
+        assert_eq!(native_tool_name_for_strategy("surgical_edit:pkg/tests/test_module.py"), None);
         assert_eq!(
             native_tool_name_for_strategy("surgical_edit_or_inspect:pkg/tests/test_module.py"),
             None

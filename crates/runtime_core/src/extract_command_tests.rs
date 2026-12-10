@@ -92,3 +92,9 @@ fn execute_exactly_cuts_trailing_period_record_clause() {
         Some("cargo check --workspace")
     );
 }
+
+#[test]
+fn command_and_file_evidence_with_backticked_terminator_is_not_a_command() {
+    let o = "Write `/root/athena-research/LIVE_VERIFY.md` with sections `1. Terminal Core Line Counts`, `2. External Code Intelligence Summary`, and `3. Verification Status` citing only verified numbers from command and file evidence, ending with the exact line `END OF REPORT`.";
+    assert_eq!(crate::completion_engine::extract_required_command(o), None);
+}

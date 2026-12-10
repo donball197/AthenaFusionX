@@ -170,22 +170,18 @@ impl MicroAgent {
                 "stream": true
             });
 
-            // Nemotron reasoning is explicitly disabled for concise/structured
-            // runtime calls. Keep this model-specific: other NVIDIA-hosted
-            // models may use different reasoning controls.
-            if model.to_ascii_lowercase().contains("nemotron") {
+            let ml = model.to_ascii_lowercase();
+            if model.starts_with("z-ai/") {
+                p["reasoning_effort"] = json!("low");
+            } else if !is_gemini && !is_reflection {
+                if ml.starts_with("poolside/") {
+                    p["reasoning_effort"] = json!("none");
+                }
                 p["chat_template_kwargs"] = json!({
                     "enable_thinking": false,
-                    "thinking": false,
-                    "force_nonempty_content": true
+                    "clear_thinking": true,
+                    "thinking": false
                 });
-            }
-
-            if model.starts_with("z-ai/") {
-                if let Some(o) = p.as_object_mut() {
-                    o.remove("chat_template_kwargs");
-                }
-                p["reasoning_effort"] = json!("low");
             }
 
             (u, p)

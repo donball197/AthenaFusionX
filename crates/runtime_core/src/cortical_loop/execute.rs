@@ -501,14 +501,21 @@ impl CorticalLoop {
                                 kept_local.push('\n');
                             }
                         }
+                        let prior_oscillations = kept_local
+                            .matches(&format!(
+                                "[DIFF_PATCH_REJECTED] Oscillation detected on `{}`:",
+                                p
+                            ))
+                            .count();
                         session.local_evidence = kept_local;
                         session.local_evidence.push_str(&msg);
                         session.local_evidence.push('\n');
-                        for fn_trim in &osc_patched_fns {
-                            session.local_evidence.push_str(&format!(
-                                "[AST_TARGET_STALLED]:{}:{}\n",
-                                p, fn_trim
-                            ));
+                        if prior_oscillations >= 1 {
+                            for fn_trim in &osc_patched_fns {
+                                session
+                                    .local_evidence
+                                    .push_str(&format!("[AST_TARGET_STALLED]:{}:{}\n", p, fn_trim));
+                            }
                         }
 
                         let mut kept_latest = String::new();
@@ -595,7 +602,7 @@ impl CorticalLoop {
                         {
                             defects.push(format!(
                                 "pytest check failed: {}",
-                                super::strategize::condense_pytest_output(&raw, 6000)
+                                super::strategize::condense_pytest_output(&raw, 16000)
                             ));
                         }
                     }
@@ -779,10 +786,12 @@ impl CorticalLoop {
                         let mut patched_fns: Vec<String> = Vec::new();
                         if !file_wide_edit {
                             for line in latest_evidence.lines() {
-                                if let Some(rest) = line.trim().strip_prefix("[PATCH_FUNCTION_OK]") {
+                                if let Some(rest) = line.trim().strip_prefix("[PATCH_FUNCTION_OK]")
+                                {
                                     if let Some((p_part, fn_part)) = rest.trim().rsplit_once(':') {
                                         let p_trim = p_part.trim().trim_start_matches("./");
-                                        let fn_trim = fn_part.split_whitespace().next().unwrap_or("").trim();
+                                        let fn_trim =
+                                            fn_part.split_whitespace().next().unwrap_or("").trim();
                                         if (p_trim == norm_part || p_part.trim() == path_part)
                                             && !fn_trim.is_empty()
                                             && !patched_fns.iter().any(|x| x == fn_trim)
@@ -807,10 +816,9 @@ impl CorticalLoop {
                         }
                     }
                     for fn_trim in &idempotent_fns {
-                        session.local_evidence.push_str(&format!(
-                            "[AST_TARGET_STALLED]:{}:{}\n",
-                            path_part, fn_trim
-                        ));
+                        session
+                            .local_evidence
+                            .push_str(&format!("[AST_TARGET_STALLED]:{}:{}\n", path_part, fn_trim));
                     }
                 }
                 if !slice_blocks.is_empty() {
@@ -889,7 +897,11 @@ impl CorticalLoop {
                             if let Some(rest) = line.split("failing now:").nth(1) {
                                 let part = rest.split(';').next().unwrap_or("").trim();
                                 if !part.is_empty() && part != "none" {
-                                    before_failing = part.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                                    before_failing = part
+                                        .split(',')
+                                        .map(|s| s.trim().to_string())
+                                        .filter(|s| !s.is_empty())
+                                        .collect();
                                 }
                             }
                         }
@@ -958,11 +970,21 @@ impl CorticalLoop {
                     session.local_evidence = collapsed;
                     if !before_failing.is_empty() {
                         let fixed: Vec<String> = before_failing
-                            .iter().filter(|b| !now_failing.contains(b)).cloned().collect();
+                            .iter()
+                            .filter(|b| !now_failing.contains(b))
+                            .cloned()
+                            .collect();
                         let broken: Vec<String> = now_failing
-                            .iter().filter(|n| !before_failing.contains(n)).cloned().collect();
+                            .iter()
+                            .filter(|n| !before_failing.contains(n))
+                            .cloned()
+                            .collect();
                         let show = |v: &Vec<String>| {
-                            if v.is_empty() { "none".to_string() } else { v.join(", ") }
+                            if v.is_empty() {
+                                "none".to_string()
+                            } else {
+                                v.join(", ")
+                            }
                         };
                         let had_mutation = latest_evidence.contains("[WRITE_OK]")
                             || latest_evidence.contains("[PATCH_FUNCTION_OK]")
@@ -973,7 +995,9 @@ impl CorticalLoop {
                                 let mut out = String::with_capacity(s.len());
                                 let mut in_num = false;
                                 for ch in s.chars() {
-                                    if ch.is_ascii_digit() || (in_num && matches!(ch, '.' | 'e' | 'E' | '+' | '-')) {
+                                    if ch.is_ascii_digit()
+                                        || (in_num && matches!(ch, '.' | 'e' | 'E' | '+' | '-'))
+                                    {
                                         if !in_num {
                                             out.push('#');
                                             in_num = true;
@@ -1005,7 +1029,8 @@ impl CorticalLoop {
                                     pe
                                 ),
                             };
-                            sites_txt.push_str(&format!("- {} @ {} :: {} [{}]\n", name, loc, err, tag));
+                            sites_txt
+                                .push_str(&format!("- {} @ {} :: {} [{}]\n", name, loc, err, tag));
                         }
                         session.local_evidence.push_str(&format!(
                             "[CONFORMANCE_PROGRESS] fixed since: {}; newly broken: {}. Fix ONLY the failing assertions listed below (the first failing assertion of each test); do not re-edit lines that now pass.\n{}",
@@ -1104,7 +1129,8 @@ impl CorticalLoop {
                     .filter(|p| p.ends_with(".py"))
                     .map(|s| s.as_str())
                     .collect();
-                let next_cmd = session.contract.conditions.iter().find_map(|c| match c {
+                let next_cmd = session.contract.conditions.iter().find_map(|c| {
+                    match c {
                     crate::completion_engine::CompletionCondition::CommandExecutionVerified {
                         command,
                     }
@@ -1118,6 +1144,7 @@ impl CorticalLoop {
                         Some(command.clone())
                     }
                     _ => None,
+                }
                 });
                 let next_instruction = match next_cmd {
                     Some(cmd) => format!(
@@ -1296,11 +1323,7 @@ mod conformance_oscillation_tests {
 }
 
 fn sanitize_single_line(s: &str, max_chars: usize) -> String {
-    let collapsed = s
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace(']', ")");
+    let collapsed = s.split_whitespace().collect::<Vec<_>>().join(" ").replace(']', ")");
     collapsed.chars().take(max_chars).collect()
 }
 
@@ -1332,10 +1355,8 @@ fn summarize_conf_reason(details: &str) -> String {
             assertion_or_err = Some(t.to_string());
         }
         if let Some(pos) = t.find(".py:") {
-            let start = t[..pos]
-                .rfind(|c: char| c.is_whitespace() || c == '"')
-                .map(|i| i + 1)
-                .unwrap_or(0);
+            let start =
+                t[..pos].rfind(|c: char| c.is_whitespace() || c == '"').map(|i| i + 1).unwrap_or(0);
             let after = &t[pos + 4..];
             let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
             if !digits.is_empty() {
@@ -1357,12 +1378,7 @@ fn summarize_conf_reason(details: &str) -> String {
     if !parts.is_empty() {
         return sanitize_single_line(&parts.join(" | "), 240);
     }
-    let fallback = details
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or(details);
+    let fallback = details.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or(details);
     sanitize_single_line(fallback, 240)
 }
 
@@ -1410,9 +1426,8 @@ fn format_range_with_header_and_hit(
         }
         return out;
     }
-    let hit0 = hit_line_1based
-        .and_then(|ln| ln.checked_sub(1))
-        .filter(|&i| i >= start && i < end_idx);
+    let hit0 =
+        hit_line_1based.and_then(|ln| ln.checked_sub(1)).filter(|&i| i >= start && i < end_idx);
     let head_end = (def_idx + 14).min(end_idx);
     for idx in start..head_end {
         let mark = if hit_line_1based == Some(idx + 1) { ">" } else { " " };
@@ -1439,10 +1454,7 @@ fn extract_enclosing_failing_tests(content: &str, details: &str, path: &str) -> 
     if lines.is_empty() {
         return String::new();
     }
-    let basename = std::path::Path::new(path)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or(path);
+    let basename = std::path::Path::new(path).file_name().and_then(|s| s.to_str()).unwrap_or(path);
 
     let mut test_names: Vec<String> = Vec::new();
     let mut seen_names: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -1539,19 +1551,78 @@ fn extract_enclosing_failing_tests(content: &str, details: &str, path: &str) -> 
 fn collect_python_call_and_fixture_names(text: &str) -> std::collections::BTreeSet<String> {
     let mut names = std::collections::BTreeSet::new();
     let skip_calls: std::collections::HashSet<&'static str> = [
-        "def", "if", "elif", "for", "while", "with", "assert", "return", "print", "len", "range",
-        "enumerate", "zip", "isinstance", "hasattr", "getattr", "list", "dict", "set", "tuple",
-        "int", "float", "str", "bool", "min", "max", "sum", "abs", "all", "any", "sorted",
-        "super", "type", "raises", "parametrize", "usefixtures", "fixture", "mark",
-        "manual_seed", "no_grad", "randn", "zeros", "ones", "full", "empty", "tensor", "arange",
-        "cat", "allclose", "equal", "cross_entropy", "silu", "gelu", "softmax", "layer_norm",
-        "conv2d", "rsqrt",
+        "def",
+        "if",
+        "elif",
+        "for",
+        "while",
+        "with",
+        "assert",
+        "return",
+        "print",
+        "len",
+        "range",
+        "enumerate",
+        "zip",
+        "isinstance",
+        "hasattr",
+        "getattr",
+        "list",
+        "dict",
+        "set",
+        "tuple",
+        "int",
+        "float",
+        "str",
+        "bool",
+        "min",
+        "max",
+        "sum",
+        "abs",
+        "all",
+        "any",
+        "sorted",
+        "super",
+        "type",
+        "raises",
+        "parametrize",
+        "usefixtures",
+        "fixture",
+        "mark",
+        "manual_seed",
+        "no_grad",
+        "randn",
+        "zeros",
+        "ones",
+        "full",
+        "empty",
+        "tensor",
+        "arange",
+        "cat",
+        "allclose",
+        "equal",
+        "cross_entropy",
+        "silu",
+        "gelu",
+        "softmax",
+        "layer_norm",
+        "conv2d",
+        "rsqrt",
     ]
     .into_iter()
     .collect();
     let skip_fixtures: std::collections::HashSet<&'static str> = [
-        "self", "cls", "tmp_path", "tmpdir", "monkeypatch", "capsys", "capfd", "caplog",
-        "request", "recwarn", "pytestconfig",
+        "self",
+        "cls",
+        "tmp_path",
+        "tmpdir",
+        "monkeypatch",
+        "capsys",
+        "capfd",
+        "caplog",
+        "request",
+        "recwarn",
+        "pytestconfig",
     ]
     .into_iter()
     .collect();
@@ -1744,10 +1815,8 @@ fn extract_traceback_source_slices(details: &str, test_path: &str) -> Vec<String
                 .map(|i| i + 1)
                 .unwrap_or(0);
             let fpath = &t[start..py_end];
-            let digits: String = t[py_end + 1..]
-                .chars()
-                .take_while(|c| c.is_ascii_digit())
-                .collect();
+            let digits: String =
+                t[py_end + 1..].chars().take_while(|c| c.is_ascii_digit()).collect();
             if let Ok(ln) = digits.parse::<usize>() {
                 if let Some(resolved) = resolve_traceback_path(fpath, test_path) {
                     let rstr = resolved.to_string_lossy();
@@ -1799,11 +1868,8 @@ fn enrich_conformance_slice_with_context(
 ) -> String {
     let mut parts: Vec<String> = Vec::new();
     let multi_test_slice = extract_enclosing_failing_tests(disk_content, details, path);
-    let primary_slice = if !multi_test_slice.is_empty() {
-        multi_test_slice
-    } else {
-        base_slice.to_string()
-    };
+    let primary_slice =
+        if !multi_test_slice.is_empty() { multi_test_slice } else { base_slice.to_string() };
     if path.ends_with(".py") && !primary_slice.contains("   1 | ") {
         let mut header_end = 0usize;
         let all_lines: Vec<&str> = disk_content.lines().collect();
@@ -1854,10 +1920,7 @@ fn enrich_conformance_slice_with_context(
 
     // Also inspect sibling/parent conftest.py for unresolved fixture parameters.
     let test_p = std::path::Path::new(path);
-    for dir in [test_p.parent(), test_p.parent().and_then(|d| d.parent())]
-        .into_iter()
-        .flatten()
-    {
+    for dir in [test_p.parent(), test_p.parent().and_then(|d| d.parent())].into_iter().flatten() {
         let conftest = dir.join("conftest.py");
         if conftest.is_file() {
             if let Ok(cf_src) = std::fs::read_to_string(&conftest) {
@@ -1907,23 +1970,34 @@ glm53_flash/vision.py:330: ValueError
     #[test]
     fn enclosing_failing_tests_brackets_long_functions_and_multi_failures() {
         let mut src = String::new();
-        src.push_str("def _helper_cfg():
+        src.push_str(
+            "def _helper_cfg():
     return 16
 
-");
-        src.push_str("def test_one():
+",
+        );
+        src.push_str(
+            "def test_one():
     cfg = _helper_cfg()
-");
+",
+        );
         for i in 0..90 {
-            src.push_str(&format!("    v_{} = {}
-", i, i));
+            src.push_str(&format!(
+                "    v_{} = {}
+",
+                i, i
+            ));
         }
-        src.push_str("    assert cfg == 999
+        src.push_str(
+            "    assert cfg == 999
 
-");
-        src.push_str("def test_two():
+",
+        );
+        src.push_str(
+            "def test_two():
     assert False
-");
+",
+        );
 
         let details = "FAILED tests/test_u.py::test_one - AssertionError
 FAILED tests/test_u.py::test_two - AssertionError
@@ -1941,10 +2015,7 @@ tests/test_u.py:99: AssertionError
 
     #[test]
     fn traceback_source_slices_resolves_imported_module_relative_to_test_root() {
-        let dir = std::env::temp_dir().join(format!(
-            "athena_tb_slice_test_{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("athena_tb_slice_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("pkg")).unwrap();
         std::fs::create_dir_all(dir.join("tests")).unwrap();
@@ -1957,9 +2028,13 @@ line4 = 4
 ",
         )
         .unwrap();
-        std::fs::write(dir.join("tests/test_u.py"), "def test_x():
+        std::fs::write(
+            dir.join("tests/test_u.py"),
+            "def test_x():
     pass
-").unwrap();
+",
+        )
+        .unwrap();
 
         let details = "pkg/vision.py:3: ValueError: bad shape
 ";

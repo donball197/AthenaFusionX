@@ -86,19 +86,30 @@ async fn main() {
         println!(">> [CLOUD ROUTE] NEXUS_CACHE_DIR not set. Dispatching to API Gateway...");
 
         let cascade_env = if tier == "heavy" {
-            env::var("NEXUS_HEAVY_CASCADE").unwrap_or_else(|_| {
-                env::var("NEXUS_HEAVY_MODEL").unwrap_or_else(|_| "gemini-2.5-pro".to_string())
-            })
+            env::var("NEXUS_HEAVY_CASCADE")
+                .or_else(|_| env::var("NEXUS_HEAVY_MODEL"))
+                .unwrap_or_default()
         } else {
-            env::var("NEXUS_LIGHT_CASCADE").unwrap_or_else(|_| {
-                env::var("NEXUS_LIGHT_MODEL").unwrap_or_else(|_| {
-                    env::var("NEXUS_PLANNER_MODEL")
-                        .unwrap_or_else(|_| "gemini-3.5-flash-lite".to_string())
-                })
-            })
+            env::var("NEXUS_LIGHT_CASCADE")
+                .or_else(|_| env::var("NEXUS_LIGHT_MODEL"))
+                .or_else(|_| env::var("NEXUS_PLANNER_MODEL"))
+                .unwrap_or_default()
         };
 
-        let cascade: Vec<String> = cascade_env.split(',').map(|s| s.trim().to_string()).collect();
+        let cascade: Vec<String> = cascade_env
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if cascade.is_empty() {
+            eprintln!(
+                ">> [CONFIG ERROR] No {} models configured -- set NEXUS_{}_MODEL / NEXUS_{}_CASCADE in .env.",
+                tier,
+                if tier == "heavy" { "HEAVY" } else { "LIGHT" },
+                if tier == "heavy" { "HEAVY" } else { "LIGHT" }
+            );
+            std::process::exit(1);
+        }
 
         let workspace_root =
             env::var("NEXUS_WORKSPACE_ROOT").map(std::path::PathBuf::from).unwrap_or_else(|_| {

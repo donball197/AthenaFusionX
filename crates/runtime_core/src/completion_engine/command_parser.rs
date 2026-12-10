@@ -23,12 +23,28 @@ pub(crate) fn extract_required_command(objective: &str) -> Option<String> {
         // 1. Backtick-delimited command on the same line/clause as "command".
         if let Some(start) = after.find('`') {
             let between = &after[..start];
-            if between.chars().count() <= 100 && !between.contains(". ") && !between.contains('\n')
+            let between_lower = between.to_ascii_lowercase();
+            let passive_noun = between_lower.starts_with(" and ")
+                || between_lower.starts_with(" or ")
+                || between_lower.starts_with(" evidence")
+                || between_lower.starts_with(" output")
+                || between_lower.starts_with(" result")
+                || between_lower.contains("exact line")
+                || between_lower.contains("terminator");
+            if !passive_noun
+                && between.chars().count() <= 100
+                && !between.contains(". ")
+                && !between.contains(", ")
+                && !between.contains("; ")
+                && !between.contains('\n')
             {
                 let remainder = &after[start + 1..];
                 if let Some(close) = remainder.find('`') {
                     let command = remainder[..close].trim();
-                    if !command.is_empty() {
+                    let all_caps_prose = command.contains(' ')
+                        && command.chars().all(|c| !c.is_ascii_lowercase())
+                        && !command.contains(['=', '/', '-', ';', '|', '&']);
+                    if !command.is_empty() && !all_caps_prose {
                         return Some(command.to_string());
                     }
                 }

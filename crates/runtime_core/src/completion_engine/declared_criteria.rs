@@ -97,6 +97,16 @@ pub(super) fn detect_read_only(text: &str) -> bool {
     PHRASES.iter().any(|p| lower.contains(p))
 }
 
+pub(super) fn is_code_or_test_source_path(path: &str) -> bool {
+    let p = path.trim().trim_matches('`').trim_matches('"').to_ascii_lowercase();
+    [
+        ".rs", ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".c", ".cc", ".cpp",
+        ".cxx", ".h", ".hpp", ".java", ".kt", ".swift", ".rb", ".sh",
+    ]
+    .iter()
+    .any(|ext| p.ends_with(ext))
+}
+
 pub(super) fn declared_criteria_contract(
     node_id: &str,
     criteria_text: &str,
@@ -112,7 +122,7 @@ pub(super) fn declared_criteria_contract(
     }
 
     for path in extract_all_named_targets(criteria_text, "WRITE_OK:") {
-        if read_only && path.trim().ends_with(".rs") {
+        if read_only && is_code_or_test_source_path(&path) {
             continue;
         }
         conditions.push(CompletionCondition::WritePathAcquired { path: path.clone() });
@@ -206,7 +216,16 @@ pub(super) fn declared_criteria_contract(
         }
     }
 
-    if has_declared_bare_marker(criteria_text, "CMD_OK", has_criteria_header) {
+    let named_cmds = if has_criteria_header {
+        extract_all_named_targets(criteria_text, "CMD_OK:")
+    } else {
+        Vec::new()
+    };
+    if !named_cmds.is_empty() {
+        for command in named_cmds {
+            conditions.push(CompletionCondition::CommandExecutionVerified { command });
+        }
+    } else if has_declared_bare_marker(criteria_text, "CMD_OK", has_criteria_header) {
         if let Some(command) = extract_required_command(full_text) {
             conditions.push(CompletionCondition::CommandExecutionVerified { command });
         } else {

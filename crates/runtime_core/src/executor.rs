@@ -251,6 +251,49 @@ fn resolve_workspace_root() -> Result<PathBuf> {
         .map_err(|e| anyhow!("PATH_TRAVERSAL_DENIED: could not resolve workspace root ({})", e))
 }
 
+fn authorized_external_roots() -> Vec<PathBuf> {
+    let mut raw_roots = vec![PathBuf::from("/root/athena-research")];
+    if let Ok(extra) = std::env::var("NEXUS_EXTRA_ALLOWED_ROOTS") {
+        for entry in extra.split(':').filter(|s| !s.trim().is_empty()) {
+            raw_roots.push(PathBuf::from(entry.trim()));
+        }
+    }
+    raw_roots
+        .into_iter()
+        .map(|r| canonicalize_or_parent(&r).unwrap_or_else(|_| normalize_lexically(&r)))
+        .collect()
+}
+
+fn is_authorized_path_with_roots(
+    workspace_root: &Path,
+    resolved: &Path,
+    raw: &Path,
+    extra_roots: &[PathBuf],
+) -> bool {
+    if resolved.starts_with(workspace_root) {
+        return true;
+    }
+    if !raw.is_absolute() || raw.components().any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return false;
+    }
+    extra_roots.iter().any(|root| resolved.starts_with(root))
+}
+
+fn is_authorized_path(workspace_root: &Path, resolved: &Path, raw: &Path) -> bool {
+    is_authorized_path_with_roots(workspace_root, resolved, raw, &authorized_external_roots())
+}
+
+pub(crate) fn is_authorized_external_path_str(path: &str) -> bool {
+    let raw = Path::new(path.trim());
+    if !raw.is_absolute() || raw.components().any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return false;
+    }
+    let resolved = canonicalize_or_parent(raw).unwrap_or_else(|_| normalize_lexically(raw));
+    authorized_external_roots().iter().any(|root| resolved.starts_with(root))
+}
+
 pub(crate) fn resolve_write_path_in(workspace_root: &Path, path: &str) -> Result<PathBuf> {
     if path.chars().any(|c| c.is_control()) {
         return Err(anyhow!("PATH_TRAVERSAL_DENIED: control characters in path"));
@@ -260,7 +303,7 @@ pub(crate) fn resolve_write_path_in(workspace_root: &Path, path: &str) -> Result
         if raw_path.is_absolute() { raw_path.to_path_buf() } else { workspace_root.join(raw_path) };
     let safe_path =
         canonicalize_or_parent(&target).map_err(|_| anyhow!("PATH_TRAVERSAL_DENIED: {}", path))?;
-    if !safe_path.starts_with(workspace_root) {
+    if !is_authorized_path(workspace_root, &safe_path, raw_path) {
         return Err(anyhow!("PATH_TRAVERSAL_DENIED: {} resolves outside the workspace root", path));
     }
     Ok(safe_path)
@@ -305,7 +348,7 @@ pub(crate) fn sanitize_in(workspace_root: &Path, path: &str) -> Result<PathBuf> 
 
     let resolved_target =
         canonicalize_or_parent(&target).map_err(|_| anyhow!("PATH_TRAVERSAL_DENIED: {}", path))?;
-    if !resolved_target.starts_with(workspace_root) {
+    if !is_authorized_path(workspace_root, &resolved_target, p) {
         return Err(anyhow!("PATH_TRAVERSAL_DENIED: {} resolves outside the workspace root", path));
     }
 
@@ -350,7 +393,7 @@ pub(crate) fn sanitize_in(workspace_root: &Path, path: &str) -> Result<PathBuf> 
     let canonical =
         std::fs::canonicalize(&chosen).map_err(|_| anyhow!("PATH_TRAVERSAL_DENIED: {}", path))?;
 
-    if !canonical.starts_with(workspace_root) {
+    if !is_authorized_path(workspace_root, &canonical, p) {
         return Err(anyhow!("PATH_TRAVERSAL_DENIED: {} resolves outside the workspace root", path));
     }
 
@@ -595,15 +638,20 @@ impl RoboticExecutor {
 
                 let mut stdout_trunc = stdout;
                 let mut stderr_trunc = stderr;
-                if stdout_trunc.chars().count() > 12000 {
-                    let safe_head: String = stdout_trunc.chars().take(12000).collect();
-                    stdout_trunc =
-                        format!("{}\n...[STDOUT TRUNCATED: OUTPUT TOO LARGE]", safe_head);
+                let stdout_len = stdout_trunc.chars().count();
+                if stdout_len > 28000 {
+                    let safe_head: String = stdout_trunc.chars().take(14000).collect();
+                    let safe_tail: String =
+                        stdout_trunc.chars().skip(stdout_len.saturating_sub(14000)).collect();
+                    stdout_trunc = format!(
+                        "{}\n...[STDOUT MIDDLE TRUNCATED ({} chars total)]...\n{}",
+                        safe_head, stdout_len, safe_tail
+                    );
                 }
-                if stderr_trunc.chars().count() > 1500 {
+                if stderr_trunc.chars().count() > 4000 {
                     let total_chars = stderr_trunc.chars().count();
                     let safe_tail: String =
-                        stderr_trunc.chars().skip(total_chars.saturating_sub(1500)).collect();
+                        stderr_trunc.chars().skip(total_chars.saturating_sub(4000)).collect();
                     stderr_trunc = format!("[... TRUNCATED TO SAVE TOKENS ...]\n{}", safe_tail);
                 }
 
@@ -1108,9 +1156,8 @@ impl RoboticExecutor {
                     if let Some(err) = py_err {
                         let lo = start_idx.saturating_sub(4);
                         let hi = std::cmp::min(end_idx_actual + 4, lines.len());
-                        let ctx: Vec<String> = (lo..hi)
-                            .map(|i| format!("{:>5}| {}", i + 1, lines[i]))
-                            .collect();
+                        let ctx: Vec<String> =
+                            (lo..hi).map(|i| format!("{:>5}| {}", i + 1, lines[i])).collect();
                         return Ok(format!(
                             "[REPLACE_LINES_REJECTED] {} lines {}-{} NOT applied (file unchanged): result would not parse as Python: {}\nCurrent file lines {}-{} (exact; any earlier edit shifts numbers):\n{}",
                             path, start_line, end_line, err, lo + 1, hi, ctx.join("\n")
@@ -1194,11 +1241,8 @@ impl RoboticExecutor {
                 let patched = match crate::diff::DiffEngine::apply(&original, &search, &replace) {
                     Ok(p) => p,
                     Err(e) => {
-                        let search_lines: Vec<&str> = search
-                            .lines()
-                            .map(|l| l.trim())
-                            .filter(|l| !l.is_empty())
-                            .collect();
+                        let search_lines: Vec<&str> =
+                            search.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
                         let source_lines: Vec<&str> = original.lines().collect();
                         let mut ctx = String::new();
                         let win_len = search_lines.len().max(1);
@@ -1727,6 +1771,32 @@ mod path_containment_tests {
         let ok = resolve_write_path_in(&root, "nested/deliverable.md").unwrap();
         assert_eq!(ok, root.join("nested/deliverable.md"));
     }
+
+    #[test]
+    fn authorized_external_research_root_allows_absolute_non_traversing_paths() {
+        let dir = tempfile::tempdir().expect("workspace");
+        let research = tempfile::tempdir().expect("research");
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let research_root = std::fs::canonicalize(research.path()).unwrap();
+        let extra = vec![research_root.clone()];
+
+        let report = research_root.join("REPORT.md");
+        assert!(super::is_authorized_path_with_roots(&root, &report, &report, &extra));
+
+        let with_parent = research_root.join("../etc/passwd");
+        assert!(!super::is_authorized_path_with_roots(
+            &root,
+            std::path::Path::new("/etc/passwd"),
+            &with_parent,
+            &extra
+        ));
+        assert!(!super::is_authorized_path_with_roots(
+            &root,
+            &report,
+            std::path::Path::new("../research/REPORT.md"),
+            &extra
+        ));
+    }
 }
 
 #[cfg(test)]
@@ -1750,7 +1820,6 @@ mod marker_hygiene_tests {
         assert!(!write_target_is_fresh(&name, future));
     }
 }
-
 
 /// Returns the syntax error text if `code` does not parse as Python.
 /// Returns None when it parses, or when python3 cannot be run (gate disabled).
@@ -1785,8 +1854,12 @@ mod edit_gate_tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         assert!(rt.block_on(super::py_syntax_error_for_edit("def broken(: pass\n")).is_some());
         assert!(rt
-            .block_on(super::py_syntax_error_for_edit("x = 1\nfrom __future__ import annotations\n"))
+            .block_on(super::py_syntax_error_for_edit(
+                "x = 1\nfrom __future__ import annotations\n"
+            ))
             .is_some());
-        assert!(rt.block_on(super::py_syntax_error_for_edit("def ok():\n    return 1\n")).is_none());
+        assert!(rt
+            .block_on(super::py_syntax_error_for_edit("def ok():\n    return 1\n"))
+            .is_none());
     }
 }

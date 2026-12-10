@@ -480,9 +480,7 @@ pub(crate) fn python_test_reference_defects(
     while idx < lines.len() {
         let raw = lines[idx];
         let ts = raw.trim_start();
-        let after = ts
-            .strip_prefix("def ")
-            .or_else(|| ts.strip_prefix("async def "));
+        let after = ts.strip_prefix("def ").or_else(|| ts.strip_prefix("async def "));
         if let Some(rest) = after {
             let name = rest.split('(').next().unwrap_or("").trim();
             if name.starts_with("_ref") || name.starts_with("_reference") {
@@ -552,11 +550,36 @@ pub(crate) fn python_test_reference_defects(
 
                 let body_joined = body_lines.join("\n");
                 let has_math_or_weights = [
-                    ".weight", ".bias", "@", "torch.", "F.", "nn.functional.",
-                    "math.", "np.", "numpy.", "matmul", "bmm", "einsum",
-                    "for ", "range(", "sum(", ".rsqrt", ".softmax", ".silu",
-                    ".gelu", ".sigmoid", ".tanh", ".mean(", ".sum(", ".pow(",
-                    ".sqrt(", " + ", " - ", " * ", " / ", "_ref",
+                    ".weight",
+                    ".bias",
+                    "@",
+                    "torch.",
+                    "F.",
+                    "nn.functional.",
+                    "math.",
+                    "np.",
+                    "numpy.",
+                    "matmul",
+                    "bmm",
+                    "einsum",
+                    "for ",
+                    "range(",
+                    "sum(",
+                    ".rsqrt",
+                    ".softmax",
+                    ".silu",
+                    ".gelu",
+                    ".sigmoid",
+                    ".tanh",
+                    ".mean(",
+                    ".sum(",
+                    ".pow(",
+                    ".sqrt(",
+                    " + ",
+                    " - ",
+                    " * ",
+                    " / ",
+                    "_ref",
                 ]
                 .iter()
                 .any(|tok| body_joined.contains(tok));
@@ -631,6 +654,23 @@ pub(crate) fn python_test_reference_defects(
             ref_names.join(", "),
             tests_using_ref
         ));
+    }
+
+    for (ln_idx, raw_line) in lines.iter().enumerate() {
+        let lt = raw_line.trim();
+        if lt.starts_with('#') {
+            continue;
+        }
+        if lt.contains("type(")
+            && lt.contains("(),")
+            && (lt.contains("lambda ") || lt.contains("torch.randn"))
+        {
+            defects.push(format!(
+                "line {} constructs an ad-hoc `type(..., (), ...)` mock stub with `lambda`/`torch.randn`; instantiate the real model class (e.g. `GLM53FlashFromScratch(ModelConfig(...))`) with `.eval()` and `torch.no_grad()` instead",
+                ln_idx + 1
+            ));
+            break;
+        }
     }
 
     defects

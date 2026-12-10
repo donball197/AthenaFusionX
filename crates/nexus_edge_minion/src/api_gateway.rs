@@ -219,11 +219,14 @@ fn parse_text_tool_calls(text: &str) -> Vec<(String, String)> {
     while let Some(pos) = remaining.find(">>>") {
         let after = &remaining[pos + 3..];
         // Extract tool name: up to the first < or whitespace or newline
-        let name_end = after
-            .find(|c: char| c == '<' || c.is_whitespace())
-            .unwrap_or(after.len());
+        let name_end = after.find(|c: char| c == '<' || c.is_whitespace()).unwrap_or(after.len());
         let tool_name = after[..name_end].trim().to_string();
-        if tool_name.is_empty() || !matches!(tool_name.as_str(), "write_file" | "replace_lines" | "list_dir" | "read_file") {
+        if tool_name.is_empty()
+            || !matches!(
+                tool_name.as_str(),
+                "write_file" | "replace_lines" | "list_dir" | "read_file"
+            )
+        {
             remaining = after;
             continue;
         }
@@ -260,7 +263,11 @@ fn parse_text_tool_calls(text: &str) -> Vec<(String, String)> {
         }
         if !args.is_empty() {
             calls.push((tool_name.clone(), serde_json::Value::Object(args).to_string()));
-            eprintln!("  -> [TEXT TOOL CALL] {}({} args)", tool_name, calls.last().unwrap().1.len());
+            eprintln!(
+                "  -> [TEXT TOOL CALL] {}({} args)",
+                tool_name,
+                calls.last().unwrap().1.len()
+            );
         }
         // Advance past the current tool call block
         remaining = if scan.is_empty() { &after[after.len().saturating_sub(1)..] } else { scan };

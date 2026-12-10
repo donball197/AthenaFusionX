@@ -577,8 +577,13 @@ impl PolyglotScanner {
             let tree = {
                 let mut parser = Parser::new();
                 let l = file_lang.tree_sitter_language_for_path(path);
-                if parser.set_language(&l).is_err() { continue; }
-                match parser.parse(content, None) { Some(t) => t, None => continue }
+                if parser.set_language(&l).is_err() {
+                    continue;
+                }
+                match parser.parse(content, None) {
+                    Some(t) => t,
+                    None => continue,
+                }
             };
             let is_tsx = *file_lang == SupportedLanguage::TypeScript
                 && path.extension().and_then(|s| s.to_str()) == Some("tsx");
@@ -679,7 +684,9 @@ impl PolyglotScanner {
         let tree = parser
             .parse(source, None)
             .ok_or_else(|| anyhow!("Tree-sitter parse failure for {:?}", path))?;
-        Self::parse_security_with_callgraph(path, source, &tree, lang, query, rule_id, severity, None)
+        Self::parse_security_with_callgraph(
+            path, source, &tree, lang, query, rule_id, severity, None,
+        )
     }
 
     fn parse_security_with_callgraph(

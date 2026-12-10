@@ -33,11 +33,9 @@ pub(super) fn compute_read_only(scopes: &MissionScopes<'_>, objective: &str) -> 
     let declared_source_mutation = scopes.criteria.contains("PATCH_FUNCTION_OK:")
         || scopes.criteria.contains("DIFF_PATCH_OK:")
         || scopes.criteria.contains("REPLACE_LINES_OK:")
-        || scopes.criteria.lines().any(|l| {
-            let t = l.trim_start();
-            t.starts_with("WRITE_OK:")
-                && t.strip_prefix("WRITE_OK:").map(|p| p.trim().ends_with(".rs")).unwrap_or(false)
-        });
+        || extract_all_named_targets(scopes.criteria, "WRITE_OK:")
+            .iter()
+            .any(|p| super::declared_criteria::is_code_or_test_source_path(p));
     !declared_source_mutation
         && (detect_read_only(objective)
             || detect_read_only(scopes.root_directive)

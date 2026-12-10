@@ -109,6 +109,6 @@ mod write_noop_tests;
 pub mod episodic;
 pub mod journal;
 
+pub mod autofix;
 #[cfg(test)]
 mod report_readonly_dryrun;
-pub mod autofix;

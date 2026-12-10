@@ -204,6 +204,10 @@ impl Verifier {
             } else if let Some(path) = criterion.strip_prefix("WRITE_OK:") {
                 let target = path.trim();
                 crate::evidence_markers::write_path_satisfied(evidence, target)
+            } else if let Some(cmd) =
+                criterion.strip_prefix("CMD_OK:").or_else(|| criterion.strip_prefix("COMMAND_OK:"))
+            {
+                Self::command_ok_for(evidence, cmd.trim())
             } else if criterion == "CMD_OK" {
                 // A bare [CMD_OK] substring is not proof of success. The
                 // verifier must require the marker on its own line followed
@@ -580,6 +584,19 @@ mod tests {
         let bad = "[READ_CHUNK_OK] File: x.rs | Lines 1-50 of 200\nCONTENT:\nfn a() {}\n[HALT] see lines 120-180.\n";
         assert!(matches!(
             Verifier::verify_contract("audit", bad, &criteria),
+            VerificationResult::Retry(_)
+        ));
+    }
+
+    #[test]
+    fn named_cmd_ok_criterion_verifies_exact_command() {
+        let criteria = vec!["CMD_OK: git --version".to_string()];
+        let ok = "[CMD_OK] Command: git --version\nStatus: exit status: 0\nSTDOUT:\ngit version 2.47.3\n";
+        assert_eq!(Verifier::verify_contract("task_1", ok, &criteria), VerificationResult::Success);
+
+        let wrong = "[CMD_OK] Command: ls -la\nStatus: exit status: 0\n";
+        assert!(matches!(
+            Verifier::verify_contract("task_1", wrong, &criteria),
             VerificationResult::Retry(_)
         ));
     }

@@ -149,19 +149,18 @@ impl UniversalProvider {
                 });
 
                 if kind == ProviderKind::Nvidia {
-                    payload["chat_template_kwargs"] = json!({
-                        "enable_thinking": false,
-                        "thinking": false,
-                        "force_nonempty_content": true
-                    });
-                }
-
-                if kind == ProviderKind::Nvidia && model.starts_with("z-ai/") {
-                    // GLM on NIM ignores chat_template_kwargs; it uses a top-level field.
-                    if let Some(o) = payload.as_object_mut() {
-                        o.remove("chat_template_kwargs");
+                    if model.starts_with("z-ai/") {
+                        payload["reasoning_effort"] = json!("low");
+                    } else {
+                        if model.to_ascii_lowercase().starts_with("poolside/") {
+                            payload["reasoning_effort"] = json!("none");
+                        }
+                        payload["chat_template_kwargs"] = json!({
+                            "enable_thinking": false,
+                            "clear_thinking": true,
+                            "thinking": false
+                        });
                     }
-                    payload["reasoning_effort"] = json!("low");
                 }
 
                 let auth_key = env::var("OPENAI_API_KEY")

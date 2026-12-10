@@ -487,17 +487,11 @@ mod action_matches_strategy_tests {
         let wrong_test = act(
             r#"[{"type":"patch_function","path":"tests/test_a.py","function_name":"test_one","new_body":"def test_one():\n    pass","reasoning":"test"}]"#,
         );
-        assert!(!action_matches_strategy(
-            "patch_function:tests/test_a.py:test_two",
-            &wrong_test
-        ));
+        assert!(!action_matches_strategy("patch_function:tests/test_a.py:test_two", &wrong_test));
         let helper = act(
             r#"[{"type":"patch_function","path":"tests/test_a.py","function_name":"_ref_helper","new_body":"def _ref_helper():\n    pass","reasoning":"test"}]"#,
         );
-        assert!(action_matches_strategy(
-            "patch_function:tests/test_a.py:test_two",
-            &helper
-        ));
+        assert!(action_matches_strategy("patch_function:tests/test_a.py:test_two", &helper));
     }
 
     #[test]
@@ -509,8 +503,9 @@ mod action_matches_strategy_tests {
 
     #[test]
     fn search_code_against_surgical_edit_strategy_is_rejected() {
-        let action =
-            act(r#"[{"type":"search_code","path":"src","query":"VisionLanguageModel","reasoning":"test"}]"#);
+        let action = act(
+            r#"[{"type":"search_code","path":"src","query":"VisionLanguageModel","reasoning":"test"}]"#,
+        );
         assert!(!action_matches_strategy("surgical_edit:tests/test_unit.py", &action));
     }
 

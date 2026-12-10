@@ -1,7 +1,9 @@
 #![allow(warnings)]
 use crate::json_parser::sanitize_json_escapes;
 use crate::provider::{resolve_provider, AuthStyle};
-use crate::tools::schema::{all_tool_declarations, extract_tool_call_from_response, extract_tool_calls_from_response};
+use crate::tools::schema::{
+    all_tool_declarations, extract_tool_call_from_response, extract_tool_calls_from_response,
+};
 use anyhow::{anyhow, Result};
 use nexus_strategy_algorithms::{DirectiveInputs, DirectiveStrategyCompiler};
 use reqwest::Client;
@@ -117,6 +119,7 @@ impl EpistemicEngine {
             let resolved = resolve_provider(model_endpoint);
             let mut retries = 0;
             let mut max_tokens_override: Option<u64> = None;
+            let mut strip_reasoning_params = false;
 
             loop {
                 eprintln!(
@@ -153,13 +156,19 @@ impl EpistemicEngine {
                             obj.remove("forced_tool_choice");
                         }
                         let ep_l = model_endpoint.to_ascii_lowercase();
-                        let thinking_cfg = if ep_l.contains("2.5") {
-                            Some(serde_json::json!({ "thinkingBudget": 128 }))
+                        let thinking_cfg = if strip_reasoning_params {
+                            None
+                        } else if ep_l.contains("2.5") {
+                            if ep_l.contains("pro") {
+                                Some(serde_json::json!({ "thinkingBudget": 128 }))
+                            } else {
+                                Some(serde_json::json!({ "thinkingBudget": 0 }))
+                            }
                         } else if ep_l.contains("gemini-3")
                             || ep_l.contains("gemini-4")
                             || ep_l.contains("flash-lite")
                         {
-                            Some(serde_json::json!({ "thinkingLevel": "LOW" }))
+                            Some(serde_json::json!({ "thinkingLevel": "MINIMAL" }))
                         } else {
                             None
                         };
@@ -209,6 +218,7 @@ impl EpistemicEngine {
                             || ep_lower.contains("nemotron-3.5")
                             || ep_lower.contains("nemotron-3-nano")
                             || ep_lower.contains("laguna")
+                            || ep_lower.starts_with("minimaxai/")
                             || (model_endpoint.contains("Beam") && retries >= 1)
                         {
                             requested_max_tokens.max(16384)
@@ -277,20 +287,19 @@ impl EpistemicEngine {
                                 p["messages"][0]["content"] = serde_json::json!(msg);
                             }
                         }
-                        // Reasoning control for NVIDIA NIM. GLM and Nemotron-3-Ultra
-                        // use top-level reasoning_effort="low" (without enable_thinking:false,
-                        // which strips reasoning_content to 0 tokens); others use template kwargs.
-                        if resolved.provider_name == "nvidia" {
-                            if ep_lower.starts_with("z-ai/")
-                                || ep_lower.contains("nemotron-3-ultra")
-                            {
+                        // Reasoning control for NVIDIA NIM & Poolside: keep thinking off
+                        // (clear_thinking/enable_thinking=false; poolside uses reasoning_effort="none").
+                        if !strip_reasoning_params && resolved.provider_name == "nvidia" {
+                            if ep_lower.starts_with("z-ai/") {
                                 p["reasoning_effort"] = serde_json::json!("low");
                             } else {
-                                p["reasoning_effort"] = serde_json::json!("low");
+                                if ep_lower.starts_with("poolside/") {
+                                    p["reasoning_effort"] = serde_json::json!("none");
+                                }
                                 p["chat_template_kwargs"] = serde_json::json!({
                                     "enable_thinking": false,
-                                    "thinking": false,
-                                    "force_nonempty_content": true
+                                    "clear_thinking": true,
+                                    "thinking": false
                                 });
                             }
                         }
@@ -305,27 +314,38 @@ impl EpistemicEngine {
                 };
 
                 tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+                let timeout_secs = std::env::var("NEXUS_API_TIMEOUT_SECS")
+                    .ok()
+                    .and_then(|v| v.trim().parse::<u64>().ok())
+                    .filter(|&s| s >= 10)
+                    .unwrap_or(60);
                 let mut req =
-                    client.post(&url).json(&req_payload).timeout(Duration::from_secs(180));
-                match resolved.auth {
-                    AuthStyle::Bearer => {
-                        req = req.header("Authorization", format!("Bearer {}", resolved.api_key));
-                    }
-                    AuthStyle::GoogleApiKey => {
-                        req = req.header("x-goog-api-key", &resolved.api_key);
+                    client.post(&url).json(&req_payload).timeout(Duration::from_secs(timeout_secs));
+                if resolved.provider_name == "google" {
+                    req = req.header("x-goog-api-key", &resolved.api_key);
+                } else {
+                    match resolved.auth {
+                        AuthStyle::Bearer => {
+                            req =
+                                req.header("Authorization", format!("Bearer {}", resolved.api_key));
+                        }
+                        AuthStyle::GoogleApiKey => {
+                            req = req.header("x-goog-api-key", &resolved.api_key);
+                        }
                     }
                 }
 
                 let res = match req.send().await {
                     Ok(r) => r,
                     Err(e) => {
+                        let timed_out = e.is_timeout();
                         last_err = anyhow::anyhow!("Network timeout/error: {}", e);
                         retries += 1;
                         eprintln!(
-                            "[RETRY] {} connection-error attempt {}/3: {}",
+                            "[RETRY] {} connection-error attempt {}/2: {}",
                             model_endpoint, retries, last_err
                         );
-                        if retries >= 3 {
+                        if (timed_out && model_idx + 1 < total_models) || retries >= 2 {
                             break;
                         }
                         tokio::time::sleep(Duration::from_secs(std::cmp::min(
@@ -353,7 +373,7 @@ impl EpistemicEngine {
                     // Fail over to the next model quickly. Ten same-model
                     // retries on a persistently overloaded endpoint stalled a
                     // single call for ~8 minutes while healthy fallbacks idle.
-                    if retries >= 2 {
+                    if model_idx + 1 < total_models || retries >= 2 {
                         break;
                     }
                     let backoff = std::cmp::min(2_u64.pow(retries as u32) * 2, 8);
@@ -380,7 +400,15 @@ impl EpistemicEngine {
 
                 match resolved.provider_name {
                     "google" => {
-                        if let Some(err) = body.pointer("/error/message").and_then(|v| v.as_str()) {
+                        if let Some(err) = body
+                            .pointer("/error/message")
+                            .or_else(|| body.pointer("/0/error/message"))
+                            .and_then(|v| v.as_str())
+                        {
+                            eprintln!(
+                                "[MODEL TRACE] <- err model={} provider=google status={} msg={}",
+                                model_endpoint, status, err
+                            );
                             last_err = anyhow!("Gemini API Error: {}", err);
                             if err.contains("quota")
                                 || err.contains("rate limit")
@@ -396,11 +424,27 @@ impl EpistemicEngine {
                             {
                                 retries += 1;
                                 // Same fail-fast policy as the HTTP-status path.
-                                if retries >= 2 {
+                                if model_idx + 1 < total_models || retries >= 2 {
                                     break;
                                 }
                                 let backoff = std::cmp::min(2_u64.pow(retries as u32) * 2, 8);
                                 tokio::time::sleep(Duration::from_secs(backoff)).await;
+                                continue;
+                            }
+                            let err_l = err.to_ascii_lowercase();
+                            if !strip_reasoning_params
+                                && (status == reqwest::StatusCode::BAD_REQUEST
+                                    || status.as_u16() == 422)
+                                && (err_l.contains("thinking")
+                                    || err_l.contains("budget")
+                                    || err_l.contains("reasoning")
+                                    || err_l.contains("invalid_argument"))
+                            {
+                                eprintln!(
+                                    "[MODEL TRACE] stripping thinkingConfig after {} on {}",
+                                    status, model_endpoint
+                                );
+                                strip_reasoning_params = true;
                                 continue;
                             }
                             break;
@@ -408,7 +452,26 @@ impl EpistemicEngine {
                     }
                     "nvidia" | "nexus" | "bob" | _ => {
                         if body.get("error").is_some() {
+                            eprintln!(
+                                "[MODEL TRACE] <- err model={} provider={} status={} body={:?}",
+                                model_endpoint,
+                                resolved.provider_name,
+                                status,
+                                body.get("error")
+                            );
                             last_err = anyhow!("NVIDIA/Nexus API Error: {:?}", body);
+                            if !strip_reasoning_params
+                                && resolved.provider_name == "nvidia"
+                                && (status == reqwest::StatusCode::BAD_REQUEST
+                                    || status.as_u16() == 422)
+                            {
+                                eprintln!(
+                                    "[MODEL TRACE] stripping reasoning_effort/chat_template_kwargs after {} on {}",
+                                    status, model_endpoint
+                                );
+                                strip_reasoning_params = true;
+                                continue;
+                            }
                             break;
                         }
                     }
@@ -433,10 +496,7 @@ impl EpistemicEngine {
                                     parts.iter().any(|p| p.get("functionCall").is_some())
                                 });
                         if had_native_call {
-                            eprintln!(
-                                "[TOOL_CALL_EXTRACT_ERR] model={} err={}",
-                                model_endpoint, e
-                            );
+                            eprintln!("[TOOL_CALL_EXTRACT_ERR] model={} err={}", model_endpoint, e);
                         }
                     }
                 }
@@ -1119,17 +1179,29 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
         let models = Self::env_model_cascade(&["NEXUS_STRATEGIST_MODEL"], models_default);
         let text = Self::safe_api_call(client, api_key, &models, &payload).await?;
         let clean_text = sanitize_json_escapes(&text);
+        let stripped = Self::strip_thought_tags(&clean_text);
+        let json_candidate = match (stripped.find('['), stripped.rfind(']')) {
+            (Some(s), Some(e)) if e > s => &stripped[s..=e],
+            _ => stripped.trim(),
+        };
 
-        if let Ok(hyps) = serde_json::from_str::<Vec<String>>(&clean_text) {
-            if !hyps.is_empty() {
-                return Ok(hyps);
+        if let Ok(hyps) = serde_json::from_str::<Vec<String>>(json_candidate) {
+            let cleaned: Vec<String> =
+                hyps.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            if !cleaned.is_empty() {
+                return Ok(cleaned);
             }
         }
 
-        let lines: Vec<String> = text
+        let lines: Vec<String> = stripped
             .lines()
+            .filter(|l| {
+                let t = l.trim();
+                !t.starts_with("```") && t != "[" && t != "]" && t != "],"
+            })
             .map(|l| {
-                l.trim()
+                let s = l
+                    .trim()
                     .trim_start_matches(|c: char| {
                         c == '-'
                             || c == '*'
@@ -1139,7 +1211,15 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
                             || c == '>'
                     })
                     .trim()
-                    .to_string()
+                    .trim_end_matches(',')
+                    .trim();
+                let s = s
+                    .strip_prefix('"')
+                    .and_then(|r| r.strip_suffix('"'))
+                    .or_else(|| s.strip_prefix('\'').and_then(|r| r.strip_suffix('\'')))
+                    .unwrap_or(s)
+                    .trim();
+                s.to_string()
             })
             .filter(|l| !l.is_empty() && l.len() > 5)
             .take(3)
@@ -1243,31 +1323,29 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
             crate::cortical_loop::strategize::unresolved_pytest_conformance_needs_inspection(
                 evidence_so_far,
             ) || strategy.contains("read_file/search_code");
-        let phase = if strategy.starts_with("patch_function:")
-            || strategy.starts_with("surgical_edit:")
-        {
-            crate::tools::schema::CognitivePhase::Execution
-        } else if needs_pytest_inspection || strategy.starts_with("surgical_edit_or_inspect:")
-        {
-            crate::tools::schema::CognitivePhase::All
-        } else if strategy.starts_with("write_file:")
-            || strategy.starts_with("edit_or_write:")
-            || strategy.starts_with("diff_patch:")
-            || strategy.starts_with("replace_lines:")
-            || strategy.starts_with("synthesize_report:")
-        {
-            crate::tools::schema::CognitivePhase::Execution
-        } else if evidence_so_far.contains("[WRITE_OK]")
-            || evidence_so_far.contains("[DIFF_PATCH_OK]")
-        {
-            crate::tools::schema::CognitivePhase::Verification
-        } else if evidence_so_far.contains("[READ_OK]")
-            || evidence_so_far.contains("[SEARCH_CODE_OK]")
-        {
-            crate::tools::schema::CognitivePhase::Execution
-        } else {
-            crate::tools::schema::CognitivePhase::Reconnaissance
-        };
+        let phase =
+            if strategy.starts_with("patch_function:") || strategy.starts_with("surgical_edit:") {
+                crate::tools::schema::CognitivePhase::Execution
+            } else if needs_pytest_inspection || strategy.starts_with("surgical_edit_or_inspect:") {
+                crate::tools::schema::CognitivePhase::All
+            } else if strategy.starts_with("write_file:")
+                || strategy.starts_with("edit_or_write:")
+                || strategy.starts_with("diff_patch:")
+                || strategy.starts_with("replace_lines:")
+                || strategy.starts_with("synthesize_report:")
+            {
+                crate::tools::schema::CognitivePhase::Execution
+            } else if evidence_so_far.contains("[WRITE_OK]")
+                || evidence_so_far.contains("[DIFF_PATCH_OK]")
+            {
+                crate::tools::schema::CognitivePhase::Verification
+            } else if evidence_so_far.contains("[READ_OK]")
+                || evidence_so_far.contains("[SEARCH_CODE_OK]")
+            {
+                crate::tools::schema::CognitivePhase::Execution
+            } else {
+                crate::tools::schema::CognitivePhase::Reconnaissance
+            };
         let evidence_limit: usize = std::env::var("NEXUS_STRATEGIST_EVIDENCE_CHARS")
             .ok()
             .and_then(|v| v.parse().ok())
@@ -1324,10 +1402,11 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
                 .skip(evidence_so_far.chars().count().saturating_sub(evidence_limit))
                 .collect();
             let mut pinned_failures = String::new();
-            if !tail.contains("=================================== FAILURES ===================================")
-            {
+            if !tail.contains(
+                "=================================== FAILURES ===================================",
+            ) {
                 if let Some(pos) = evidence_so_far.rfind("[WRITE_CONFORMANCE_FAILED]") {
-                    let snippet: String = evidence_so_far[pos..].chars().take(7000).collect();
+                    let snippet: String = evidence_so_far[pos..].chars().take(16_000).collect();
                     pinned_failures.push_str("[PINNED LATEST CONFORMANCE / PYTEST FAILURE]\n");
                     pinned_failures.push_str(&snippet);
                     pinned_failures.push_str("\n[END PINNED FAILURE]\n\n");
@@ -1339,7 +1418,8 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
                         .find("[END_CONFORMANCE_FILE_SLICE]")
                         .map(|rel| s_pos + rel + "[END_CONFORMANCE_FILE_SLICE]".len())
                         .unwrap_or_else(|| evidence_so_far.len());
-                    let slice_snip: String = evidence_so_far[s_pos..end_pos].chars().take(10_000).collect();
+                    let slice_snip: String =
+                        evidence_so_far[s_pos..end_pos].chars().take(24_000).collect();
                     pinned_failures.push_str(&slice_snip);
                     pinned_failures.push_str("\n\n");
                 }
@@ -1542,7 +1622,7 @@ authoritative action representation."#,
         // resolves to exactly one native tool, force that tool at the
         // OpenAI-compatible provider boundary. This prevents the model from
         // silently substituting another native action.
-        if !is_open_halt_strategy {
+        if !is_open_halt_strategy && !strategy.starts_with("patch_function:") {
             if let Some(expected_tool) =
                 crate::tools::schema::native_tool_name_for_strategy(strategy)
             {

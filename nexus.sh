@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -e
+set -eo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
@@ -12,13 +12,22 @@ _CLEANUP_DONE=0
 CARGO_TOOLCHAIN="+nightly"
 RELEASE_FLAG=""
 TARGET_DIR="./target/debug"
+FORCE=0
+VITALS_URL="http://127.0.0.1:3000/api/vitals"
 
-if [[ "$1" == "--release" || "$1" == "-r" ]]; then
-    BUILD_PROFILE="release"
-    CARGO_TOOLCHAIN="+stable"
-    RELEASE_FLAG="--release"
-    TARGET_DIR="./target/release"
-fi
+for arg in "$@"; do
+    case "$arg" in
+        --release|-r)
+            BUILD_PROFILE="release"
+            CARGO_TOOLCHAIN="+stable"
+            RELEASE_FLAG="--release"
+            TARGET_DIR="./target/release"
+            ;;
+        --force|-f)
+            FORCE=1
+            ;;
+    esac
+done
 
 echo "=================================================="
 echo ">> Booting AthenaFusionX Distributed Architecture"
@@ -35,16 +44,7 @@ fi
 export OPENSSL_NO_VENDOR=1
 export CARGO_UNSTABLE_CARGO_LINTS=true
 
-# Defensive: clear any RUSTFLAGS inherited from the calling shell. A
-# previous debugging session may have manually `export`ed a fragile
-# linker workaround (e.g. forcing --whole-archive on
-# libc_nonshared.a to fix an earlier symbol-resolution issue), and
-# `export` persists for the life of the terminal regardless of what
-# any script does afterward. That stale flag surviving into a later,
-# unrelated build produced a genuine duplicate-symbol linker error
-# (__pthread_atfork defined twice) since the workaround is no longer
-# needed. This script's own build should never depend on flags left
-# behind by an interactive shell.
+# Defensive: clear any RUSTFLAGS inherited from the calling shell.
 unset RUSTFLAGS
 
 # --- 3. Exclusive Launcher Ownership ---
@@ -59,7 +59,69 @@ if ! flock -n 9; then
     exit 1
 fi
 
-# --- 4. Smooth Spinner Function ---
+# --- 3b. Stale Daemon Guard (runs BEFORE the compile) ---
+# Anchored on the path tail so it never matches `cargo build --bin
+# nexus-ide-backend` or an editor/tail process that merely mentions the name.
+stale_daemon_pids() { pgrep -f '/nexus-ide-backend$' 2>/dev/null || true; }
+stale_daemon_present() {
+    curl -s -o /dev/null --max-time 1 "$VITALS_URL" && return 0
+    [ -n "$(stale_daemon_pids)" ]
+}
+
+if stale_daemon_present; then
+    if [ "$FORCE" -eq 1 ]; then
+        echo -e "\x1b[33m>> [GUARD] --force: stopping stale daemon...\x1b[0m"
+        pids="$(stale_daemon_pids)"
+        [ -n "$pids" ] && kill -TERM $pids 2>/dev/null || true
+        for _ in $(seq 1 10); do
+            stale_daemon_present || break
+            sleep 0.5
+        done
+        if stale_daemon_present; then
+            pids="$(stale_daemon_pids)"
+            [ -n "$pids" ] && kill -KILL $pids 2>/dev/null || true
+            sleep 0.5
+        fi
+    fi
+    if stale_daemon_present; then
+        echo -e "\x1b[31m>> [FATAL] Stale daemon on port 3000 (or a leftover nexus-ide-backend process). Re-run with --force.\x1b[0m"
+        exit 1
+    fi
+fi
+
+# --- 4. Cleanup & Smooth Spinner ---
+cleanup() {
+    [ "${_CLEANUP_DONE:-}" = "1" ] && return
+    _CLEANUP_DONE=1
+    tput cnorm 2>/dev/null || true
+
+    if [ -n "${BUILD_PID:-}" ] && kill -0 "$BUILD_PID" 2>/dev/null; then
+        kill -TERM "$BUILD_PID" 2>/dev/null || true
+    fi
+
+    if [ -n "${DAEMON_PID:-}" ]; then
+        echo -e "\n\x1b[31m>> Shutting down Background Daemon (PID: $DAEMON_PID)...\x1b[0m"
+        pkill -f '/nexus-cli$' 2>/dev/null || true
+        if kill -0 "$DAEMON_PID" 2>/dev/null; then
+            kill -TERM "$DAEMON_PID" 2>/dev/null || true
+            # Bounded graceful wait (~5s), then SIGKILL so a daemon that ignores
+            # TERM can't hang the launcher or survive as the next run's "stale" one.
+            for _ in $(seq 1 20); do
+                kill -0 "$DAEMON_PID" 2>/dev/null || break
+                sleep 0.25
+            done
+            kill -0 "$DAEMON_PID" 2>/dev/null && kill -KILL "$DAEMON_PID" 2>/dev/null || true
+            wait "$DAEMON_PID" 2>/dev/null || true
+        fi
+    fi
+}
+# Register traps before compile so Ctrl-C during build restores the cursor and
+# stops BUILD_PID cleanly. Signals exit explicitly so EXIT runs cleanup once.
+trap cleanup EXIT
+trap 'exit 130' SIGINT
+trap 'exit 143' SIGTERM
+trap 'exit 129' SIGHUP
+
 spinner() {
     local pid=$1
     local msg="$2"
@@ -88,6 +150,7 @@ spinner $BUILD_PID "Verifying & building backend and CLI"
 
 BUILD_STATUS=0
 wait $BUILD_PID || BUILD_STATUS=$?
+BUILD_PID=""
 if [[ ${BUILD_STATUS:-0} -ne 0 ]]; then
     echo -e "\x1b[31m[✗] Build FAILED. Compiler error log:\x1b[0m"
     cat /tmp/nexus_build.log
@@ -103,31 +166,11 @@ fi
 
 # --- 6. Start Background Daemon ---
 echo -e "\x1b[36m[2/3] Initializing Background Daemon (Port 3000)...\x1b[0m"
-if curl -s -o /dev/null --max-time 1 "http://127.0.0.1:3000/api/vitals"; then
-    echo -e "\x1b[31m>> [FATAL] Port 3000 is already responding before launch (stale daemon running). Stop it first.\x1b[0m"
-    exit 1
-fi
 ls -lh --time-style=full-iso "${TARGET_DIR}/nexus-ide-backend" "${TARGET_DIR}/nexus-cli"
 sha256sum "${TARGET_DIR}/nexus-ide-backend" "${TARGET_DIR}/nexus-cli"
 if [ -f daemon.log ]; then mv daemon.log "daemon.$(date +%s).log"; fi
 stdbuf -oL -eL "${TARGET_DIR}/nexus-ide-backend" 9>&- > daemon.log 2>&1 &
 DAEMON_PID=$!
-
-cleanup() {
-    [ "${_CLEANUP_DONE:-}" = "1" ] && return
-    _CLEANUP_DONE=1
-    tput cnorm 2>/dev/null || true
-    echo -e "\n\x1b[31m>> Shutting down Background Daemon (PID: $DAEMON_PID)...\x1b[0m"
-    pkill -f "${TARGET_DIR}/nexus-cli" 2>/dev/null || true
-    if [ -n "${BUILD_PID:-}" ] && kill -0 "$BUILD_PID" 2>/dev/null; then
-        kill -TERM "$BUILD_PID" 2>/dev/null || true
-    fi
-    if kill -0 "$DAEMON_PID" 2>/dev/null; then
-        kill -TERM "$DAEMON_PID" 2>/dev/null || true
-        wait "$DAEMON_PID" 2>/dev/null || true
-    fi
-}
-trap cleanup SIGINT SIGTERM EXIT
 
 # --- 7. Daemon Health Check Animation ---
 printf "\x1b[33m[~] Connecting to Daemon vitals\x1b[0m"
@@ -138,7 +181,7 @@ for i in $(seq 1 300); do
         tail -n 30 daemon.log
         exit 1
     fi
-    if curl -s -o /dev/null --max-time 1 "http://127.0.0.1:3000/api/vitals"; then
+    if curl -s -o /dev/null --max-time 1 "$VITALS_URL"; then
         printf "\r\x1b[K\x1b[32m[✓] Daemon online and verified ready after ${i}s.\x1b[0m\n"
         READY=1
         break

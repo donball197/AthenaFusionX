@@ -93,8 +93,10 @@ impl CorticalLoop {
                 {
                     // In surgical repair mode, allow re-reading source files
                     // to understand APIs for test fixes
-                } else if crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
-                    .contains("[WRITE_CONFORMANCE_FAILED]")
+                } else if crate::cortical::util::strip_read_bodies_for_markers(
+                    &session.local_evidence,
+                )
+                .contains("[WRITE_CONFORMANCE_FAILED]")
                 {
                     self.log("\x1b[1;33m>> [CRITIC FORCED] Previous write failed conformance; LLM critic review required.\x1b[0m".to_string());
                     // fall through to LLM critic
@@ -635,6 +637,35 @@ impl CorticalLoop {
             }
         }
 
+        // DETERMINISTIC GAP CONTINUATION: a chunk read that starts at the ledger's
+        // first unread line of the tracked path is never vetoed by the LLM critic
+        // or the repeat-veto latch. It can only add coverage, and it is bounded
+        // by the file's line count.
+        let is_gap_continuation = match actions.as_slice() {
+            [AgentAction::ReadFileChunk { _thought_process: None, path, start_line, .. }] => {
+                let gap = session
+                    .coverage
+                    .largest_interior_gap()
+                    .or_else(|| session.coverage.largest_gap());
+                match (gap, session.coverage.current_path()) {
+                    (Some((gap_s, _)), Some(cur)) => {
+                        crate::evidence_paths::paths_equivalent(path, cur)
+                            && (*start_line as usize) == (gap_s as usize)
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        };
+        if is_gap_continuation {
+            self.log(
+                "\x1b[1;36m>> [CRITIC BYPASS] Ledger gap continuation; LLM critic and repeat latch skipped.\x1b[0m"
+                    .to_string(),
+            );
+            session.last_critic_rejected_actions = None;
+            return Ok(CortexState::Execute { actions, proposal, belief });
+        }
+
         // HARD CRITIC BOUNDARY:
         // A critic veto applies to the exact structured action batch that
         // the critic actually evaluated. Historical [CRITIC_VETO] text in
@@ -714,9 +745,10 @@ impl CorticalLoop {
                 crate::contract_status::ContractStatus::Satisfied
             );
             let repair_loop_stuck = repeat_veto_count >= 3
-                && super::strategize::unresolved_pytest_conformance_failure(&session.local_evidence);
-            if repeat_veto_count == 3 && (contract_ok || repair_loop_stuck)
-            {
+                && super::strategize::unresolved_pytest_conformance_failure(
+                    &session.local_evidence,
+                );
+            if repeat_veto_count == 3 && (contract_ok || repair_loop_stuck) {
                 self.log(format!(
                     "\x1b[1;33m>> [CRITIC REPEAT SPIRAL]\x1b[0m {} repeat vetoes with no new evidence; proposing halt with aggregated evidence.",
                     repeat_veto_count
@@ -993,23 +1025,20 @@ impl CorticalLoop {
                 let norm = path.trim_start_matches("./");
                 let needle = format!("[CONFORMANCE_FILE_SLICE] {}", norm);
                 let alt_needle = format!("[CONFORMANCE_FILE_SLICE] ./{}", norm);
-                tail.rfind(&needle)
-                    .or_else(|| tail.rfind(&alt_needle))
-                    .is_some_and(|spos| {
-                        let after_slice = &tail[spos..];
-                        !after_slice.contains("[REPLACE_LINES_OK]")
-                            && !after_slice.contains("[DIFF_PATCH_OK]")
-                            && !after_slice.contains("[PATCH_FUNCTION_OK]")
-                    })
+                tail.rfind(&needle).or_else(|| tail.rfind(&alt_needle)).is_some_and(|spos| {
+                    let after_slice = &tail[spos..];
+                    !after_slice.contains("[REPLACE_LINES_OK]")
+                        && !after_slice.contains("[DIFF_PATCH_OK]")
+                        && !after_slice.contains("[PATCH_FUNCTION_OK]")
+                })
             }
 
             let post_pytest_diagnostic = match &actions[0] {
                 AgentAction::ReadFile { _thought_process: None, path, .. } => {
                     let cleaned =
                         super::strategize::strip_read_bodies_for_markers(&session.local_evidence);
-                    let latest_fail_tail = cleaned
-                        .rfind("[WRITE_CONFORMANCE_FAILED]")
-                        .map(|pos| &cleaned[pos..]);
+                    let latest_fail_tail =
+                        cleaned.rfind("[WRITE_CONFORMANCE_FAILED]").map(|pos| &cleaned[pos..]);
                     let slice_covers_path = latest_fail_tail
                         .is_some_and(|tail| tail_has_slice_without_mutation(tail, path));
                     // After a successful mutation since the latest conformance failure (or overall
@@ -1027,9 +1056,8 @@ impl CorticalLoop {
                 AgentAction::ReadFileChunk { _thought_process: None, path, start_line, .. } => {
                     let cleaned =
                         super::strategize::strip_read_bodies_for_markers(&session.local_evidence);
-                    let latest_fail_tail = cleaned
-                        .rfind("[WRITE_CONFORMANCE_FAILED]")
-                        .map(|pos| &cleaned[pos..]);
+                    let latest_fail_tail =
+                        cleaned.rfind("[WRITE_CONFORMANCE_FAILED]").map(|pos| &cleaned[pos..]);
                     let slice_covers_path = latest_fail_tail
                         .is_some_and(|tail| tail_has_slice_without_mutation(tail, path));
                     let norm = path.trim_start_matches("./");
@@ -1041,19 +1069,20 @@ impl CorticalLoop {
                             && !slice_covers_path
                     });
                     let is_diagnostic_chunk_in_repair =
-                        super::strategize::unresolved_pytest_conformance_failure(&session.local_evidence)
-                            && latest_fail_tail.is_some_and(|tail| {
-                                tail.contains(norm)
-                                    && !tail.contains(&format!(
-                                        "[READ_CHUNK_OK] File: {} | Lines {}-",
-                                        path, start_line
-                                    ))
-                                    && !tail.contains(&format!(
-                                        "[READ_CHUNK_OK] File: {} | Lines {}-",
-                                        norm, start_line
-                                    ))
-                                    && tail.matches("[READ_CHUNK_OK]").count() < 3
-                            });
+                        super::strategize::unresolved_pytest_conformance_failure(
+                            &session.local_evidence,
+                        ) && latest_fail_tail.is_some_and(|tail| {
+                            tail.contains(norm)
+                                && !tail.contains(&format!(
+                                    "[READ_CHUNK_OK] File: {} | Lines {}-",
+                                    path, start_line
+                                ))
+                                && !tail.contains(&format!(
+                                    "[READ_CHUNK_OK] File: {} | Lines {}-",
+                                    norm, start_line
+                                ))
+                                && tail.matches("[READ_CHUNK_OK]").count() < 3
+                        });
                     std::path::Path::new(path).exists()
                         && !slice_covers_path
                         && (!has_physical_read_in_own_evidence(&session.local_evidence, path)
@@ -1514,10 +1543,7 @@ impl CorticalLoop {
 /// prescribed the fix that the current proposal applies, auto-approve
 /// instead of vetoing. Prevents the critic from rejecting its own
 /// recommended fix.
-fn critic_self_consistency_guard(
-    proposed_replace: &str,
-    previous_veto_reasoning: &str,
-) -> bool {
+fn critic_self_consistency_guard(proposed_replace: &str, previous_veto_reasoning: &str) -> bool {
     // The critic must have prescribed a specific fix
     let prescribed = previous_veto_reasoning.contains("should change the assertion to")
         || previous_veto_reasoning.contains("fix should change")

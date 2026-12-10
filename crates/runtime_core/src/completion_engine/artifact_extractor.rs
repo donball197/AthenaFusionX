@@ -94,10 +94,13 @@ pub(crate) fn extract_required_artifact_paths(objective: &str) -> Vec<ArtifactSp
             .or_else(|| trimmed.strip_prefix("DIFF_PATCH_OK:"))
             .unwrap_or(trimmed);
 
-        let lower_path = clean.to_ascii_lowercase();
-        if !exts.iter().any(|ext| lower_path.ends_with(&format!(".{ext}")))
-            || !(clean.contains('/') || clean.contains('.'))
-        {
+        let basename = clean.rsplit('/').next().unwrap_or(clean);
+        let lower_base = basename.to_ascii_lowercase();
+        let has_valid_ext = exts.iter().any(|ext| {
+            let suffix = format!(".{ext}");
+            lower_base.ends_with(&suffix) && lower_base.len() > suffix.len()
+        });
+        if !has_valid_ext || !(clean.contains('/') || clean.contains('.')) {
             continue;
         }
 
@@ -243,6 +246,12 @@ mod tests {
     fn multiple_explicit_outputs_are_preserved_in_order() {
         let objective = "Create first.md and generate second.json; draft third.txt";
         assert_eq!(paths(objective), vec!["first.md", "second.json", "third.txt",]);
+    }
+
+    #[test]
+    fn bare_file_extensions_do_not_become_write_deliverables() {
+        let objective = "Inspect Cargo.toml and write the verified repository count, .rs file count, and total .md lines to /root/athena-research/LIVE_VERIFY.md.";
+        assert_eq!(paths(objective), vec!["/root/athena-research/LIVE_VERIFY.md"]);
     }
 
     #[test]

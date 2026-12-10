@@ -43,7 +43,8 @@ pub fn build_enhanced_mission(
                         if let Some(n) = n {
                             let name = l.trim_start_matches("- ").split(" @ ").next().unwrap_or("");
                             let def_prefix = format!("def {}(", name);
-                            let (s, e) = match lines.iter().position(|x| x.starts_with(&def_prefix)) {
+                            let (s, e) = match lines.iter().position(|x| x.starts_with(&def_prefix))
+                            {
                                 Some(st) => {
                                     let en = lines[st + 1..]
                                         .iter()
@@ -171,7 +172,7 @@ pub fn conformance_feedback(evidence: &str) -> String {
     if let Some(p_start) = lines.iter().rposition(|l| l.starts_with("[CONFORMANCE_PROGRESS]")) {
         let mut plines = vec![lines[p_start].to_string()];
         for &l in &lines[p_start + 1..] {
-            if l.starts_with("- ") && plines.len() < 12 {
+            if l.starts_with("- ") && plines.len() < 32 {
                 plines.push(l.to_string());
             } else {
                 break;
@@ -182,10 +183,7 @@ pub fn conformance_feedback(evidence: &str) -> String {
 
     let mut failures: Vec<String> = Vec::new();
     if let Some(f_start) = lines.iter().rposition(|l| l.starts_with("[WRITE_CONFORMANCE_FAILED]")) {
-        let first = lines[f_start]
-            .strip_prefix("[WRITE_CONFORMANCE_FAILED]")
-            .unwrap_or("")
-            .trim();
+        let first = lines[f_start].strip_prefix("[WRITE_CONFORMANCE_FAILED]").unwrap_or("").trim();
         let mut block = String::new();
         if !first.is_empty() {
             block.push_str(first);

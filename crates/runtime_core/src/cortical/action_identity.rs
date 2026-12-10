@@ -139,7 +139,9 @@ mod diff_patch_comment_normalization_tests {
             _thought_process: None,
             path: "tests/test_vision_unit.py".into(),
             search: "images = torch.randn(1, 3, 16, 16)  ".into(),
-            replace: "\n# completely different comment\nimages = torch.randn(1, 3, 32, 32)  # inline\n".into(),
+            replace:
+                "\n# completely different comment\nimages = torch.randn(1, 3, 32, 32)  # inline\n"
+                    .into(),
             reasoning: "retry 32".into(),
         };
         assert_eq!(action_key(&a), action_key(&b));

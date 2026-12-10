@@ -1,5 +1,5 @@
 use reqwest::Client;
-use serde_json::{json, Value};
+use serde_json::json;
 
 pub struct GraphOfThoughts;
 
@@ -27,69 +27,25 @@ impl GraphOfThoughts {
             "generationConfig": { "temperature": 0.1, "maxOutputTokens": 8192 }
         });
 
-        // ⚡ MODEL CASCADE: Try Heavy Reasoning first, fallback to Fast/Stable
-        let heavy = std::env::var("NEXUS_HEAVY_MODEL")
-            .unwrap_or_else(|_| "nvidia/nemotron-3-ultra-550b-a55b".to_string());
-        let light = std::env::var("NEXUS_LIGHT_MODEL")
-            .unwrap_or_else(|_| "gemini-3.5-flash-lite".to_string());
-        let models = [heavy, light];
-
-        for model in models {
-            let url = format!(
-                "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
-                model, api_key
-            );
-
-            for _attempt in 1..=2 {
-                match client.post(&url).json(&payload).send().await {
-                    Ok(res) => {
-                        if let Ok(body) = res.json::<Value>().await {
-                            if let Some(err) =
-                                body.pointer("/error/message").and_then(|v| v.as_str())
-                            {
-                                println!(
-                                    "\x1b[33m>> [GOT ENGINE] {} fault: {}. Falling back...\x1b[0m",
-                                    model, err
-                                );
-                                break;
-                            }
-
-                            let mut final_text = String::new();
-                            if let Some(parts) = body
-                                .pointer("/candidates/0/content/parts")
-                                .and_then(|v| v.as_array())
-                            {
-                                for part in parts {
-                                    if let Some(text) = part.get("text").and_then(|t| t.as_str()) {
-                                        if part
-                                            .get("thought")
-                                            .and_then(|t| t.as_bool())
-                                            .unwrap_or(false)
-                                        {
-                                            final_text.push_str(&format!("\x1b[90m>>> [INTERNAL REASONING]\n{}\n<<<\x1b[0m\n", text.trim()));
-                                        } else {
-                                            final_text.push_str(text);
-                                            final_text.push('\n');
-                                        }
-                                    }
-                                }
-                            }
-                            if !final_text.is_empty() {
-                                return final_text;
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        println!(
-                            "\x1b[31m>> [GOT ENGINE] Network fault on {}: {}\x1b[0m",
-                            model, e
-                        );
-                        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                    }
-                }
+        let mut models = crate::model_config::get_heavy_models();
+        for m in crate::model_config::get_light_models() {
+            if !models.contains(&m) {
+                models.push(m);
             }
         }
-        "GraphOfThoughts execution failed. All models in the cascade returned errors or timed out."
-            .to_string()
+
+        match crate::epistemic_engine::EpistemicEngine::safe_api_call(
+            client, api_key, &models, &payload,
+        )
+        .await
+        {
+            Ok(text) if !text.trim().is_empty() => text,
+            Ok(_) => "GraphOfThoughts execution returned empty output.".to_string(),
+            Err(e) => {
+                println!("\x1b[31m>> [GOT ENGINE] Cascade fault: {}\x1b[0m", e);
+                "GraphOfThoughts execution failed. All models in the cascade returned errors or timed out."
+                    .to_string()
+            }
+        }
     }
 }

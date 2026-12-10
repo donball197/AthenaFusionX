@@ -5,7 +5,7 @@ use nexus_runtime_core::provider::{resolve_provider, AuthStyle};
 
 #[test]
 fn gemini_hits_google() {
-    let r = resolve_provider("gemini-2.0-flash");
+    let r = resolve_provider("gemini-routing-test");
     assert!(
         r.endpoint.contains("generativelanguage.googleapis.com"),
         "Gemini must hit Google, got {}",
@@ -16,7 +16,7 @@ fn gemini_hits_google() {
 
 #[test]
 fn nemotron_hits_nvidia() {
-    let r = resolve_provider("nvidia/nemotron-3-ultra-550b-a55b");
+    let r = resolve_provider("nvidia/nemotron-routing-test");
     assert!(
         r.endpoint.contains("integrate.api.nvidia.com"),
         "Nemotron must hit NVIDIA NIM, got {}",
@@ -28,7 +28,7 @@ fn nemotron_hits_nvidia() {
 
 #[test]
 fn deepseek_hits_nvidia() {
-    let r = resolve_provider("deepseek-ai/deepseek-v4-flash-0731");
+    let r = resolve_provider("deepseek-ai/deepseek-routing-test");
     assert!(
         r.endpoint.contains("integrate.api.nvidia.com"),
         "DeepSeek must hit NVIDIA NIM, got {}",

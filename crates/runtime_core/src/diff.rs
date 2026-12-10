@@ -22,10 +22,8 @@ fn adjust_replace_indent(source_slice: &[&str], search_slice: &[&str], replace: 
     if src_indent == srch_indent || repl_indent != srch_indent {
         return replace.to_string();
     }
-    let all_prefixed = replace
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .all(|l| l.starts_with(srch_indent));
+    let all_prefixed =
+        replace.lines().filter(|l| !l.trim().is_empty()).all(|l| l.starts_with(srch_indent));
     if !all_prefixed {
         return replace.to_string();
     }
@@ -155,16 +153,16 @@ impl DiffEngine {
             .filter(|(_, l)| !l.trim().is_empty())
             .collect();
         if !srch_non_empty.is_empty() && srch_non_empty.len() <= src_non_empty.len() {
-            let span_matches: Vec<(usize, usize)> =
-                (0..=(src_non_empty.len() - srch_non_empty.len()))
-                    .filter(|&k| {
-                        src_non_empty[k..k + srch_non_empty.len()]
-                            .iter()
-                            .zip(&srch_non_empty)
-                            .all(|((_, s), q)| s.trim() == q.trim())
-                    })
-                    .map(|k| (src_non_empty[k].0, src_non_empty[k + srch_non_empty.len() - 1].0 + 1))
-                    .collect();
+            let span_matches: Vec<(usize, usize)> = (0..=(src_non_empty.len()
+                - srch_non_empty.len()))
+                .filter(|&k| {
+                    src_non_empty[k..k + srch_non_empty.len()]
+                        .iter()
+                        .zip(&srch_non_empty)
+                        .all(|((_, s), q)| s.trim() == q.trim())
+                })
+                .map(|k| (src_non_empty[k].0, src_non_empty[k + srch_non_empty.len() - 1].0 + 1))
+                .collect();
             if span_matches.len() > 1 {
                 return Err(anyhow!(
                     "Target search block matched {} locations; include 2-3 surrounding context lines to make it unique.",

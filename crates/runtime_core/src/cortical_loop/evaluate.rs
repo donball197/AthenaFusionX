@@ -282,7 +282,8 @@ impl CorticalLoop {
                     ));
                     eval.confidence_modifier = 0.15;
                 }
-                if ev_trim.contains("[WRITE_CONFORMANCE_FAILED]") && eval.confidence_modifier > 0.0 {
+                if ev_trim.contains("[WRITE_CONFORMANCE_FAILED]") && eval.confidence_modifier > 0.0
+                {
                     self.log(format!(
                         "\x1b[1;33m>> [EVAL CALIBRATION]\x1b[0m Clamped modifier after conformance failure: {:.2} -> 0.00",
                         eval.confidence_modifier
@@ -748,6 +749,19 @@ impl CorticalLoop {
                             session.local_evidence.push_str(
                                 "[NEGATIVE_CONFIDENCE_REVERT_FAILED] Mutation revert did not succeed. Evidence preserved and active mutation path retained.\n",
                             );
+                        }
+                    }
+                }
+
+                // Generic harness: unresolved conformance must not leave high belief.
+                if session.local_evidence.contains("[WRITE_CONFORMANCE_FAILED]")
+                    && !session.local_evidence
+                        [session.local_evidence.rfind("[WRITE_CONFORMANCE_FAILED]").unwrap_or(0)..]
+                        .contains("[CONFORMANCE_PASSED]")
+                {
+                    if let Some(n) = session.graph.nodes.get_mut(&h_id) {
+                        if n.belief_score > 0.45 {
+                            n.belief_score = 0.45;
                         }
                     }
                 }

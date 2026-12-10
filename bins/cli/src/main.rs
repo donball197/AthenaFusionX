@@ -72,6 +72,9 @@ fn split_heredoc_delimiter(line: &str) -> Option<String> {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
+    if std::env::args().skip(1).any(|a| a == "--tui") {
+        return terminal_core::tui::run_tui(Default::default()).await;
+    }
     println!("\x1b[36m==================================================\x1b[0m");
     println!("\x1b[1;36m>> NEXUS SINGULARITY v4.0 — THIN CLIENT ONLINE\x1b[0m");
     println!("\x1b[36m==================================================\x1b[0m");

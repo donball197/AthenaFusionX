@@ -187,9 +187,11 @@ fn find_rust_function_body(source: &str, symbol: &str) -> MutationResult<(usize,
         ));
     }
 
-    let query = crate::query_cache::cached(&language, "rust", "(function_item name: (identifier) @name)").map_err(|e| {
-        MutationError::InvalidPayload(format!("Tree-sitter Rust function query failed: {e}"))
-    })?;
+    let query =
+        crate::query_cache::cached(&language, "rust", "(function_item name: (identifier) @name)")
+            .map_err(|e| {
+            MutationError::InvalidPayload(format!("Tree-sitter Rust function query failed: {e}"))
+        })?;
 
     let mut cursor = QueryCursor::new();
     let mut matches = cursor.matches(&query, tree.root_node(), source.as_bytes());
@@ -277,11 +279,7 @@ fn extract_python_payload_body(payload: &str) -> String {
     };
     let mut cursor = QueryCursor::new();
     let mut matches = cursor.matches(&query, tree.root_node(), trimmed.as_bytes());
-    let Some(body_node) = matches
-        .next()
-        .and_then(|m| m.captures.first())
-        .map(|c| c.node)
-    else {
+    let Some(body_node) = matches.next().and_then(|m| m.captures.first()).map(|c| c.node) else {
         return payload.to_string();
     };
 
@@ -349,9 +347,11 @@ fn extract_tree_sitter_payload_body(payload: &str) -> MutationResult<String> {
         ));
     }
 
-    let query = crate::query_cache::cached(&language, "rust", "(function_item body: (block) @body)").map_err(|e| {
-        MutationError::InvalidPayload(format!("Tree-sitter Rust payload query failed: {e}"))
-    })?;
+    let query =
+        crate::query_cache::cached(&language, "rust", "(function_item body: (block) @body)")
+            .map_err(|e| {
+                MutationError::InvalidPayload(format!("Tree-sitter Rust payload query failed: {e}"))
+            })?;
 
     let mut cursor = QueryCursor::new();
 
@@ -438,11 +438,7 @@ fn replace_rust_function_body(
     Ok(mutated)
 }
 
-fn try_upsert_missing_python_function(
-    source: &str,
-    symbol: &str,
-    payload: &str,
-) -> Option<String> {
+fn try_upsert_missing_python_function(source: &str, symbol: &str, payload: &str) -> Option<String> {
     let trimmed = payload.trim();
     if trimmed.is_empty() || !SupportedLanguage::Python.parses_cleanly(source) {
         return None;
@@ -461,16 +457,12 @@ fn try_upsert_missing_python_function(
         let fn_node = if child.kind() == "function_definition" {
             Some(child)
         } else if child.kind() == "decorated_definition" {
-            child
-                .child_by_field_name("definition")
-                .filter(|d| d.kind() == "function_definition")
+            child.child_by_field_name("definition").filter(|d| d.kind() == "function_definition")
         } else {
             None
         };
         if let Some(fnode) = fn_node {
-            if fnode
-                .child_by_field_name("name")
-                .and_then(|n| n.utf8_text(trimmed.as_bytes()).ok())
+            if fnode.child_by_field_name("name").and_then(|n| n.utf8_text(trimmed.as_bytes()).ok())
                 == Some(symbol)
             {
                 has_matching_fn = true;
@@ -551,11 +543,7 @@ mod python_upsert_tests {
 /// When a Python `patch_function` payload is itself a complete function definition
 /// (`def <symbol>(...): ...`), replace the target `function_definition` node in full
 /// so signature/parameter/return-type edits are applied rather than discarded.
-fn try_replace_python_full_function(
-    source: &str,
-    symbol: &str,
-    payload: &str,
-) -> Option<String> {
+fn try_replace_python_full_function(source: &str, symbol: &str, payload: &str) -> Option<String> {
     let trimmed = payload.trim();
     if trimmed.is_empty() {
         return None;
@@ -572,7 +560,8 @@ fn try_replace_python_full_function(
         return None;
     }
     let payload_child = payload_root.named_child(0)?;
-    let (payload_fn_node, payload_has_decorators) = if payload_child.kind() == "function_definition" {
+    let (payload_fn_node, payload_has_decorators) = if payload_child.kind() == "function_definition"
+    {
         (payload_child, false)
     } else if payload_child.kind() == "decorated_definition" {
         let inner = payload_child
@@ -595,12 +584,9 @@ fn try_replace_python_full_function(
     if src_root.has_error() {
         return None;
     }
-    let query = crate::query_cache::cached(
-        &ts_lang,
-        "python",
-        SupportedLanguage::Python.symbol_query(),
-    )
-    .ok()?;
+    let query =
+        crate::query_cache::cached(&ts_lang, "python", SupportedLanguage::Python.symbol_query())
+            .ok()?;
     let name_idx = query.capture_names().iter().position(|n| *n == "name")?;
 
     let mut matches_nodes = Vec::new();
@@ -612,18 +598,12 @@ fn try_replace_python_full_function(
         if name_cap.node.utf8_text(source.as_bytes()).ok() != Some(symbol) {
             continue;
         }
-        let Some(fn_node) = name_cap
-            .node
-            .parent()
-            .filter(|p| p.kind() == "function_definition")
+        let Some(fn_node) = name_cap.node.parent().filter(|p| p.kind() == "function_definition")
         else {
             continue;
         };
         let target_node = if payload_has_decorators {
-            fn_node
-                .parent()
-                .filter(|p| p.kind() == "decorated_definition")
-                .unwrap_or(fn_node)
+            fn_node.parent().filter(|p| p.kind() == "decorated_definition").unwrap_or(fn_node)
         } else {
             fn_node
         };
@@ -635,9 +615,7 @@ fn try_replace_python_full_function(
     let range = &matches_nodes[0];
     let mut replace_start = range.start;
     let line_start = source[..replace_start].rfind('\n').map_or(0, |nl| nl + 1);
-    let target_indent = if source[line_start..replace_start]
-        .chars()
-        .all(|c| c == ' ' || c == '\t')
+    let target_indent = if source[line_start..replace_start].chars().all(|c| c == ' ' || c == '\t')
     {
         let ind = &source[line_start..replace_start];
         replace_start = line_start;
@@ -649,10 +627,7 @@ fn try_replace_python_full_function(
     // Re-indent the full definition relative to its first line so both top-level
     // and class-method definitions preserve nesting cleanly.
     let first_non_empty = trimmed.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-    let base_strip = first_non_empty
-        .chars()
-        .take_while(|c| c.is_whitespace())
-        .count();
+    let base_strip = first_non_empty.chars().take_while(|c| c.is_whitespace()).count();
     let reindented = trimmed
         .lines()
         .map(|line| {
@@ -707,17 +682,18 @@ impl ReplaceFunctionBody {
             return Ok(());
         }
 
-        let context = match PolyglotDiffEngine::analyze_source_with_language(language, source, symbol) {
-            Ok(ctx) => ctx,
-            Err(err) => {
-                if language == SupportedLanguage::Python
-                    && try_upsert_missing_python_function(source, symbol, payload).is_some()
-                {
-                    return Ok(());
+        let context =
+            match PolyglotDiffEngine::analyze_source_with_language(language, source, symbol) {
+                Ok(ctx) => ctx,
+                Err(err) => {
+                    if language == SupportedLanguage::Python
+                        && try_upsert_missing_python_function(source, symbol, payload).is_some()
+                    {
+                        return Ok(());
+                    }
+                    return Err(MutationError::Other(err));
                 }
-                return Err(MutationError::Other(err));
-            }
-        };
+            };
 
         let normalized = normalize_polyglot_payload(language, payload, &context.original_body);
 
@@ -751,17 +727,20 @@ impl ReplaceFunctionBody {
             }
         }
 
-        let context = match PolyglotDiffEngine::analyze_source_with_language(language, source, symbol) {
-            Ok(ctx) => ctx,
-            Err(err) => {
-                if language == SupportedLanguage::Python {
-                    if let Some(inserted) = try_upsert_missing_python_function(source, symbol, payload) {
-                        return Ok(inserted);
+        let context =
+            match PolyglotDiffEngine::analyze_source_with_language(language, source, symbol) {
+                Ok(ctx) => ctx,
+                Err(err) => {
+                    if language == SupportedLanguage::Python {
+                        if let Some(inserted) =
+                            try_upsert_missing_python_function(source, symbol, payload)
+                        {
+                            return Ok(inserted);
+                        }
                     }
+                    return Err(MutationError::Other(err));
                 }
-                return Err(MutationError::Other(err));
-            }
-        };
+            };
 
         // The payload may be either a bare body block (e.g. `a + b`) or a
         // complete function definition (e.g. `pub fn add(...) -> i32 { a + b }`).
@@ -1629,7 +1608,8 @@ mod python_patch_regression {
     fn python_full_def_payload_updates_signature_and_parameters() {
         let source = "def _ref_conv(x, w):\n    return x @ w\n";
         let path = Path::new("tests/test_vision_unit.py");
-        let payload = "def _ref_conv(x, w, patch_size: int = 4) -> object:\n    return (x, w, patch_size)\n";
+        let payload =
+            "def _ref_conv(x, w, patch_size: int = 4) -> object:\n    return (x, w, patch_size)\n";
 
         let mutated = ReplaceFunctionBody::apply_for_path(path, source, "_ref_conv", payload)
             .expect("Python signature update must succeed");

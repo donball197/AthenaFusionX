@@ -509,6 +509,11 @@ pub fn extract_actions(response: &str) -> Result<Vec<AgentAction>> {
         Ok(actions) => Ok(actions),
         Err(vec_err) => {
             if clean_text.trim_start().starts_with('[') {
+                if let Some(repaired) = repair_malformed_action_array(&clean_text) {
+                    if let Ok(actions) = serde_json::from_str::<Vec<AgentAction>>(&repaired) {
+                        return Ok(actions);
+                    }
+                }
                 return Err(anyhow::anyhow!("JSON serialization failed: {}", vec_err));
             }
             match serde_json::from_str::<AgentAction>(&clean_text) {
@@ -516,6 +521,117 @@ pub fn extract_actions(response: &str) -> Result<Vec<AgentAction>> {
                 Err(e) => Err(anyhow::anyhow!("JSON serialization failed: {}", e)),
             }
         }
+    }
+}
+
+fn slice_first_json_array(raw: &str) -> &str {
+    let bytes = raw.as_bytes();
+    let Some(start) = bytes.iter().position(|&b| b == b'[') else {
+        return raw;
+    };
+    let mut in_str = false;
+    let mut escape = false;
+    let mut depth = 0usize;
+    for (idx, &b) in bytes[start..].iter().enumerate() {
+        if in_str {
+            if escape {
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'[' => depth += 1,
+            b']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return &raw[start..=start + idx];
+                }
+            }
+            _ => {}
+        }
+    }
+    raw
+}
+
+fn inject_missing_reasoning_key(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 32);
+    let mut i = 0usize;
+    let bytes = raw.as_bytes();
+    let mut in_str = false;
+    let mut escape = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            let ch = raw[i..].chars().next().unwrap();
+            out.push(ch);
+            if escape {
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            i += ch.len_utf8();
+            continue;
+        }
+        if b == b',' {
+            out.push(',');
+            i += 1;
+            let ws_start = i;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            out.push_str(&raw[ws_start..i]);
+            if i < bytes.len() && bytes[i] == b'"' {
+                let str_start = i;
+                i += 1;
+                let mut s_esc = false;
+                while i < bytes.len() {
+                    if s_esc {
+                        s_esc = false;
+                    } else if bytes[i] == b'\\' {
+                        s_esc = true;
+                    } else if bytes[i] == b'"' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                let str_end = i;
+                let mut after = i;
+                while after < bytes.len() && bytes[after].is_ascii_whitespace() {
+                    after += 1;
+                }
+                if after < bytes.len() && bytes[after] == b'}' {
+                    out.push_str("\"reasoning\": ");
+                }
+                out.push_str(&raw[str_start..str_end]);
+                continue;
+            }
+            continue;
+        }
+        let ch = raw[i..].chars().next().unwrap();
+        out.push(ch);
+        if b == b'"' {
+            in_str = true;
+        }
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn repair_malformed_action_array(raw: &str) -> Option<String> {
+    let sliced = slice_first_json_array(raw);
+    let repaired = inject_missing_reasoning_key(sliced);
+    if repaired != raw {
+        Some(repaired)
+    } else {
+        None
     }
 }
 
@@ -528,6 +644,17 @@ mod tests {
         let actions = extract_actions(json).expect("extract_actions should succeed");
         assert_eq!(actions.len(), 1, "expected exactly one action");
         actions.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn extract_actions_salvages_missing_reasoning_key_and_trailing_reasoning() {
+        let missing_key = r#"[{"type":"patch_function","path":"a.py","function_name":"f","new_body":"def f(): pass","Fix @ operator"}]"#;
+        let a = extract_single(missing_key);
+        assert!(matches!(a, AgentAction::PatchFunction { .. }));
+
+        let trailing = r#"[{"type":"patch_function","path":"a.py","function_name":"f","new_body":"def f(): pass","Fix @"} ], "reasoning": "outer"}]"#;
+        let b = extract_single(trailing);
+        assert!(matches!(b, AgentAction::PatchFunction { .. }));
     }
 
     #[test]

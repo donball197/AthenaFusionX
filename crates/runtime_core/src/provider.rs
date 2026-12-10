@@ -95,6 +95,9 @@ pub fn resolve_provider(model_name: &str) -> ProviderResolved {
         || model.contains("meta/")
         || model.starts_with("google/")
         || model.starts_with("poolside/")
+        || model.starts_with("minimaxai/")
+        || model.starts_with("stepfun-ai/")
+        || model.starts_with("thinkingmachines/")
     {
         let api_key = env::var("NVIDIA_API_KEY").unwrap_or_default();
         return ProviderResolved {

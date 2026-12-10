@@ -411,9 +411,7 @@ impl CorticalLoop {
                     let marker = format!("[READ_OK] {}", path.trim());
                     let already_read = session.local_evidence.contains(&marker);
                     if already_read {
-                        self.log(format!(
-                            "\x1b[90m  -> Skipped already-read: {}\x1b[0m", h
-                        ));
+                        self.log(format!("\x1b[90m  -> Skipped already-read: {}\x1b[0m", h));
                         return false;
                     }
                 }
@@ -822,7 +820,7 @@ fn inherit_physical_evidence(evidence: &str) -> (String, InheritStats) {
                 blocks.push(b);
             }
             cur = Some(vec![line]);
-        } else if is_marker(t) {
+        } else if !t.starts_with("[CMD_HASH]") && is_marker(t) {
             if let Some(b) = cur.take() {
                 blocks.push(b);
             }
@@ -1023,7 +1021,7 @@ pub(crate) fn filter_claim_bound_lineage(
             if !first_tok.is_empty() && local_lower.contains(first_tok) {
                 return true;
             }
-            return pure_synthesis_node;
+            return pure_synthesis_node || (has_write_deliverable && claimed_cmds.is_empty());
         }
         if let Some(rest) = h.strip_prefix("[SEARCH_CODE_OK]") {
             if pure_synthesis_node {
@@ -1121,6 +1119,21 @@ pub(crate) struct InheritStats {
 mod claim_bound_lineage_tests {
     use super::filter_claim_bound_lineage;
     use crate::completion_engine::CompletionCondition as CC;
+
+    #[test]
+    fn write_deliverable_with_read_req_retains_predecessor_cmd_evidence() {
+        let inherited = "[CMD_OK] Command: uname -m && git --version\nStatus: exit status: 0\naarch64\ngit version 2.47.3\n[READ_OK] Cargo.toml\n[workspace]\n";
+        let mission = "OBJECTIVE: Write verified acquisition results to /root/athena-research/ACQUISITION_MANIFEST.md.\nROOT DIRECTIVE CONTEXT:\nRecord toolchain and repo verification.\n";
+        let conds = vec![
+            CC::ReadPathAcquired { path: "Cargo.toml".into() },
+            CC::WritePathAcquired { path: "/root/athena-research/ACQUISITION_MANIFEST.md".into() },
+        ];
+        let (out, kept, pruned) = filter_claim_bound_lineage(inherited, mission, &conds);
+        assert_eq!(kept, 2);
+        assert_eq!(pruned, 0);
+        assert!(out.contains("uname -m && git --version"));
+        assert!(out.contains("Cargo.toml"));
+    }
 
     #[test]
     fn prunes_unrelated_paths_and_commands_while_keeping_overlapping_claims() {
@@ -1306,5 +1319,23 @@ mod inherit_evidence_tests {
         );
         assert_eq!(stats.truncated, 1);
         assert_eq!(stats.dropped, 0);
+    }
+
+    #[test]
+    fn inherit_physical_evidence_retains_cmd_ok_stdout_past_cmd_hash() {
+        let ev = "\
+[CMD_OK] Command: wc -l crates/terminal_core/src/*.rs
+Status: exit status: 0
+[CMD_HASH] a71d5ac82613f54470accdec9c7a56d14403f7e472e86cc8c7ca79c1dc0bc79c
+STDOUT:
+    87 crates/terminal_core/src/color.rs
+  3272 total
+[EVENT] done
+";
+        let (out, stats) = inherit_physical_evidence(ev);
+        assert_eq!(stats.total_blocks, 1);
+        assert!(out.contains("STDOUT:"), "STDOUT header was dropped: {out}");
+        assert!(out.contains("87 crates/terminal_core/src/color.rs"), "STDOUT body dropped: {out}");
+        assert!(out.contains("3272 total"), "STDOUT tail dropped: {out}");
     }
 }

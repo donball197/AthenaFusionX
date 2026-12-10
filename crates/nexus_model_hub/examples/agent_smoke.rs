@@ -5,12 +5,30 @@ use tokio::sync::broadcast;
 async fn main() -> anyhow::Result<()> {
     let key = std::env::var("NVIDIA_API_KEY").unwrap_or_default();
     let client = reqwest::Client::new();
-    for model in ["nvidia/nemotron-3-ultra-550b-a55b", "z-ai/glm-5.3", "z-ai/glm-5.3-flash"] {
+    let models: Vec<String> = {
+        let cli: Vec<String> = std::env::args().skip(1).collect();
+        if !cli.is_empty() {
+            cli
+        } else {
+            std::env::var("NEXUS_HEAVY_CASCADE")
+                .or_else(|_| std::env::var("NEXUS_LIGHT_CASCADE"))
+                .unwrap_or_default()
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        }
+    };
+    anyhow::ensure!(
+        !models.is_empty(),
+        "Pass model IDs as CLI args or set NEXUS_HEAVY_CASCADE / NEXUS_LIGHT_CASCADE"
+    );
+    for model in models {
         let (tx, mut rx) = broadcast::channel::<String>(4096);
         let agent = MicroAgent::init(tx)?;
         let ctx = ContextPacket {
             system_prompt: Some("You are terse.".into()),
-            model_override: Some(model.into()),
+            model_override: Some(model.clone()),
             ..Default::default()
         };
         let res = agent

@@ -143,7 +143,8 @@ pub fn execute_tool(workspace_root: &Path, name: &str, arguments: &Value) -> Str
                     // Validate Python syntax before writing .py files
                     if target.extension().map_or(false, |e| e == "py") {
                         if let Err(e) = validate_python_syntax(&cleaned) {
-                            return json!({ "error": format!("WRITE_REJECTED: {}", e) }).to_string();
+                            return json!({ "error": format!("WRITE_REJECTED: {}", e) })
+                                .to_string();
                         }
                     }
                     if let Some(parent) = target.parent() {
@@ -155,7 +156,8 @@ pub fn execute_tool(workspace_root: &Path, name: &str, arguments: &Value) -> Str
                             "bytes": cleaned.len(),
                             "path": rel,
                             "note": "File written. Verify with read_file if needed."
-                        }).to_string(),
+                        })
+                        .to_string(),
                         Err(e) => json!({ "error": format!("WRITE_FAILED: {}", e) }).to_string(),
                     }
                 }
@@ -202,8 +204,11 @@ pub fn execute_tool(workspace_root: &Path, name: &str, arguments: &Value) -> Str
                                     "ok": true,
                                     "lines_replaced": format!("{}-{}", start, end_clamped),
                                     "total_lines": result.len()
-                                }).to_string(),
-                                Err(e) => json!({ "error": format!("WRITE_FAILED: {}", e) }).to_string(),
+                                })
+                                .to_string(),
+                                Err(e) => {
+                                    json!({ "error": format!("WRITE_FAILED: {}", e) }).to_string()
+                                }
                             }
                         }
                     }
@@ -214,7 +219,6 @@ pub fn execute_tool(workspace_root: &Path, name: &str, arguments: &Value) -> Str
     }
 }
 
-
 /// Strip markdown fence residue: leading ```lang or bare language tag,
 /// trailing ```. Returns the clean code content.
 fn strip_fence_residue(content: &str) -> String {
@@ -222,7 +226,9 @@ fn strip_fence_residue(content: &str) -> String {
     // Strip leading fence or bare language tag
     if let Some(first) = lines.first() {
         let t = first.trim();
-        if t.starts_with("```") || matches!(t, "python" | "py" | "python3" | "rust" | "rs" | "bash" | "sh" | "shell") {
+        if t.starts_with("```")
+            || matches!(t, "python" | "py" | "python3" | "rust" | "rs" | "bash" | "sh" | "shell")
+        {
             lines.remove(0);
         }
     }

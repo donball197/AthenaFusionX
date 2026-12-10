@@ -966,7 +966,19 @@ pub(crate) fn next_unmet_read(
         CC::ReadPathAcquired { path }
             if !crate::cortical::contract_advance::condition_is_met(c, evidence) =>
         {
-            Some(path.clone())
+            let pending_new_deliverable = conditions.iter().any(|other| match other {
+                CC::WritePathAcquired { path: w } => {
+                    crate::evidence_paths::paths_equivalent(path, w)
+                        && !crate::evidence_markers::write_path_satisfied(evidence, w)
+                        && !std::path::Path::new(path).exists()
+                }
+                _ => false,
+            });
+            if pending_new_deliverable {
+                None
+            } else {
+                Some(path.clone())
+            }
         }
         _ => None,
     })

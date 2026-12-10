@@ -170,16 +170,23 @@ impl CorticalLoop {
         }
 
         if filtered_actions.is_empty() {
-            let patch_fn_repeat =
-                vetoed_keys.iter().any(|k| k.starts_with("patch_function:"));
+            let patch_fn_repeat = vetoed_keys.iter().any(|k| k.starts_with("patch_function:"));
             let edit_repeat = patch_fn_repeat
-                || vetoed_keys.iter().any(|k| {
-                    k.starts_with("replace_lines:") || k.starts_with("diff_patch:")
-                });
+                || vetoed_keys
+                    .iter()
+                    .any(|k| k.starts_with("replace_lines:") || k.starts_with("diff_patch:"));
             let in_conformance_repair =
                 crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
                     .contains("[WRITE_CONFORMANCE_FAILED]");
-            let decay_amount = if edit_repeat && in_conformance_repair { 0.10 } else { 0.20 };
+            let decay_amount = if in_conformance_repair {
+                if edit_repeat {
+                    0.10
+                } else {
+                    0.08
+                }
+            } else {
+                0.20
+            };
             if let Some(h_id) = session.best_hypothesis_id {
                 Self::decay_hypothesis_belief(session, h_id, decay_amount);
                 if let Some(node) = session.graph.nodes.get(&h_id) {
@@ -248,7 +255,11 @@ impl CorticalLoop {
                 let already_injected =
                     crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
                         .contains("[STUCK_HALT_INJECTED]");
-                if recon_done && !already_injected && !session.contract.is_mutation_task && session.contract.required_artifact_paths.is_empty() {
+                if recon_done
+                    && !already_injected
+                    && !session.contract.is_mutation_task
+                    && session.contract.required_artifact_paths.is_empty()
+                {
                     self.log(
                         "\x1b[1;33m>> [STUCK NODE] Recon complete; injecting evidence-derived halt instead of failing.\x1b[0m"
                             .to_string(),
@@ -271,7 +282,8 @@ impl CorticalLoop {
                     let reread_count = crate::cortical::util::strip_read_bodies_for_markers(
                         &session.local_evidence,
                     )
-                    .matches("[STUCK_FORCED_REREAD]").count();
+                    .matches("[STUCK_FORCED_REREAD]")
+                    .count();
                     if reread_count < 2
                         && session.local_evidence.contains("[WRITE_CONFORMANCE_FAILED]")
                     {
@@ -286,12 +298,20 @@ impl CorticalLoop {
                                 })
                             })
                             .filter(|path| {
-                                let last_read = session.local_evidence.rfind(&format!("[READ_OK] {}", path));
+                                let last_read =
+                                    session.local_evidence.rfind(&format!("[READ_OK] {}", path));
                                 let last_mut = [
                                     session.local_evidence.rfind(&format!("[WRITE_OK] {}", path)),
-                                    session.local_evidence.rfind(&format!("[REPLACE_LINES_OK] {}", path)),
-                                    session.local_evidence.rfind(&format!("[DIFF_PATCH_OK] {}", path)),
-                                    session.local_evidence.rfind(&format!("[CONFORMANCE_EDIT_NOTE] Surgical edit applied to `{}`", path)),
+                                    session
+                                        .local_evidence
+                                        .rfind(&format!("[REPLACE_LINES_OK] {}", path)),
+                                    session
+                                        .local_evidence
+                                        .rfind(&format!("[DIFF_PATCH_OK] {}", path)),
+                                    session.local_evidence.rfind(&format!(
+                                        "[CONFORMANCE_EDIT_NOTE] Surgical edit applied to `{}`",
+                                        path
+                                    )),
                                 ]
                                 .into_iter()
                                 .flatten()

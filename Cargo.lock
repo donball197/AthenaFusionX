@@ -3473,6 +3473,7 @@ dependencies = [
  "futures-util",
  "reqwest",
  "serde_json",
+ "terminal_core",
  "tokio",
  "tokio-tungstenite 0.21.0",
 ]
@@ -3491,6 +3492,7 @@ version = "3.0.0"
 dependencies = [
  "anyhow",
  "dotenvy",
+ "nexus_runtime_core",
  "regex",
  "serde",
  "serde_json",
@@ -6053,6 +6055,19 @@ dependencies = [
 [[package]]
 name = "terminal_core"
 version = "3.0.0"
+dependencies = [
+ "anyhow",
+ "crossterm",
+ "dotenvy",
+ "futures-util",
+ "libc",
+ "ratatui",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite 0.21.0",
+]
 
 [[package]]
 name = "terminfo"

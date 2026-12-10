@@ -188,42 +188,43 @@ impl CorticalLoop {
                 &session.local_evidence,
                 current_belief,
             );
-        let (recon_ready_for_write, has_recon_conditions_for_write) =
-            if unwritten_targets.is_empty() {
-                (
-                    recon_ready,
-                    crate::completion_engine::SubgoalCompletionEngine::has_recon_conditions(
-                        &session.contract,
-                    ),
-                )
-            } else {
-                let mut write_contract = session.contract.clone();
-                write_contract.conditions.retain(|c| match c {
-                    crate::completion_engine::CompletionCondition::CommandExecutionVerified {
-                        command,
-                    }
-                    | crate::completion_engine::CompletionCondition::MathematicalExecutionVerified {
-                        command,
-                    } => !unwritten_targets.iter().any(|u| {
-                        command.contains(u.as_str())
-                            || std::path::Path::new(u)
-                                .file_name()
-                                .and_then(|f| f.to_str())
-                                .is_some_and(|fname| command.contains(fname))
-                    }),
-                    _ => true,
-                });
-                (
-                    crate::completion_engine::SubgoalCompletionEngine::reconnaissance_complete(
-                        &write_contract,
-                        &session.local_evidence,
-                        current_belief,
-                    ),
-                    crate::completion_engine::SubgoalCompletionEngine::has_recon_conditions(
-                        &write_contract,
-                    ),
-                )
-            };
+        let (recon_ready_for_write, has_recon_conditions_for_write) = if unwritten_targets
+            .is_empty()
+        {
+            (
+                recon_ready,
+                crate::completion_engine::SubgoalCompletionEngine::has_recon_conditions(
+                    &session.contract,
+                ),
+            )
+        } else {
+            let mut write_contract = session.contract.clone();
+            write_contract.conditions.retain(|c| match c {
+                crate::completion_engine::CompletionCondition::CommandExecutionVerified {
+                    command,
+                }
+                | crate::completion_engine::CompletionCondition::MathematicalExecutionVerified {
+                    command,
+                } => !unwritten_targets.iter().any(|u| {
+                    command.contains(u.as_str())
+                        || std::path::Path::new(u)
+                            .file_name()
+                            .and_then(|f| f.to_str())
+                            .is_some_and(|fname| command.contains(fname))
+                }),
+                _ => true,
+            });
+            (
+                crate::completion_engine::SubgoalCompletionEngine::reconnaissance_complete(
+                    &write_contract,
+                    &session.local_evidence,
+                    current_belief,
+                ),
+                crate::completion_engine::SubgoalCompletionEngine::has_recon_conditions(
+                    &write_contract,
+                ),
+            )
+        };
 
         // An outstanding artifact may enter the write phase only after the
         // deterministic reconnaissance contract is actually satisfied.
@@ -251,11 +252,12 @@ impl CorticalLoop {
             unresolved_pytest_conformance_needs_inspection(&session.local_evidence);
         let pytest_failure_unresolved =
             unresolved_pytest_conformance_failure(&session.local_evidence);
-        let write_phase_ready = Self::write_phase_ready(
-            &session.contract,
-            &unwritten_targets,
-            recon_ready_for_write || !has_recon_conditions,
-        ) && (coverage_gaps_closed || pytest_inspect_pending || pytest_failure_unresolved);
+        let write_phase_ready =
+            Self::write_phase_ready(
+                &session.contract,
+                &unwritten_targets,
+                recon_ready_for_write || !has_recon_conditions,
+            ) && (coverage_gaps_closed || pytest_inspect_pending || pytest_failure_unresolved);
 
         // DETERMINISTIC PHASE TRANSITION:
         //
@@ -289,7 +291,6 @@ impl CorticalLoop {
                     .unwrap_or(0);
                 let since_write = &session.local_evidence[since_write_start..];
                 !since_write.contains(&format!("[READ_OK] {}", p))
-                    && !since_write.contains(&format!("[VERIFY_READ_PENDING] {}", p))
             });
 
         let target_is_code_early = session
@@ -468,7 +469,6 @@ impl CorticalLoop {
 
             strategy
         } else if auto_verify_path.is_some()
-            && session.contract.is_mutation_task
             && unwritten_targets.is_empty()
             && crate::evidence_markers::has_mutation_marker(&session.local_evidence)
         {
@@ -477,10 +477,23 @@ impl CorticalLoop {
                 "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m Artifact written; forcing verification read `read_file:{}` before halt.",
                 p
             ));
-            session.local_evidence.push_str(&format!(
-                "\n[VERIFY_READ_PENDING] {}\n[NODE PHASE] The artifact was written. Read it back now so its claims can be paired with READ_OK evidence; halt only after that.\n",
-                p
-            ));
+            let direct = format!("[WRITE_OK] {}", p);
+            let synth = format!("Successfully synthesized and wrote report to {}", p);
+            let since_write_start = session
+                .local_evidence
+                .rfind(&direct)
+                .into_iter()
+                .chain(session.local_evidence.rfind(&synth))
+                .max()
+                .unwrap_or(0);
+            if !session.local_evidence[since_write_start..]
+                .contains(&format!("[VERIFY_READ_PENDING] {}", p))
+            {
+                session.local_evidence.push_str(&format!(
+                    "\n[VERIFY_READ_PENDING] {}\n[NODE PHASE] The artifact was written. Read it back now so its claims can be paired with READ_OK evidence; halt only after that.\n",
+                    p
+                ));
+            }
             format!("read_file:{}", p)
         } else if session.contract.is_mutation_task
             && !session.contract.required_artifact_paths.is_empty()
@@ -847,7 +860,8 @@ impl CorticalLoop {
                     let clean_ev = strip_read_bodies_for_markers(&session.local_evidence);
                     let (violation_count, vetoes_since_progress) = {
                         let lines: Vec<&str> = clean_ev.lines().collect();
-                        let last_ok = lines.iter()
+                        let last_ok = lines
+                            .iter()
                             .rposition(|l| {
                                 let t = l.trim_start();
                                 t.starts_with("[WRITE_OK]")
@@ -862,7 +876,8 @@ impl CorticalLoop {
                             .unwrap_or(0);
                         let since_progress = lines[last_ok..].join("\n");
                         let v_count = strategy_violation_count(&since_progress);
-                        let c_vetoes = lines.iter()
+                        let c_vetoes = lines
+                            .iter()
                             .skip(last_ok)
                             .filter(|l| {
                                 let t = l.trim_start();
@@ -876,15 +891,23 @@ impl CorticalLoop {
                             .count();
                         (v_count, c_vetoes)
                     };
-                    let slice_attached = cleaned_ev
-                        .rfind("[WRITE_CONFORMANCE_FAILED]")
-                        .is_some_and(|pos| {
-                            session.local_evidence[pos..]
-                                .contains(&format!("[CONFORMANCE_FILE_SLICE] {}", target_path))
-                        });
-                    let latest_fail_needs_unread_inspect = cleaned_ev
-                        .rfind("[WRITE_CONFORMANCE_FAILED]")
-                        .is_some_and(|pos| {
+                    let slice_marker = format!("[CONFORMANCE_FILE_SLICE] {}", target_path);
+                    let last_mutation_pos = [
+                        "[WRITE_OK]",
+                        "[DIFF_PATCH_OK]",
+                        "[REPLACE_LINES_OK]",
+                        "[PATCH_FUNCTION_OK]",
+                    ]
+                    .iter()
+                    .filter_map(|m| session.local_evidence.rfind(m))
+                    .max()
+                    .unwrap_or(0);
+                    let slice_attached =
+                        session.local_evidence.rfind("[WRITE_CONFORMANCE_FAILED]").is_some_and(
+                            |_| session.local_evidence[last_mutation_pos..].contains(&slice_marker),
+                        );
+                    let latest_fail_needs_unread_inspect =
+                        cleaned_ev.rfind("[WRITE_CONFORMANCE_FAILED]").is_some_and(|pos| {
                             let tail = &cleaned_ev[pos..];
                             !recon_ready_for_write
                                 || tail.contains("ModuleNotFoundError:")
@@ -900,8 +923,40 @@ impl CorticalLoop {
                             Some(&target_path),
                         )
                         .is_some();
+                    let (conformance_fails_since_recovery, coder_recovery_count_early) = {
+                        let lines: Vec<&str> = clean_ev.lines().collect();
+                        let last_reset = lines
+                            .iter()
+                            .rposition(|l| {
+                                let t = l.trim_start();
+                                t.starts_with("[CODER_RECOVERY]")
+                                    || t.starts_with("[CONFORMANCE_PASSED]")
+                            })
+                            .map(|idx| idx + 1)
+                            .unwrap_or(0);
+                        let fails = lines[last_reset..]
+                            .iter()
+                            .filter(|l| l.trim_start().starts_with("[WRITE_CONFORMANCE_FAILED]"))
+                            .count();
+                        let recoveries = lines
+                            .iter()
+                            .filter(|l| l.trim_start().starts_with("[CODER_RECOVERY]"))
+                            .count();
+                        (fails, recoveries)
+                    };
+                    let conformance_stalled = target_path.ends_with(".py")
+                        && pytest_failure_unresolved
+                        && conformance_fails_since_recovery >= 3
+                        && coder_recovery_count_early < 2;
                     if stuck_forced_reread_target.is_some() {
                         // Keep the forced read_file:<path> active until [READ_OK] lands.
+                    } else if conformance_stalled {
+                        deadlock_coder_target = Some(target_path.clone());
+                        active_strategy = String::new();
+                        self.log(format!(
+                            "\x1b[1;33m>> [CONFORMANCE ESCALATION]\x1b[0m {} consecutive pytest conformance failures without recovery on `{}`; escalating to coder_write.",
+                            conformance_fails_since_recovery, target_path
+                        ));
                     } else if violation_count >= 3 || vetoes_since_progress >= 3 {
                         if allow_full_rewrite {
                             if target_path.ends_with(".py") {
@@ -1071,11 +1126,8 @@ impl CorticalLoop {
         // repair. Only fires if the gap hasn't been addressed.
         if !pytest_inspect_pending && !pytest_failure_unresolved {
             if let Some((gap_s, gap_e)) = coverage_gap {
-                let gap_target = session
-                    .coverage
-                    .current_path()
-                    .map(|p| p.to_string())
-                    .unwrap_or_default();
+                let gap_target =
+                    session.coverage.current_path().map(|p| p.to_string()).unwrap_or_default();
                 let is_write_deliverable = session
                     .contract
                     .required_artifact_paths
@@ -1157,7 +1209,8 @@ impl CorticalLoop {
         // mutates evidence, so it cannot accumulate or self-match.
         let conf_feedback =
             crate::cortical::prompt_builder::conformance_feedback(&session.local_evidence);
-        let locked_target_hint = if let Some(rest) = active_strategy.strip_prefix("patch_function:") {
+        let locked_target_hint = if let Some(rest) = active_strategy.strip_prefix("patch_function:")
+        {
             let mut parts = rest.splitn(2, ':');
             let lpath = parts.next().unwrap_or("").trim();
             let lfn = parts.next().unwrap_or("").trim();
@@ -1186,7 +1239,8 @@ impl CorticalLoop {
                             let tr = l.trim_start();
                             tr.starts_with(&p_sync) || tr.starts_with(&p_async)
                         }) {
-                            let base_indent = lines[def_idx].len() - lines[def_idx].trim_start().len();
+                            let base_indent =
+                                lines[def_idx].len() - lines[def_idx].trim_start().len();
                             let mut end_idx = def_idx + 1;
                             while end_idx < lines.len() {
                                 let l = lines[end_idx];
@@ -1252,14 +1306,27 @@ impl CorticalLoop {
                 dpath
             ));
             session.budget.record_call();
-            direct_coder_code = self.coder_write(session, dpath, &[]).await;
+            direct_coder_code = self.coder_write(session, mission, dpath, &[]).await;
         }
 
         let clean_ev_for_halt = strip_read_bodies_for_markers(&session.local_evidence);
-        let conformance_passed_for_halt = clean_ev_for_halt.contains("[CONFORMANCE_PASSED]")
-            && !clean_ev_for_halt
-                .lines()
-                .any(|l| l.trim_start().starts_with("[WRITE_CONFORMANCE_FAILED]"));
+        let conformance_passed_for_halt = clean_ev_for_halt
+            .rfind("[CONFORMANCE_PASSED]")
+            .is_some_and(|p| {
+                clean_ev_for_halt
+                    .rfind("[WRITE_CONFORMANCE_FAILED]")
+                    .is_none_or(|f| p > f)
+                    && [
+                        "[WRITE_OK]",
+                        "[PATCH_FUNCTION_OK]",
+                        "[DIFF_PATCH_OK]",
+                        "[REPLACE_LINES_OK]",
+                    ]
+                    .iter()
+                    .filter_map(|m| clean_ev_for_halt.rfind(m))
+                    .max()
+                    .is_none_or(|w| p > w)
+            });
         let direct_conformance_halt: Option<String> = if proposal_strategy == "halt"
             && !session.contract.read_only
             && unwritten_targets.is_empty()
@@ -1311,10 +1378,8 @@ impl CorticalLoop {
                 ("[direct coder_write]".to_string(), synth, false)
             }
             (_, _, Some(halt_reasoning)) => {
-                let synth = vec![AgentAction::Halt {
-                    _thought_process: None,
-                    reasoning: halt_reasoning,
-                }];
+                let synth =
+                    vec![AgentAction::Halt { _thought_process: None, reasoning: halt_reasoning }];
                 ("[direct conformance_halt]".to_string(), synth, false)
             }
             _ => {
@@ -1357,20 +1422,22 @@ impl CorticalLoop {
                 // parsed JSON values; we strip at the string level here so the
                 // JSON parser can even see the structure.
                 let raw_proposal = {
-                    let stripped: String = crate::proposal_sanitize::strip_control_tokens(&raw_proposal);
+                    let stripped: String =
+                        crate::proposal_sanitize::strip_control_tokens(&raw_proposal);
                     crate::json_parser::sanitize_json_escapes(&stripped)
                 };
-                let (actions, extract_failed) =
-                    match crate::json_parser::extract_actions(&raw_proposal) {
-                        Ok(parsed) => (parsed, false),
-                        Err(parse_err) => {
-                            self.log(format!(
+                let (actions, extract_failed) = match crate::json_parser::extract_actions(
+                    &raw_proposal,
+                ) {
+                    Ok(parsed) => (parsed, false),
+                    Err(parse_err) => {
+                        self.log(format!(
                                 "\x1b[31m>> [CORTEX PARSE] extract_actions rejected proposal: {}\x1b[0m",
                                 parse_err
                             ));
-                            (Vec::new(), true)
-                        }
-                    };
+                        (Vec::new(), true)
+                    }
+                };
                 (raw_proposal, actions, extract_failed)
             }
         };
@@ -1430,7 +1497,9 @@ impl CorticalLoop {
                 };
                 self.log(format!("\x1b[35m>> [FORMAT RETRY PROPOSAL]:\x1b[0m {}", cleaned_retry));
                 raw_proposal = cleaned_retry;
-                let (retry_actions, retry_err) = match crate::json_parser::extract_actions(&raw_proposal) {
+                let (retry_actions, retry_err) = match crate::json_parser::extract_actions(
+                    &raw_proposal,
+                ) {
                     Ok(parsed) => (parsed, false),
                     Err(e) => {
                         self.log(format!(
@@ -1534,10 +1603,23 @@ impl CorticalLoop {
                     || trimmed.ends_with("END OF REPORT");
                 let looks_truncated = trimmed.len() > 300 && !clean_ending;
                 let clean_ev = strip_read_bodies_for_markers(&session.local_evidence);
-                let conformance_passed_clean = clean_ev.contains("[CONFORMANCE_PASSED]")
-                    && !clean_ev
-                        .lines()
-                        .any(|l| l.trim_start().starts_with("[WRITE_CONFORMANCE_FAILED]"));
+                let conformance_passed_clean = clean_ev
+                    .rfind("[CONFORMANCE_PASSED]")
+                    .is_some_and(|p| {
+                        clean_ev
+                            .rfind("[WRITE_CONFORMANCE_FAILED]")
+                            .is_none_or(|f| p > f)
+                            && [
+                                "[WRITE_OK]",
+                                "[PATCH_FUNCTION_OK]",
+                                "[DIFF_PATCH_OK]",
+                                "[REPLACE_LINES_OK]",
+                            ]
+                            .iter()
+                            .filter_map(|m| clean_ev.rfind(m))
+                            .max()
+                            .is_none_or(|w| p > w)
+                    });
                 let claims_stale_failure = conformance_passed_clean
                     && (trimmed.contains("is failing")
                         || trimmed.contains("incorrect assertion")
@@ -1555,7 +1637,9 @@ impl CorticalLoop {
                     ));
                     *reasoning = combined;
                 } else if looks_truncated {
-                    let tail: String = trimmed[trimmed.floor_char_boundary(trimmed.len().saturating_sub(30))..].to_string();
+                    let tail: String = trimmed
+                        [trimmed.floor_char_boundary(trimmed.len().saturating_sub(30))..]
+                        .to_string();
                     let digest = auto_halt_report_gate_pass(&session.local_evidence);
                     let prefix = &trimmed[..trimmed.floor_char_boundary(trimmed.len().min(200))];
                     let combined = format!("{}\n\n[TRUNCATION DIGEST]\n{}", prefix, digest);
@@ -1811,7 +1895,7 @@ impl CorticalLoop {
             || deadlock_trigger)
             && stuck_forced_reread_target.is_none()
             && coder_recovery_count < 3
-            && allow_full_rewrite
+            && (allow_full_rewrite || deadlock_trigger)
         {
             if let Some(target) = deadlock_coder_target.clone().or_else(|| {
                 active_strategy
@@ -1824,16 +1908,16 @@ impl CorticalLoop {
                 let cleaned = strip_read_bodies_for_markers(&session.local_evidence);
                 let failure: String = cleaned
                     .rfind("[WRITE_CONFORMANCE_FAILED]")
-                    .map(|i| cleaned[i..].chars().take(5000).collect())
+                    .map(|i| cleaned[i..].chars().take(16_000).collect())
                     .unwrap_or_default();
                 let current: String = std::fs::read_to_string(&target)
-                    .map(|c| c.chars().take(24_000).collect())
+                    .map(|c| c.chars().take(40_000).collect())
                     .unwrap_or_default();
                 let defects = vec![format!(
                     "Output ONLY valid Python source starting at line 1 (no prose, no numbered list, no Unicode superscripts).\nLatest conformance failure:\n{}\nCURRENT FILE (keep what passes, fix what fails):\n{}",
                     failure, current
                 )];
-                if let Some(code) = self.coder_write(session, &target, &defects).await {
+                if let Some(code) = self.coder_write(session, mission, &target, &defects).await {
                     let trigger_why = if deadlock_trigger {
                         "Deadlock breaker triggered;"
                     } else {
@@ -1870,13 +1954,9 @@ impl CorticalLoop {
                 (coverage_gap, session.coverage.current_path().map(|p| p.to_string()))
             {
                 let clean_fb = strip_read_bodies_for_markers(&session.local_evidence);
-                let gap_already_tried = clean_fb.contains(&format!(
-                    "[READ_CHUNK_OK] File: {} | Lines {}-",
-                    gap_path, gap_s
-                )) || clean_fb.contains(&format!(
-                    "read_file_chunk:{}:{}@",
-                    gap_path, gap_s
-                ));
+                let gap_already_tried = clean_fb
+                    .contains(&format!("[READ_CHUNK_OK] File: {} | Lines {}-", gap_path, gap_s))
+                    || clean_fb.contains(&format!("read_file_chunk:{}:{}@", gap_path, gap_s));
                 if !gap_already_tried {
                     let gap_len = (gap_e as i64 - gap_s as i64 + 1).clamp(1, 400);
                     if let Ok(fallback) = serde_json::from_value::<AgentAction>(serde_json::json!({
@@ -2083,13 +2163,11 @@ impl CorticalLoop {
             defects.extend(crate::cortical::python_conformance::python_deliverable_stub_defects(
                 &cpath, &ccontent,
             ));
-            defects.extend(
-                crate::cortical::python_conformance::python_test_reference_defects(
-                    &session.contract.objective,
-                    &cpath,
-                    &ccontent,
-                ),
-            );
+            defects.extend(crate::cortical::python_conformance::python_test_reference_defects(
+                &session.contract.objective,
+                &cpath,
+                &ccontent,
+            ));
             if cpath.contains("test") && !ccontent.contains("def test_") {
                 defects
                     .push("test file must define at least one `def test_*` function".to_string());
@@ -2104,10 +2182,10 @@ impl CorticalLoop {
                 {
                     let failure: String = cleaned_ev
                         .rfind("[WRITE_CONFORMANCE_FAILED]")
-                        .map(|i| cleaned_ev[i..].chars().take(5000).collect())
+                        .map(|i| cleaned_ev[i..].chars().take(16_000).collect())
                         .unwrap_or_default();
                     let current: String = std::fs::read_to_string(&cpath)
-                        .map(|c| c.chars().take(24_000).collect())
+                        .map(|c| c.chars().take(40_000).collect())
                         .unwrap_or_default();
                     if !current.trim().is_empty() {
                         defects = vec![format!(
@@ -2121,7 +2199,7 @@ impl CorticalLoop {
                     "\x1b[1;35m>> [CODER PATH]\x1b[0m `{}` defective ({}); regenerating via raw completion.",
                     cpath, summary
                 ));
-                if let Some(code) = self.coder_write(session, &cpath, &defects).await {
+                if let Some(code) = self.coder_write(session, mission, &cpath, &defects).await {
                     if let Some(AgentAction::WriteFile { content, .. }) = actions.first_mut() {
                         *content = code;
                     }
@@ -2139,19 +2217,19 @@ impl CorticalLoop {
         //
         // Reject up to twice, then allow through with a warning so a
         // genuinely output-limited model can still terminate.
-        if let Some(AgentAction::WriteFile { path, content, .. }) = actions.first() {
+        if let Some(AgentAction::WriteFile { path, content, .. }) = actions.first_mut() {
             let deliverable = path.ends_with(".md") || path.ends_with(".txt");
             if deliverable {
-                let contract_defects =
+                let mut contract_defects =
                     deliverable_contract_defects(&session.contract.objective, content);
                 let semantic = crate::completion_engine::requires_semantic_verification(
                     &session.contract.objective,
                 ) || !deliverable_contract_defects(&session.contract.objective, "")
                     .is_empty();
-                let (unclosed_fence, truncated_ending, tiny) =
+                let (mut unclosed_fence, mut truncated_ending, mut tiny) =
                     deliverable_truncation_flags(content, semantic);
-                let incomplete = unclosed_fence || truncated_ending;
-                let missing_contract = !contract_defects.is_empty();
+                let mut incomplete = unclosed_fence || truncated_ending;
+                let mut missing_contract = !contract_defects.is_empty();
 
                 // Strip read-file bodies so the gate's own source text
                 // (which contains the literal "[WRITE_TRUNCATION]" marker)
@@ -2165,6 +2243,47 @@ impl CorticalLoop {
                     .unwrap_or(0);
                 let prior = stripped[since..].matches("[WRITE_TRUNCATION]").count();
 
+                let collapsed_single_line =
+                    contract_defects.iter().any(|d| d.contains("collapsed onto"));
+                if (incomplete || tiny || missing_contract) && (prior >= 1 || collapsed_single_line)
+                {
+                    let mut initial_reasons: Vec<String> = Vec::new();
+                    if unclosed_fence {
+                        initial_reasons.push("ends inside an unclosed ``` code fence".to_string());
+                    }
+                    if truncated_ending {
+                        initial_reasons.push("ends mid-structure".to_string());
+                    }
+                    if tiny {
+                        initial_reasons.push("too short to be a complete report".to_string());
+                    }
+                    initial_reasons.extend(contract_defects.clone());
+                    let summary: String = initial_reasons.join("; ").chars().take(240).collect();
+                    let path_owned = path.clone();
+                    self.log(format!(
+                        "\x1b[1;35m>> [DELIVERABLE PATH]\x1b[0m `{}` defective ({}); synthesizing via raw completion.",
+                        path_owned, summary
+                    ));
+                    if let Some(doc) = self
+                        .deliverable_write(session, &path_owned, &initial_reasons, semantic)
+                        .await
+                    {
+                        if let Some(AgentAction::WriteFile { content: dst, .. }) = actions.first_mut()
+                        {
+                            *dst = doc;
+                            contract_defects =
+                                deliverable_contract_defects(&session.contract.objective, dst);
+                            let flags = deliverable_truncation_flags(dst, semantic);
+                            unclosed_fence = flags.0;
+                            truncated_ending = flags.1;
+                            tiny = flags.2;
+                            incomplete = unclosed_fence || truncated_ending;
+                            missing_contract = !contract_defects.is_empty();
+                        }
+                    }
+                }
+
+                if let Some(AgentAction::WriteFile { path, content, .. }) = actions.first() {
                 if (incomplete || tiny || missing_contract) && prior < 3 {
                     let mut reasons: Vec<String> = Vec::new();
                     if unclosed_fence {
@@ -2206,6 +2325,7 @@ impl CorticalLoop {
                             path, prior, content.len()
                         ),
                     });
+                }
                 }
             } else if path.ends_with(".py")
                 || path.ends_with(".rs")
@@ -2617,16 +2737,18 @@ impl CorticalLoop {
                         !p.is_empty()
                             && !path_matches_python_target(p, Some(locked_path))
                             && p != locked_path
-                            && !session
-                                .local_evidence
-                                .contains(&format!("[READ_OK] {}", p))
+                            && !session.local_evidence.contains(&format!("[READ_OK] {}", p))
                     }
                     _ => false,
                 });
             let locked_patch_fn_mismatch = active_strategy.starts_with("patch_function:")
-                && ((!strategy_ok && !top_level_import_diff_ok && !external_module_inspect_ok)
+                && ((!strategy_ok
+                    && !top_level_import_diff_ok
+                    && !external_module_inspect_ok
+                    && !veto_pivot_ok)
                     || stalled_patch_target);
-            let violation_decay = if unresolved_pytest_conformance_failure(&session.local_evidence) {
+            let violation_decay = if unresolved_pytest_conformance_failure(&session.local_evidence)
+            {
                 0.05
             } else {
                 0.20
@@ -2748,10 +2870,24 @@ impl CorticalLoop {
     async fn coder_write(
         &self,
         session: &EpistemicSession,
+        mission: &str,
         path: &str,
         first_defects: &[String],
     ) -> Option<String> {
-        let models = crate::model_config::get_heavy_models();
+        let mut models = Vec::new();
+        if let Ok(cm) = std::env::var("NEXUS_CODER_MODEL") {
+            for entry in cm.split(',') {
+                let entry = entry.trim().to_string();
+                if !entry.is_empty() && !models.contains(&entry) {
+                    models.push(entry);
+                }
+            }
+        }
+        for m in crate::model_config::get_heavy_models() {
+            if !models.contains(&m) {
+                models.push(m);
+            }
+        }
         if models.is_empty() {
             return None;
         }
@@ -2835,6 +2971,18 @@ impl CorticalLoop {
         } else {
             ""
         };
+        let mission_block = {
+            let m = mission.trim();
+            let o = session.contract.objective.trim();
+            if m.is_empty() || m == o {
+                String::new()
+            } else {
+                format!(
+                    "MISSION BRIEF (exact user requirements & facts):\n{}\n\n",
+                    m.chars().take(12_000).collect::<String>()
+                )
+            }
+        };
         let mut feedback = if first_defects.is_empty() {
             String::new()
         } else {
@@ -2843,9 +2991,10 @@ impl CorticalLoop {
         for attempt in 0..3usize {
             let slice = &models[attempt.min(models.len() - 1)..];
             let prompt = format!(
-                "Write the complete contents of `{path}`.\nOUTPUT RULES: output ONLY raw Python source, starting with the first line of the file. No prose, no markdown fences, no XML tags, no explanation.\n\n{test_quality_rules}OBJECTIVE:\n{obj}\n\n{grounding}{feedback}\nEVIDENCE (source files already read):\n{evidence}\n",
+                "Write the complete contents of `{path}`.\nOUTPUT RULES: output ONLY raw Python source, starting with the first line of the file. No prose, no markdown fences, no XML tags, no explanation.\n\n{test_quality_rules}{mission_block}OBJECTIVE:\n{obj}\n\n{grounding}{feedback}\nEVIDENCE (source files already read):\n{evidence}\n",
                 path = path,
                 test_quality_rules = test_quality_rules,
+                mission_block = mission_block,
                 obj = session.contract.objective,
                 feedback = feedback,
                 grounding = grounding,
@@ -2923,8 +3072,176 @@ impl CorticalLoop {
         }
         None
     }
+
+    /// Produce a complete Markdown/text deliverable via raw completion (bypassing
+    /// JSON tool-argument string escaping) and validate it with the same
+    /// contract/truncation gates before accepting it.
+    async fn deliverable_write(
+        &self,
+        session: &EpistemicSession,
+        path: &str,
+        first_defects: &[String],
+        semantic: bool,
+    ) -> Option<String> {
+        let mut models = Vec::new();
+        for env_key in ["NEXUS_PLANNER_MODEL", "NEXUS_PLANNER_CASCADE", "NEXUS_HEAVY_CASCADE"] {
+            if let Ok(val) = std::env::var(env_key) {
+                for entry in val.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+                    if !models.iter().any(|m| m == entry) {
+                        models.push(entry.to_string());
+                    }
+                }
+            }
+        }
+        for m in crate::model_config::get_heavy_models() {
+            if !models.contains(&m) {
+                models.push(m);
+            }
+        }
+        if models.is_empty() {
+            return None;
+        }
+
+        let evidence: String = {
+            let mut prioritized = String::new();
+            let mut in_keep_block = false;
+            for line in session.local_evidence.lines() {
+                let ts = line.trim_start();
+                if ts.starts_with("[CMD_OK]")
+                    || ts.starts_with("[READ_OK]")
+                    || ts.starts_with("[READ_CHUNK_OK]")
+                    || ts.starts_with("[SEARCH_CODE_OK]")
+                    || ts.starts_with("[SEARCH_CHECKED_OK]")
+                    || ts.starts_with("[DAG LINEAGE")
+                    || ts.starts_with("[CONFORMANCE_FILE_SLICE]")
+                {
+                    in_keep_block = true;
+                } else if !ts.starts_with("[CMD_HASH]") && ts.starts_with('[')
+                    && ts.find(']').is_some_and(|idx| {
+                        idx >= 3
+                            && ts[1..idx].chars().all(|c| {
+                                c.is_ascii_uppercase()
+                                    || c.is_ascii_digit()
+                                    || matches!(c, '_' | ' ' | '-')
+                            })
+                    })
+                {
+                    in_keep_block = false;
+                }
+                if in_keep_block {
+                    prioritized.push_str(line);
+                    prioritized.push('\n');
+                }
+            }
+            if prioritized.trim().is_empty() {
+                session.local_evidence.chars().take(120_000).collect()
+            } else {
+                prioritized.chars().take(130_000).collect()
+            }
+        };
+
+        let mut feedback = if first_defects.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "The previous JSON attempt was rejected for:\n- {}\n",
+                first_defects.join("\n- ")
+            )
+        };
+
+        for attempt in 0..3usize {
+            let slice = &models[attempt.min(models.len() - 1)..];
+            let prompt = format!(
+                "Write the COMPLETE contents of `{path}` in clean multi-line Markdown/plain text.\n\
+                 OUTPUT RULES:\n\
+                 - Output ONLY the file body itself starting with the first heading/line.\n\
+                 - Use REAL multi-line newlines (NEVER collapse onto one line and NEVER emit `#n`).\n\
+                 - Include EVERY required section and exact terminator requested in OBJECTIVE.\n\
+                 - Cite ONLY facts, numbers, paths, and outputs physically present in EVIDENCE.\n\n\
+                 OBJECTIVE:\n{obj}\n\n{feedback}\nEVIDENCE:\n{evidence}\n",
+                path = path,
+                obj = session.contract.objective,
+                feedback = feedback,
+                evidence = evidence,
+            );
+            let raw = match EpistemicEngine::coder_complete(
+                &self.client,
+                &self.api_key,
+                slice,
+                &prompt,
+                0.15 + 0.15 * attempt as f64,
+            )
+            .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    self.log(format!(
+                        "\x1b[1;31m>> [DELIVERABLE FAULT]\x1b[0m attempt {}: {}",
+                        attempt + 1,
+                        e
+                    ));
+                    continue;
+                }
+            };
+
+            let doc = strip_outer_markdown_fence(&raw);
+            let mut defects = deliverable_contract_defects(&session.contract.objective, &doc);
+            let (fence, ending, tiny) = deliverable_truncation_flags(&doc, semantic);
+            if fence {
+                defects.push("ends inside an unclosed ``` code fence".to_string());
+            }
+            if ending {
+                defects.push("ends mid-structure".to_string());
+            }
+            if tiny {
+                defects.push("too short to be a complete deliverable".to_string());
+            }
+            if defects.is_empty() {
+                self.log(format!(
+                    "\x1b[1;32m>> [DELIVERABLE PATH]\x1b[0m attempt {} synthesized clean deliverable ({} bytes, {} lines).",
+                    attempt + 1,
+                    doc.len(),
+                    doc.lines().count()
+                ));
+                return Some(doc);
+            }
+            self.log(format!(
+                "\x1b[1;33m>> [DELIVERABLE PATH]\x1b[0m attempt {} rejected: {}",
+                attempt + 1,
+                defects.join("; ")
+            ));
+            feedback = format!(
+                "Your previous output FAILED validation:\n- {}\nFix ALL listed defects.\n",
+                defects.join("\n- ")
+            );
+        }
+        None
+    }
 }
 
+fn strip_outer_markdown_fence(raw: &str) -> String {
+    let mut t = raw.trim();
+    for tag in ["</arg_value>", "</tool_call>", "</invoke>", "</parameter>", "<|end|>", "<|start|>"]
+    {
+        if let Some(idx) = t.rfind(tag) {
+            if idx + tag.len() + 32 >= t.len() {
+                t = t[..idx].trim_end();
+            }
+        }
+    }
+    if let Some((first_line, rest)) = t.split_once('\n') {
+        let fl = first_line.trim();
+        let is_fence_lang = matches!(fl, "markdown" | "md" | "text" | "txt")
+            || (fl.starts_with("```") && t.trim_end().ends_with("```"));
+        if is_fence_lang {
+            t = rest.trim_start_matches(['\r', '\n']);
+            if let Some(stripped) = t.trim_end().strip_suffix("```") {
+                t = stripped.trim_end();
+            }
+        }
+    }
+    format!("{}\n", t.trim_end())
+}
 /// A pinned `read_file:<dir>` strategy can only ever yield a directory listing,
 /// so it is operationalized by reading files INSIDE that directory. Admit a
 /// read_file / read_file_chunk whose path is strictly under the pinned
@@ -2939,7 +3256,8 @@ fn strip_code_fences(raw: &str) -> String {
         .or_else(|| t.strip_prefix("```"))
         .unwrap_or(t);
     let t = t.trim_start_matches(['\r', '\n']);
-    let t = if let Some(rest) = t.strip_prefix("python\n").or_else(|| t.strip_prefix("python\r\n")) {
+    let t = if let Some(rest) = t.strip_prefix("python\n").or_else(|| t.strip_prefix("python\r\n"))
+    {
         rest
     } else if let Some(rest) = t.strip_prefix("py\n").or_else(|| t.strip_prefix("py\r\n")) {
         rest
@@ -2947,7 +3265,8 @@ fn strip_code_fences(raw: &str) -> String {
         t
     };
     let mut t = t.trim_end();
-    for tag in ["</arg_value>", "</tool_call>", "</invoke>", "</parameter>", "<|end|>", "<|start|>"] {
+    for tag in ["</arg_value>", "</tool_call>", "</invoke>", "</parameter>", "<|end|>", "<|start|>"]
+    {
         if let Some(idx) = t.rfind(tag) {
             if idx + tag.len() + 32 >= t.len() {
                 t = t[..idx].trim_end();
@@ -3057,9 +3376,7 @@ fn path_matches_python_target(fpath: &str, target_path: Option<&str>) -> bool {
             if t == f || t.ends_with(&format!("/{}", f)) {
                 return true;
             }
-            t.rsplit('/')
-                .next()
-                .is_some_and(|base| f == base || f.ends_with(&format!("/{}", base)))
+            t.rsplit('/').next().is_some_and(|base| f == base || f.ends_with(&format!("/{}", base)))
         }
         None => f.starts_with("tests/") || f.contains("/tests/") || f.starts_with("test_"),
     }
@@ -3210,9 +3527,8 @@ pub(crate) fn stalled_python_repair_symbols(
         {
             let p = rest.split_whitespace().next().unwrap_or("").trim();
             let matches_target = p.is_empty()
-                || target_path.is_none_or(|tp| {
-                    path_matches_python_target(p, Some(tp)) || tp.trim() == p
-                });
+                || target_path
+                    .is_none_or(|tp| path_matches_python_target(p, Some(tp)) || tp.trim() == p);
             if matches_target {
                 stalled.clear();
                 recent_mutated_fn = None;
@@ -3472,8 +3788,8 @@ pub(super) fn condense_pytest_output(raw: &str, max_bytes: usize) -> String {
     let capped_lines: Vec<String> = raw
         .lines()
         .map(|l| {
-            if l.len() > 240 {
-                let b = l.floor_char_boundary(237);
+            if l.len() > 600 {
+                let b = l.floor_char_boundary(597);
                 format!("{}...", &l[..b])
             } else {
                 l.to_string()
@@ -3670,6 +3986,17 @@ pub(crate) fn veto_pivot_strategy(active_strategy: &str, session: &EpistemicSess
         }
     }
     if active_strategy == "halt" && critic_vetoed_halt_reasoning_only(&session.local_evidence) {
+        return active_strategy.to_string();
+    }
+    // A chunk read that closes an outstanding ledger gap is never a pivot target:
+    // the critic bypasses it deterministically, so the strategist must keep it.
+    if active_strategy.starts_with("read_file_chunk:")
+        && session
+            .coverage
+            .largest_interior_gap()
+            .or_else(|| session.coverage.largest_gap())
+            .is_some()
+    {
         return active_strategy.to_string();
     }
     if session.last_critic_rejected_actions.is_some()
@@ -3897,12 +4224,7 @@ pub(crate) fn critic_vetoed_halt_reasoning_only(evidence: &str) -> bool {
     if v <= w {
         return false;
     }
-    let veto_line = cleaned[v..]
-        .lines()
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase()
-        .replace('`', "");
+    let veto_line = cleaned[v..].lines().next().unwrap_or("").to_ascii_lowercase().replace('`', "");
     let targets_halt = veto_line.contains("proposed action is a halt")
         || veto_line.contains("proposed halt is vetoed")
         || veto_line.contains("halt reasoning")
@@ -4088,9 +4410,12 @@ fn halt_rejected_since_last_evidence(evidence: &str) -> bool {
 /// marker. Used only by the mutation-complete branch: the cortex must rewrite
 /// the artifact (and may run recon first) before halt is forced again.
 fn halt_rejected_since_last_write(evidence: &str) -> bool {
+    let cleaned = strip_read_bodies_for_markers(evidence);
     let mut last_reject: Option<usize> = None;
     let mut last_write: Option<usize> = None;
-    for (i, l) in evidence.lines().enumerate() {
+    let mut pending_verifies: Vec<(usize, String)> = Vec::new();
+    let mut read_ok_lines: Vec<(usize, String)> = Vec::new();
+    for (i, l) in cleaned.lines().enumerate() {
         let t = l.trim_start();
         if t.starts_with("[HALT_REJECTED") || t.starts_with("[CRITIC_VETO") {
             last_reject = Some(i);
@@ -4100,12 +4425,76 @@ fn halt_rejected_since_last_write(evidence: &str) -> bool {
             || t.starts_with("[REPLACE_LINES_OK]")
         {
             last_write = Some(i);
+        } else if let Some(rest) = t.strip_prefix("[VERIFY_READ_PENDING]") {
+            let path = rest.trim().to_string();
+            if !path.is_empty() {
+                pending_verifies.push((i, path));
+            }
+        } else if let Some(rest) = t.strip_prefix("[READ_OK]") {
+            let path = rest.trim().to_string();
+            if !path.is_empty() {
+                read_ok_lines.push((i, path));
+            }
         }
     }
     match (last_reject, last_write) {
-        (Some(r), Some(w)) => r > w,
+        (Some(r), Some(w)) if r > w => {
+            if pending_verifies.iter().any(|(p_idx, p_path)| {
+                *p_idx >= w
+                    && *p_idx < r
+                    && read_ok_lines
+                        .iter()
+                        .any(|(ro_idx, ro_path)| *ro_idx > r && ro_path == p_path)
+            }) {
+                return false;
+            }
+            true
+        }
+        (Some(_), Some(_)) => false,
         (Some(_), None) => true,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod verify_read_veto_tests {
+    use super::halt_rejected_since_last_write;
+
+    #[test]
+    fn verify_read_after_pending_veto_clears_halt_block() {
+        let ev = "\
+[WRITE_OK] /root/athena-research/LIVE_VERIFY.md\n\
+[VERIFY_READ_PENDING] /root/athena-research/LIVE_VERIFY.md\n\
+[NODE PHASE] The artifact was written. Read it back now.\n\
+[CRITIC_VETO] The proposed action is a halt claiming LIVE_VERIFY.md is verified, but [VERIFY_READ_PENDING] is still pending.\n\
+[READ_OK] /root/athena-research/LIVE_VERIFY.md\n\
+FULL FILE CONTENT:\n\
+# 1. Terminal Core Line Counts\n\
+END OF REPORT\n\
+[READ_OK] /root/athena-research/LIVE_VERIFY.md\n";
+        assert!(!halt_rejected_since_last_write(ev));
+    }
+
+    #[test]
+    fn duplicate_verify_read_pending_still_clears_halt_block() {
+        let ev = "\
+[WRITE_OK] /root/athena-research/LIVE_VERIFY.md\n\
+[VERIFY_READ_PENDING] /root/athena-research/LIVE_VERIFY.md\n\
+[NODE PHASE] The artifact was written. Read it back now.\n\
+[CRITIC_VETO] The proposed action is a halt claiming LIVE_VERIFY.md is verified, but [VERIFY_READ_PENDING] is still pending.\n\
+[VERIFY_READ_PENDING] /root/athena-research/LIVE_VERIFY.md\n\
+[READ_OK] /root/athena-research/LIVE_VERIFY.md\n";
+        assert!(!halt_rejected_since_last_write(ev));
+    }
+
+    #[test]
+    fn artifact_veto_after_verify_read_stays_active() {
+        let ev = "\
+[WRITE_OK] /root/athena-research/LIVE_VERIFY.md\n\
+[VERIFY_READ_PENDING] /root/athena-research/LIVE_VERIFY.md\n\
+[READ_OK] /root/athena-research/LIVE_VERIFY.md\n\
+[CRITIC_VETO] Missing section 2 in LIVE_VERIFY.md; rewrite required.\n";
+        assert!(halt_rejected_since_last_write(ev));
     }
 }
 
@@ -5094,6 +5483,17 @@ mod batch5_regression_tests {
     }
 
     #[test]
+    fn strip_outer_markdown_fence_cleans_wrapper_and_preserves_body() {
+        let raw = "markdown\n# Report\n\nSection body\n\nEND OF REPORT\n";
+        assert_eq!(
+            super::strip_outer_markdown_fence(raw),
+            "# Report\n\nSection body\n\nEND OF REPORT\n"
+        );
+        let normal = "# Heading\n\nBody line.\n";
+        assert_eq!(super::strip_outer_markdown_fence(normal), normal);
+    }
+
+    #[test]
     fn mid_parenthetical_eg_cutoff_is_flagged_as_truncated() {
         let content = format!(
             "# Audit\n\n{}\n3.2 `merge_prose_deliverables` (line 210) adds write targets found in prose (e.g. ",
@@ -5452,7 +5852,8 @@ mod auto_halt_symbol_tests {
         assert!(super::unresolved_pytest_conformance_failure(ev_fail));
         let ev_after_read = format!("{}[READ_OK] tests/test_vision_unit.py\n", ev_fail);
         assert!(super::unresolved_pytest_conformance_failure(&ev_after_read));
-        let ev_after_patch = format!("{}[REPLACE_LINES_OK] tests/test_vision_unit.py\n", ev_after_read);
+        let ev_after_patch =
+            format!("{}[REPLACE_LINES_OK] tests/test_vision_unit.py\n", ev_after_read);
         assert!(!super::unresolved_pytest_conformance_failure(&ev_after_patch));
     }
 

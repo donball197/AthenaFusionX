@@ -373,7 +373,9 @@ pub(crate) fn extract_write_targets_from_directive(directive: &str) -> Vec<Strin
             || lower.ends_with(".json")
             || lower.ends_with(".yaml")
             || lower.ends_with(".yml");
-        let is_ok_path = !t.is_empty() && !t.starts_with('/') && !t.contains("..");
+        let is_ok_path = !t.is_empty()
+            && !t.contains("..")
+            && (!t.starts_with('/') || crate::executor::is_authorized_external_path_str(t));
         if is_report && is_ok_path && !out.iter().any(|e| e == t) {
             out.push(t.to_string());
         }
@@ -395,13 +397,14 @@ pub(crate) fn extract_write_targets_from_directive(directive: &str) -> Vec<Strin
 /// silently drops the write.
 fn apply_write_deliverable_criterion(graph: &mut TaskGraph, directive: &str) {
     let mut targets = extract_write_targets_from_directive(directive);
-    for spec in crate::completion_engine::SubgoalCompletionEngine::infer_contract("ad_hoc", directive)
-        .required_artifact_paths
+    for spec in
+        crate::completion_engine::SubgoalCompletionEngine::infer_contract("ad_hoc", directive)
+            .required_artifact_paths
     {
         let t = spec.path.trim();
         if !t.is_empty()
-            && !t.starts_with('/')
             && !t.contains("..")
+            && (!t.starts_with('/') || crate::executor::is_authorized_external_path_str(t))
             && !targets.iter().any(|e| e == t)
         {
             targets.push(t.to_string());
@@ -421,10 +424,8 @@ fn apply_write_deliverable_criterion(graph: &mut TaskGraph, directive: &str) {
         if covered {
             continue;
         }
-        let file_name = std::path::Path::new(&target)
-            .file_name()
-            .and_then(|f| f.to_str())
-            .unwrap_or("");
+        let file_name =
+            std::path::Path::new(&target).file_name().and_then(|f| f.to_str()).unwrap_or("");
         let mut named_nodes: Vec<String> = if file_name.is_empty() {
             Vec::new()
         } else {
@@ -438,10 +439,15 @@ fn apply_write_deliverable_criterion(graph: &mut TaskGraph, directive: &str) {
                 .map(|(id, _)| id.clone())
                 .collect()
         };
-        named_nodes.sort_by_key(|id| (
-            graph.nodes[id].success_criteria.iter().any(|c| c.trim().starts_with("COMMAND_OK:")),
-            std::cmp::Reverse(graph.nodes[id].success_criteria.len()),
-        ));
+        named_nodes.sort_by_key(|id| {
+            (
+                graph.nodes[id]
+                    .success_criteria
+                    .iter()
+                    .any(|c| c.trim().starts_with("COMMAND_OK:")),
+                std::cmp::Reverse(graph.nodes[id].success_criteria.len()),
+            )
+        });
 
         let mut sinks: Vec<String> = graph
             .nodes
@@ -495,12 +501,7 @@ fn apply_command_deliverable_criterion(graph: &mut TaskGraph, directive: &str) {
                 || t.starts_with("REPLACE_LINES_OK:")
         });
         let is_sink = !depended.contains(id.as_str());
-        (
-            !has_mutation,
-            !is_sink,
-            std::cmp::Reverse(n.success_criteria.len()),
-            id.clone(),
-        )
+        (!has_mutation, !is_sink, std::cmp::Reverse(n.success_criteria.len()), id.clone())
     });
     if let Some(id) = candidates.into_iter().next() {
         if let Some(n) = graph.nodes.get_mut(&id) {
@@ -530,10 +531,7 @@ fn apply_directive_constraints_to_writers(graph: &mut TaskGraph, directive: &str
     }
     let spec: String = directive.trim().chars().take(2000).collect();
     for n in graph.nodes.values_mut() {
-        let is_writer = n
-            .success_criteria
-            .iter()
-            .any(|c| c.trim().starts_with("WRITE_OK:"));
+        let is_writer = n.success_criteria.iter().any(|c| c.trim().starts_with("WRITE_OK:"));
         if !is_writer {
             continue;
         }
@@ -545,10 +543,8 @@ fn apply_directive_constraints_to_writers(graph: &mut TaskGraph, directive: &str
                 || nl.contains("reference implementation")
                 || nl.contains("explicit loops"));
         if missing_ref && !n.objective.contains("DELIVERABLE SPECIFICATION FROM DIRECTIVE") {
-            n.objective.push_str(&format!(
-                "\n\nDELIVERABLE SPECIFICATION FROM DIRECTIVE:\n{}",
-                spec
-            ));
+            n.objective
+                .push_str(&format!("\n\nDELIVERABLE SPECIFICATION FROM DIRECTIVE:\n{}", spec));
         }
     }
 }
@@ -2421,6 +2417,16 @@ mod write_deliverable_tests {
     fn absolute_path_is_rejected() {
         assert!(
             extract_write_targets_from_directive("Write the report to /etc/passwd.md").is_empty()
+        );
+        assert!(extract_write_targets_from_directive(
+            "Write the report to /root/athena-research/../etc/passwd.md"
+        )
+        .is_empty());
+        assert_eq!(
+            extract_write_targets_from_directive(
+                "Write the report to /root/athena-research/audit_report.md"
+            ),
+            vec!["/root/athena-research/audit_report.md".to_string()]
         );
     }
 

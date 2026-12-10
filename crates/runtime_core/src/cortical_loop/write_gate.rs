@@ -145,10 +145,16 @@ pub(super) fn deliverable_contract_defects(objective: &str, content: &str) -> Ve
     let content_trimmed = content.trim_end();
     let line_count = content_trimmed.lines().count();
     if content_trimmed.len() >= 400 && line_count <= 3 {
+        let hash_n_note = if content_trimmed.contains("#n") {
+            " (replace literal `#n` with real JSON `\\n` newline escapes)"
+        } else {
+            ""
+        };
         defects.push(format!(
-            "deliverable collapsed onto {} line(s) for {} bytes; format with real Markdown newlines and section headings",
+            "deliverable collapsed onto {} line(s) for {} bytes{}; format with real Markdown newlines and section headings",
             line_count,
-            content_trimmed.len()
+            content_trimmed.len(),
+            hash_n_note
         ));
     }
 
@@ -280,7 +286,7 @@ pub(super) fn build_size_hint(content: &str) -> String {
             content_len
         )
     } else if content_len < 200 {
-        "Your draft is only {} bytes -- this looks like a stub. Do NOT write a stub after a truncation rejection. Write the FULL report at 2,500-5,000 bytes with every required section and the mandated terminator.\n".to_string()
+        format!("Your draft is only {} bytes -- this looks like a stub. Do NOT write a stub after a truncation rejection. Write the FULL report at 2,500-5,000 bytes with every required section and the mandated terminator.\n", content_len)
     } else {
         String::new()
     }

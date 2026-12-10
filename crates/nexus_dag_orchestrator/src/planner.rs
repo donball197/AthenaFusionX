@@ -1,7 +1,8 @@
+use nexus_runtime_core::provider::{get_planner_models, resolve_provider};
 use serde::Deserialize;
 use serde_json::json;
-use std::env;
 use std::error::Error;
+use std::time::Duration;
 
 #[derive(Debug, Deserialize)]
 pub struct PlannedTask {
@@ -14,55 +15,10 @@ pub struct PlannedTask {
 pub struct DagPlanner;
 
 impl DagPlanner {
-    fn resolve_provider() -> (String, String, String) {
-        let model = env::var("NEXUS_PLANNER_MODEL").unwrap_or_else(|_| "nexus".to_string());
-        if model.to_ascii_lowercase().starts_with("beam")
-            || model.to_ascii_lowercase().contains("reflection")
-        {
-            let base = env::var("REFLECTION_BASE_URL")
-                .unwrap_or_else(|_| "https://api.reflection.ai/openai/v1".to_string());
-            let clean = base.trim_end_matches('/');
-            let endpoint = if clean.ends_with("/chat/completions") {
-                clean.to_string()
-            } else {
-                format!("{}/chat/completions", clean)
-            };
-            let api_key = env::var("REFLECTION_API_KEY").unwrap_or_default();
-            (endpoint, api_key, model)
-        } else if let Some(gateway) = env::var("NEXUS_API_GATEWAY").ok().filter(|_| {
-            // Local gateway only serves unprefixed local ids; cloud ids
-            // (provider/model, gemini-*) must go to their own endpoints.
-            !model.contains('/') && !model.to_ascii_lowercase().contains("gemini")
-        }) {
-            let api_key = env::var("NEXUS_API_KEY").unwrap_or_else(|_| "local-node".to_string());
-            let clean = gateway.trim_end_matches('/');
-            let endpoint = if clean.ends_with("/chat/completions") {
-                clean.to_string()
-            } else {
-                format!("{}/chat/completions", clean)
-            };
-            (endpoint, api_key, model)
-        } else if model.contains("gemini") {
-            (
-                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
-                    .to_string(),
-                env::var("GEMINI_API_KEY").unwrap_or_default(),
-                model,
-            )
-        } else {
-            (
-                "https://integrate.api.nvidia.com/v1/chat/completions".to_string(),
-                env::var("NVIDIA_API_KEY").unwrap_or_default(),
-                model,
-            )
-        }
-    }
-
     pub fn generate_dag(objective: &str) -> Result<Vec<PlannedTask>, Box<dyn Error>> {
-        let (endpoint, api_key, model) = Self::resolve_provider();
-
-        if api_key.is_empty() {
-            return Err("Planner API key is missing from .env".into());
+        let models = get_planner_models();
+        if models.is_empty() {
+            return Err("NEXUS_PLANNER_MODEL / NEXUS_PLANNER_CASCADE not configured in .env".into());
         }
 
         let mut system_prompt = String::from("You are the Nexus Executive Cortex. Break the user's objective into a Directed Acyclic Graph (DAG) of discrete micro-agent tasks. Output ONLY a raw JSON array of objects. Do not include markdown code fences or conversational text. If the user gives an exact shell command, copy it verbatim into the task description inside single backticks. Schema: [{\"id\": \"task_1\", \"description\": \"Action required...\", \"required_tier\": \"light\" or \"heavy\", \"dependencies\": [\"array_of_task_ids_this_waits_on\"]}]");
@@ -79,34 +35,95 @@ impl DagPlanner {
             system_prompt.push_str("\n\nCRITICAL RULE 1: You MUST preserve ALL specific file paths, output formats, and tool names requested by the user in your task descriptions! If the user asks to write to a specific .md or .json file, the final task description MUST explicitly state to write that exact file.");
         }
 
-        let payload = json!({
-            "model": model,
-            "messages": [
-                { "role": "system", "content": system_prompt },
-                { "role": "user", "content": format!("Objective: {}", objective) }
-            ],
-            "temperature": 0.1,
-            "max_tokens": 2048
-        });
+        let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(45)).build();
+        let mut last_err: String = "Planner failed across all configured models".to_string();
 
-        let response = ureq::post(&endpoint)
-            .set("Authorization", &format!("Bearer {}", api_key))
-            .set("Content-Type", "application/json")
-            .send_json(payload)?;
-
-        let response_json: serde_json::Value = response.into_json()?;
-        let mut text = match response_json["choices"][0]["message"]["content"].as_str() {
-            Some(t) if !t.trim().is_empty() => t.to_string(),
-            _ => {
-                eprintln!("[planner] empty/missing content — treating as failure");
-                return Err("planner: missing choices[0].message.content".into());
+        for model in &models {
+            let resolved = resolve_provider(model);
+            if resolved.api_key.is_empty() && resolved.provider_name != "nexus" {
+                last_err = format!(
+                    "API key missing for planner model {} ({})",
+                    model, resolved.provider_name
+                );
+                continue;
             }
-        };
 
-        // Sanitize LLM formatting drift
-        text = text.replace("```json", "").replace("```", "").trim().to_string();
+            let mut strip_params = false;
+            loop {
+                let mut payload = json!({
+                    "model": model,
+                    "messages": [
+                        { "role": "system", "content": system_prompt },
+                        { "role": "user", "content": format!("Objective: {}", objective) }
+                    ],
+                    "temperature": 0.1,
+                    "max_tokens": 4096
+                });
 
-        let tasks: Vec<PlannedTask> = serde_json::from_str(&text)?;
-        Ok(tasks)
+                if !strip_params {
+                    if resolved.provider_name == "google" {
+                        payload["reasoning_effort"] = json!("none");
+                    } else if resolved.provider_name == "nvidia" {
+                        payload["chat_template_kwargs"] = json!({
+                            "enable_thinking": false,
+                            "clear_thinking": true
+                        });
+                    }
+                }
+
+                let resp = match agent
+                    .post(&resolved.endpoint)
+                    .set("Authorization", &format!("Bearer {}", resolved.api_key))
+                    .set("Content-Type", "application/json")
+                    .send_json(payload)
+                {
+                    Ok(r) => r,
+                    Err(ureq::Error::Status(code, r)) => {
+                        let body = r.into_string().unwrap_or_default();
+                        last_err =
+                            format!("{} HTTP {}: {}", model, code, &body[..body.len().min(200)]);
+                        if !strip_params && (code == 400 || code == 422) {
+                            strip_params = true;
+                            continue;
+                        }
+                        break;
+                    }
+                    Err(ureq::Error::Transport(t)) => {
+                        last_err = format!("{} transport error: {}", model, t);
+                        break;
+                    }
+                };
+
+                let response_json: serde_json::Value = match resp.into_json() {
+                    Ok(v) => v,
+                    Err(e) => {
+                        last_err = format!("{} invalid JSON response: {}", model, e);
+                        break;
+                    }
+                };
+
+                let Some(raw) = response_json["choices"][0]["message"]["content"].as_str() else {
+                    last_err = format!("{}: missing choices[0].message.content", model);
+                    break;
+                };
+                let mut text = raw.trim().to_string();
+                if text.is_empty() {
+                    last_err = format!("{}: empty content", model);
+                    break;
+                }
+
+                // Sanitize LLM formatting drift
+                text = text.replace("```json", "").replace("```", "").trim().to_string();
+                match serde_json::from_str::<Vec<PlannedTask>>(&text) {
+                    Ok(tasks) => return Ok(tasks),
+                    Err(e) => {
+                        last_err = format!("{} DAG JSON parse error: {}", model, e);
+                        break;
+                    }
+                }
+            }
+        }
+
+        Err(last_err.into())
     }
 }

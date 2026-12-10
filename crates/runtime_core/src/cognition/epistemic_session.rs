@@ -177,14 +177,15 @@ pub enum CognitivePhase {
 }
 
 impl Default for CognitivePhase {
-    fn default() -> Self { CognitivePhase::Recon }
+    fn default() -> Self {
+        CognitivePhase::Recon
+    }
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct EvidenceLog {
     pub events: Vec<String>,
 }
-
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EpistemicSession {

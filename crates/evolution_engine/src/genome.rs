@@ -21,9 +21,29 @@ pub struct SystemGenome {
 impl SystemGenome {
     pub fn baseline() -> Self {
         let heavy = std::env::var("NEXUS_HEAVY_MODEL")
-            .unwrap_or_else(|_| "nvidia/nemotron-3-ultra-550b-a55b".to_string());
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                std::env::var("NEXUS_HEAVY_CASCADE")
+                    .ok()
+                    .and_then(|s| {
+                        s.split(',').map(|x| x.trim().to_string()).find(|x| !x.is_empty())
+                    })
+                    .unwrap_or_default()
+            });
         let light = std::env::var("NEXUS_LIGHT_MODEL")
-            .unwrap_or_else(|_| "gemini-3.5-flash-lite".to_string());
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                std::env::var("NEXUS_LIGHT_CASCADE")
+                    .ok()
+                    .and_then(|s| {
+                        s.split(',').map(|x| x.trim().to_string()).find(|x| !x.is_empty())
+                    })
+                    .unwrap_or_default()
+            });
 
         Self {
             generation: 0,

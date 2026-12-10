@@ -2,10 +2,14 @@ use regex::Regex;
 use std::{fs, path::Path};
 
 #[derive(Debug, Clone)]
-pub struct AssertFix { pub file_name: String, pub line: usize, pub new_rhs: String }
+pub struct AssertFix {
+    pub file_name: String,
+    pub line: usize,
+    pub new_rhs: String,
+}
 
 pub fn parse_assert_fixes(pytest_out: &str) -> Vec<AssertFix> {
-    let loc   = Regex::new(r"^(?:\S*/)?(\w+\.py):(\d+): in \w+").unwrap();
+    let loc = Regex::new(r"^(?:\S*/)?(\w+\.py):(\d+): in \w+").unwrap();
     let shape = Regex::new(r"^E\s+assert torch\.Size\(\[([\d,\s]+)\]\) == \(").unwrap();
     let mut out = vec![];
     let mut cur: Option<(String, usize)> = None;
@@ -17,8 +21,11 @@ pub fn parse_assert_fixes(pytest_out: &str) -> Vec<AssertFix> {
             if let Some((f, n)) = cur.take() {
                 let dims: Vec<&str> =
                     c[1].split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
-                let rhs = if dims.len() == 1 { format!("({},)", dims[0]) }
-                          else { format!("({})", dims.join(", ")) };
+                let rhs = if dims.len() == 1 {
+                    format!("({},)", dims[0])
+                } else {
+                    format!("({})", dims.join(", "))
+                };
                 out.push(AssertFix { file_name: f, line: n, new_rhs: rhs });
             }
         }
@@ -40,11 +47,15 @@ pub fn apply_assert_fixes(file: &Path, fixes: &[AssertFix]) -> Vec<String> {
         let eq = l.find("==").unwrap();
         let (head, tail) = l.split_at(eq + 2);
         let rhs_old = tail.split('#').next().unwrap_or("").trim().to_string();
-        if !rhs_old.starts_with('(') || rhs_old == f.new_rhs { continue; }
+        if !rhs_old.starts_with('(') || rhs_old == f.new_rhs {
+            continue;
+        }
         log.push(format!("[AUTOFIX {}:{}: {} -> {}]", name, f.line, rhs_old, f.new_rhs));
         *l = format!("{} {}  # AUTOFIX: was {}", head, f.new_rhs, rhs_old);
     }
-    if !log.is_empty() { let _ = fs::write(file, lines.join("\n") + "\n"); }
+    if !log.is_empty() {
+        let _ = fs::write(file, lines.join("\n") + "\n");
+    }
     log
 }
 
@@ -57,13 +68,17 @@ pub fn apply_source_fixes(file: &Path, pytest_out: &str) -> Vec<String> {
     let mut lines: Vec<String> = src.lines().map(String::from).collect();
     let mut log = vec![];
 
-    let loc_re       = Regex::new(r"^(?:\S*/)?(\w+\.py):(\d+): in \w+").unwrap();
-    let bias_none    = Regex::new(r"E\s+AttributeError: 'NoneType' object has no attribute 'zero_'").unwrap();
-    let scalar_idx   = Regex::new(r"E\s+assert tensor\(\d+\) == \d+").unwrap();
-    let ce_mismatch  = Regex::new(r"E\s+ValueError: Expected input batch_size \(\d+\) to match target batch_size \(\d+\)").unwrap();
-    let neg_idx_re   = Regex::new(r"(\w+)\[0, -(\d+)\]").unwrap();
+    let loc_re = Regex::new(r"^(?:\S*/)?(\w+\.py):(\d+): in \w+").unwrap();
+    let bias_none =
+        Regex::new(r"E\s+AttributeError: 'NoneType' object has no attribute 'zero_'").unwrap();
+    let scalar_idx = Regex::new(r"E\s+assert tensor\(\d+\) == \d+").unwrap();
+    let ce_mismatch = Regex::new(
+        r"E\s+ValueError: Expected input batch_size \(\d+\) to match target batch_size \(\d+\)",
+    )
+    .unwrap();
+    let neg_idx_re = Regex::new(r"(\w+)\[0, -(\d+)\]").unwrap();
     let full_like_re = Regex::new(r"(\w+) = torch\.full_like\(logits, (-?\d+)\)").unwrap();
-    let onehot_re    = Regex::new(r"(\w+)\[0, -1, (\d+)\] = 1\.0").unwrap();
+    let onehot_re = Regex::new(r"(\w+)\[0, -1, (\d+)\] = 1\.0").unwrap();
 
     let mut cur_file = String::new();
     let mut cur_line: usize = 0;
@@ -75,7 +90,9 @@ pub fn apply_source_fixes(file: &Path, pytest_out: &str) -> Vec<String> {
             cur_line = c[2].parse().unwrap_or(0);
             continue;
         }
-        if cur_file != name || cur_line == 0 { continue; }
+        if cur_file != name || cur_line == 0 {
+            continue;
+        }
 
         // --- Pattern A: .bias.zero_() on a bias=False Linear ---
         if bias_none.is_match(l) {
@@ -101,7 +118,10 @@ pub fn apply_source_fixes(file: &Path, pytest_out: &str) -> Vec<String> {
                             let new = format!("{}[0, -{}]", var, n + 1);
                             let fixed = line.replacen(&old, &new, 1);
                             if fixed != *line {
-                                log.push(format!("[AUTOFIX {}:{}: {} -> {}]", name, cur_line, old, new));
+                                log.push(format!(
+                                    "[AUTOFIX {}:{}: {} -> {}]",
+                                    name, cur_line, old, new
+                                ));
                                 *line = fixed;
                             }
                         }
@@ -117,14 +137,19 @@ pub fn apply_source_fixes(file: &Path, pytest_out: &str) -> Vec<String> {
             for i in (0..cur_line.saturating_sub(1)).rev() {
                 if let Some(line) = lines.get_mut(i) {
                     if let Some(c) = full_like_re.captures(line) {
-                        let var  = &c[1];
+                        let var = &c[1];
                         let fill = &c[2];
-                        let indent: String = line.chars().take_while(|ch| ch.is_whitespace()).collect();
+                        let indent: String =
+                            line.chars().take_while(|ch| ch.is_whitespace()).collect();
                         *line = format!(
                             "{}{} = torch.full((logits.shape[0], logits.shape[1]), {}, dtype=torch.long)",
                             indent, var, fill
                         );
-                        log.push(format!("[AUTOFIX {}:{}: full_like -> full (class indices)]", name, i + 1));
+                        log.push(format!(
+                            "[AUTOFIX {}:{}: full_like -> full (class indices)]",
+                            name,
+                            i + 1
+                        ));
                         break;
                     }
                 }
@@ -135,7 +160,8 @@ pub fn apply_source_fixes(file: &Path, pytest_out: &str) -> Vec<String> {
                     if let Some(c) = onehot_re.captures(line) {
                         let var = &c[1];
                         let idx = &c[2];
-                        let indent: String = line.chars().take_while(|ch| ch.is_whitespace()).collect();
+                        let indent: String =
+                            line.chars().take_while(|ch| ch.is_whitespace()).collect();
                         *line = format!("{}{}[0, -1] = {}", indent, var, idx);
                         log.push(format!("[AUTOFIX {}:{}: one-hot -> class index]", name, i + 1));
                         break;
@@ -146,7 +172,9 @@ pub fn apply_source_fixes(file: &Path, pytest_out: &str) -> Vec<String> {
         }
     }
 
-    if !log.is_empty() { let _ = fs::write(file, lines.join("\n") + "\n"); }
+    if !log.is_empty() {
+        let _ = fs::write(file, lines.join("\n") + "\n");
+    }
     log
 }
 
