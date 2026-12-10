@@ -40,6 +40,97 @@ impl CorticalLoop {
             }
         }
 
+        // SOURCE_REF_READ_GATE (deterministic; runs before any critic bypass):
+        // referenced source files and existing code targets must be read before
+        // generating or mutating code/test deliverables.
+        if !session.contract.read_only
+            && !actions.is_empty()
+            && !crate::evidence_markers::has_mutation_marker(&session.local_evidence)
+            && !super::strategize::unresolved_pytest_conformance_failure(&session.local_evidence)
+            && crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
+                .matches("[CRITIC_VETO] READ-BEFORE-WRITE GATE:")
+                .count()
+                < 3
+        {
+            let mut gated_target: Option<String> = None;
+            let mut missing_reads: Vec<String> = Vec::new();
+            let targets: Vec<String> =
+                session.contract.required_artifact_paths.iter().map(|a| a.path.clone()).collect();
+            let has_open_gap =
+                session.coverage.largest_interior_gap().or_else(|| session.coverage.largest_gap()).is_some();
+
+            for a in &actions {
+                let (mut_path, is_patch_edit) = match a {
+                    AgentAction::WriteFile { _thought_process: None, path, .. } => {
+                        (Some(path.as_str()), false)
+                    }
+                    AgentAction::ReplaceLines { _thought_process: None, path, .. }
+                    | AgentAction::PatchFunction { _thought_process: None, path, .. }
+                    | AgentAction::DiffPatch { _thought_process: None, path, .. }
+                    | AgentAction::PatchFile { _thought_process: None, path, .. } => {
+                        (Some(path.as_str()), true)
+                    }
+                    _ => (None, false),
+                };
+                if let Some(path) = mut_path {
+                    if !crate::cortical::halt_claims::is_report_artifact(path)
+                        && crate::cortical::source_ref::is_code_or_test_path(path)
+                        && !post_failure_code_repair_pending(&session.local_evidence, path)
+                    {
+                        if gated_target.is_none() {
+                            gated_target = Some(path.to_string());
+                        }
+                        if missing_reads.is_empty() {
+                            missing_reads = crate::cortical::source_ref::unread_referenced_sources(
+                                &session.contract.objective,
+                                &targets,
+                                &session.local_evidence,
+                                session.coverage.current_path(),
+                                has_open_gap,
+                            );
+                        }
+                        let existing_needs_read = std::path::Path::new(path).is_file()
+                            && (is_patch_edit
+                                || (!crate::cortical::python_conformance::is_python_test_file(
+                                    path,
+                                ) && !path.to_ascii_lowercase().contains("test_")))
+                            && !crate::cortical::source_ref::source_read_satisfied(
+                                &session.local_evidence,
+                                path,
+                            );
+                        if existing_needs_read
+                            && !missing_reads
+                                .iter()
+                                .any(|m| crate::evidence_paths::paths_equivalent(m, path))
+                        {
+                            missing_reads.push(path.to_string());
+                        }
+                    }
+                }
+            }
+
+            if let (Some(target_path), true) = (gated_target, !missing_reads.is_empty()) {
+                let first_missing = missing_reads[0].clone();
+                let listed = missing_reads.join(", ");
+                self.log(format!(
+                    "\x1b[1;31m>> [SOURCE_REF READ GATE]\x1b[0m Rejecting mutation of `{}` before reading [{}].",
+                    target_path, listed
+                ));
+                session.last_critic_rejected_actions = Some(
+                    actions
+                        .iter()
+                        .map(crate::cortical::action_identity::action_key)
+                        .collect::<Vec<_>>(),
+                );
+                session.last_critic_rejected_at_evidence_len = Some(session.local_evidence.len());
+                session.local_evidence.push_str(&format!(
+                    "\n[CRITIC_VETO] READ-BEFORE-WRITE GATE: Referenced/target source file(s) ({}) must be read before mutating `{}`. Run `read_file` on `{}` first. [CRITIC_VETO_ACTION] Issue `read_file` for `{}` now.\n",
+                    listed, target_path, first_missing, first_missing
+                ));
+                return Ok(CortexState::Strategize);
+            }
+        }
+
         let status =
             ContractEvaluator::evaluate(&session.contract, &session.local_evidence, belief);
 
@@ -973,6 +1064,58 @@ impl CorticalLoop {
             if verification_read {
                 self.log(
                     "\x1b[1;36m>> [CRITIC BYPASS] Post-write verification read of required artifact; LLM critic skipped.\x1b[0m"
+                        .to_string(),
+                );
+                session.last_critic_rejected_actions = None;
+                return Ok(CortexState::Execute { actions, proposal, belief });
+            }
+        }
+
+        // SOURCE_REF_READ_BYPASS: mandatory pre-write read of a referenced source
+        // module (or existing implementation target) is non-destructive and required
+        // by SOURCE_REF_READ_GATE; skip the LLM critic so it cannot veto it.
+        if !session.contract.read_only
+            && actions.len() == 1
+            && !crate::evidence_markers::has_mutation_marker(&session.local_evidence)
+        {
+            let source_ref_read = match &actions[0] {
+                AgentAction::ReadFile { _thought_process: None, path, .. }
+                | AgentAction::ReadFileChunk { _thought_process: None, path, .. }
+                    if std::path::Path::new(path).is_file() =>
+                {
+                    let targets: Vec<String> = session
+                        .contract
+                        .required_artifact_paths
+                        .iter()
+                        .map(|a| a.path.clone())
+                        .collect();
+                    let has_open_gap = session
+                        .coverage
+                        .largest_interior_gap()
+                        .or_else(|| session.coverage.largest_gap())
+                        .is_some();
+                    let unread = crate::cortical::source_ref::unread_referenced_sources(
+                        &session.contract.objective,
+                        &targets,
+                        &session.local_evidence,
+                        session.coverage.current_path(),
+                        has_open_gap,
+                    );
+                    unread
+                        .iter()
+                        .any(|u| crate::evidence_paths::paths_equivalent(u, path))
+                        || (targets.iter().any(|t| crate::evidence_paths::paths_equivalent(t, path))
+                            && !crate::cortical::python_conformance::is_python_test_file(path)
+                            && !crate::cortical::source_ref::source_read_satisfied(
+                                &session.local_evidence,
+                                path,
+                            ))
+                }
+                _ => false,
+            };
+            if source_ref_read {
+                self.log(
+                    "\x1b[1;36m>> [CRITIC BYPASS] Pre-write source_ref read; LLM critic skipped.\x1b[0m"
                         .to_string(),
                 );
                 session.last_critic_rejected_actions = None;

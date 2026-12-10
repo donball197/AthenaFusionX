@@ -616,7 +616,7 @@ impl RoboticExecutor {
                 }
 
                 let cmd_started = std::time::SystemTime::now();
-                let cmd_clone = command.clone();
+                let cmd_clone = resolve_venv_pytest_command(&command);
                 let exec_res = tokio::time::timeout(
                     std::time::Duration::from_secs(60),
                     tokio::task::spawn_blocking(move || {
@@ -1861,5 +1861,86 @@ mod edit_gate_tests {
         assert!(rt
             .block_on(super::py_syntax_error_for_edit("def ok():\n    return 1\n"))
             .is_none());
+    }
+}
+
+fn resolve_venv_pytest_command(command: &str) -> String {
+    let trimmed = command.trim();
+    if trimmed.is_empty()
+        || trimmed.contains(".venv/")
+        || trimmed.contains("PYTHONPATH=")
+        || trimmed.contains("&&")
+        || trimmed.contains(';')
+        || trimmed.contains('|')
+    {
+        return command.to_string();
+    }
+    let rest = if let Some(r) = trimmed.strip_prefix("pytest ") {
+        r
+    } else if let Some(r) = trimmed.strip_prefix("python3 -m pytest ") {
+        r
+    } else if let Some(r) = trimmed.strip_prefix("python -m pytest ") {
+        r
+    } else {
+        return command.to_string();
+    };
+    let cwd = match std::env::current_dir() {
+        Ok(d) => d,
+        Err(_) => return command.to_string(),
+    };
+    for raw_tok in rest.split_whitespace() {
+        let tok = raw_tok.trim_matches(|c: char| matches!(c, '\'' | '"' | '`'));
+        if !tok.ends_with(".py") {
+            continue;
+        }
+        let cand = std::path::Path::new(tok);
+        let abs = if cand.is_absolute() {
+            cand.to_path_buf()
+        } else {
+            cwd.join(cand)
+        };
+        let mut cur = abs.parent();
+        for _ in 0..4 {
+            let Some(dir) = cur else { break };
+            let venv_py = dir.join(".venv/bin/python");
+            if venv_py.is_file() {
+                let d_s = dir.to_string_lossy().replace('\'', "'\\''");
+                let p_s = venv_py.to_string_lossy().replace('\'', "'\\''");
+                return format!("PYTHONPATH='{}' '{}' -m pytest {}", d_s, p_s, rest);
+            }
+            cur = dir.parent();
+        }
+    }
+    command.to_string()
+}
+
+#[cfg(test)]
+mod venv_pytest_tests {
+    use super::resolve_venv_pytest_command;
+
+    #[test]
+    fn rewrites_bare_pytest_when_target_subproject_has_venv() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let ws = dir.path();
+        let venv_py = ws.join("subproj/.venv/bin/python");
+        std::fs::create_dir_all(venv_py.parent().unwrap()).unwrap();
+        std::fs::write(&venv_py, "").unwrap();
+        let test_file = ws.join("subproj/tests/test_a.py");
+        std::fs::create_dir_all(test_file.parent().unwrap()).unwrap();
+        std::fs::write(&test_file, "def test_ok(): assert True\n").unwrap();
+
+        let cmd = format!("pytest -q {}", test_file.display());
+        let resolved = resolve_venv_pytest_command(&cmd);
+        assert!(resolved.contains("-m pytest -q"), "{resolved}");
+        assert!(resolved.contains(".venv/bin/python"), "{resolved}");
+        assert!(resolved.contains("PYTHONPATH="), "{resolved}");
+    }
+
+    #[test]
+    fn leaves_chained_and_explicit_venv_commands_unchanged() {
+        let chained = "pytest -q a.py && echo done";
+        assert_eq!(resolve_venv_pytest_command(chained), chained);
+        let explicit = ".venv/bin/python -m pytest -q a.py";
+        assert_eq!(resolve_venv_pytest_command(explicit), explicit);
     }
 }

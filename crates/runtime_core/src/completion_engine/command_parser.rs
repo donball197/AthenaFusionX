@@ -118,8 +118,8 @@ pub(crate) fn extract_required_command(objective: &str) -> Option<String> {
     // e.g. "Execute cargo check -p math_utils to verify ...".
     const KNOWN_BINARIES: &[&str] = &[
         "cargo", "git", "ls", "find", "cat", "echo", "cd", "rm", "cp", "mv", "mkdir", "touch",
-        "grep", "rg", "python", "python3", "node", "npm", "yarn", "rustc", "make", "docker",
-        "bash", "sh",
+        "grep", "rg", "python", "python3", "pytest", "uv", "go", "node", "npm", "pnpm",
+        "npx", "yarn", "rustc", "make", "docker", "bash", "sh",
     ];
 
     const STOPPERS: &[&str] =
@@ -142,11 +142,26 @@ pub(crate) fn extract_required_command(objective: &str) -> Option<String> {
                 let first_word = line.split_whitespace().next().unwrap_or("");
 
                 if KNOWN_BINARIES.iter().any(|binary| first_word.eq_ignore_ascii_case(binary)) {
-                    let command = truncate_at_unquoted_stopper(line, STOPPERS);
+                    let raw_command = truncate_at_unquoted_stopper(line, STOPPERS);
+                    let after = &line[raw_command.len()..];
+                    let before_period = after.split(". ").next().unwrap_or(after);
+                    let is_prose_colon_intro = matches!(verb, "execute " | "run ")
+                        && before_period.split_once(':').is_some_and(|(_, rhs)| {
+                            let tok = rhs.split_whitespace().next().unwrap_or("");
+                            matches!(
+                                tok,
+                                "cd" | "sqlite3" | "cargo" | "git" | "pytest"
+                                    | "python3" | "python" | "ls" | "grep" | "rg"
+                                    | "cat" | "echo" | "sleep" | "diff" | "pgrep"
+                                    | "ps" | "stat" | "wc" | "which" | "uptime"
+                                    | "df" | "du" | "free" | "uname" | "pwd"
+                                    | "tail" | "date" | "sed" | "ss" | "source"
+                            )
+                        });
 
-                    let command = command.trim().trim_end_matches('.').trim();
+                    let command = raw_command.trim().trim_end_matches('.').trim();
 
-                    if !command.is_empty() {
+                    if !is_prose_colon_intro && !command.is_empty() {
                         return Some(command.to_string());
                     }
                 }
@@ -156,11 +171,46 @@ pub(crate) fn extract_required_command(objective: &str) -> Option<String> {
         }
     }
 
+    // Verification clauses like "verify they pass with pytest -q path/test.py".
+    for verb in ["with ", "using ", "via "] {
+        let mut search_from = 0usize;
+        while let Some(rel) = lower[search_from..].find(verb) {
+            let verb_start = search_from + rel;
+            let verb_end = verb_start + verb.len();
+            let boundary_before = lower[..verb_start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '-'));
+            if boundary_before && !is_negated_before(&lower, verb_start) {
+                let tail = &objective[verb_end..];
+                let line = tail.lines().next().unwrap_or("");
+                let trimmed = line.trim_start();
+                let tl = trimmed.to_ascii_lowercase();
+                let is_runner = (tl.starts_with("pytest ")
+                    && (tl.contains(" -") || tl.contains(".py") || tl.contains("tests")))
+                    || tl.starts_with("cargo test")
+                    || tl.starts_with("cargo check")
+                    || tl.starts_with("npm test")
+                    || tl.starts_with("go test")
+                    || tl.starts_with("python -m pytest")
+                    || tl.starts_with("python3 -m pytest");
+                if is_runner {
+                    let command = truncate_at_unquoted_stopper(trimmed, STOPPERS);
+                    let command = command.trim().trim_end_matches('.').trim();
+                    if !command.is_empty() {
+                        return Some(command.to_string());
+                    }
+                }
+            }
+            search_from = verb_end;
+        }
+    }
+
     // Raw shell objective: bind the contract to that exact command instead of
     // degrading to a bare CommandMarkerAcquired any successful command satisfies.
     {
         const RAW_LEADERS: &[&str] = &[
-            "cd", "sqlite3", "cargo", "git", "python3", "python", "ls", "grep", "rg", "cat",
+            "cd", "sqlite3", "cargo", "git", "pytest", "python3", "python", "ls", "grep", "rg", "cat",
             "echo", "sleep", "diff", "pgrep", "ps", "stat", "wc", "which", "uptime", "df", "du",
             "free", "uname", "pwd", "tail", "date", "sed", "ss",
         ];
@@ -332,12 +382,18 @@ fn take_balanced_lines(text: &str) -> String {
             out.push('\n');
         }
         out.push_str(line);
+        let mut prev: Option<char> = None;
         for c in line.chars() {
             match c {
-                '\'' if !dq => sq = !sq,
+                '\'' if !dq => {
+                    if sq || single_quote_opens(prev) {
+                        sq = !sq;
+                    }
+                }
                 '"' if !sq => dq = !dq,
                 _ => {}
             }
+            prev = Some(c);
         }
         if !sq && !dq {
             return out;
@@ -366,7 +422,7 @@ fn truncate_at_unquoted_stopper(line: &str, stoppers: &[&str]) -> String {
             None => {
                 let opens = match c {
                     '"' | '`' => true,
-                    '\'' => prev.is_none_or(|p| p.is_whitespace() || p == '(' || p == '='),
+                    '\'' => single_quote_opens(prev),
                     _ => false,
                 };
                 if opens {
@@ -379,4 +435,10 @@ fn truncate_at_unquoted_stopper(line: &str, stoppers: &[&str]) -> String {
         prev = Some(c);
     }
     line.to_string()
+}
+
+/// A `'` opens a quoted span only after whitespace, `(` or `=` (or at line start),
+/// so apostrophes inside prose words ("don't", "it's") never open one.
+fn single_quote_opens(prev: Option<char>) -> bool {
+    prev.is_none_or(|p| p.is_whitespace() || p == '(' || p == '=')
 }

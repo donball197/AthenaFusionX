@@ -52,3 +52,23 @@ fn multiline_numbered_run_colon_shell_command_binds_exact_command() {
     );
     assert!(!c.conditions.contains(&CompletionCondition::CommandMarkerAcquired));
 }
+
+#[test]
+fn verify_with_pytest_binds_exact_command() {
+    let raw = "Write tests and verify they pass with pytest -q sub/tests/test_x.py.";
+    assert_eq!(
+        extract_required_command(raw).as_deref(),
+        Some("pytest -q sub/tests/test_x.py")
+    );
+    let m = "OBJECTIVE: Write tests into sub/tests/test_x.py\n\nMANDATORY NODE SUCCESS CRITERIA:\n- WRITE_OK:sub/tests/test_x.py\n- COMMAND_OK:pytest -q sub/tests/test_x.py";
+    let c = SubgoalCompletionEngine::infer_contract("t", m);
+    assert!(
+        c.conditions.iter().any(|x| matches!(
+            x,
+            CompletionCondition::CommandExecutionVerified { command }
+                if command == "pytest -q sub/tests/test_x.py"
+        )),
+        "{:?}",
+        c.conditions
+    );
+}

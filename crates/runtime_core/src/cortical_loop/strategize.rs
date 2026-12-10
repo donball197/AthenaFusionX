@@ -252,12 +252,43 @@ impl CorticalLoop {
             unresolved_pytest_conformance_needs_inspection(&session.local_evidence);
         let pytest_failure_unresolved =
             unresolved_pytest_conformance_failure(&session.local_evidence);
+        let target_is_code_early = session
+            .contract
+            .required_artifact_paths
+            .iter()
+            .any(|a| crate::cortical::source_ref::is_code_or_test_path(&a.path));
+        let requires_structured_deliverable_early = !target_is_code_early
+            && (crate::completion_engine::requires_semantic_verification(
+                &session.contract.objective,
+            ) || !deliverable_contract_defects(&session.contract.objective, "").is_empty());
+        let unread_source_refs: Vec<String> = if !session.contract.read_only
+            && !requires_structured_deliverable_early
+            && (target_is_code_early || session.contract.is_mutation_task)
+            && !crate::evidence_markers::has_mutation_marker(&session.local_evidence)
+        {
+            let targets: Vec<String> = session
+                .contract
+                .required_artifact_paths
+                .iter()
+                .map(|a| a.path.clone())
+                .collect();
+            crate::cortical::source_ref::unread_referenced_sources(
+                &session.contract.objective,
+                &targets,
+                &session.local_evidence,
+                session.coverage.current_path(),
+                !coverage_gaps_closed,
+            )
+        } else {
+            Vec::new()
+        };
         let write_phase_ready =
             Self::write_phase_ready(
                 &session.contract,
                 &unwritten_targets,
                 recon_ready_for_write || !has_recon_conditions,
-            ) && (coverage_gaps_closed || pytest_inspect_pending || pytest_failure_unresolved);
+            ) && unread_source_refs.is_empty()
+                && (coverage_gaps_closed || pytest_inspect_pending || pytest_failure_unresolved);
 
         // DETERMINISTIC PHASE TRANSITION:
         //
@@ -293,20 +324,7 @@ impl CorticalLoop {
                 !since_write.contains(&format!("[READ_OK] {}", p))
             });
 
-        let target_is_code_early = session
-            .contract
-            .required_artifact_paths
-            .first()
-            .map(|a| {
-                [".py", ".rs", ".ts", ".js", ".sh", ".go", ".c", ".cpp", ".java"]
-                    .iter()
-                    .any(|e| a.path.ends_with(e))
-            })
-            .unwrap_or(false);
-        let requires_structured_deliverable_early = !target_is_code_early
-            && (crate::completion_engine::requires_semantic_verification(
-                &session.contract.objective,
-            ) || !deliverable_contract_defects(&session.contract.objective, "").is_empty());
+
         let read_loop_vetoed_since_edit = {
             let clean = strip_read_bodies_for_markers(&session.local_evidence);
             let lines: Vec<&str> = clean.lines().collect();
@@ -367,7 +385,7 @@ impl CorticalLoop {
                         .map(|c| c.lines().filter(|l| !l.trim().is_empty()).count() >= 10)
                         .unwrap_or(false)
             });
-            if target_existing_multiline && !requires_structured_deliverable_early {
+            if target_existing_multiline && (!requires_structured_deliverable_early || unwritten_targets.first().is_some_and(|t| t.ends_with(".py"))) {
                 let target = &unwritten_targets[0];
                 let cleaned_ev = strip_read_bodies_for_markers(&session.local_evidence);
                 let slice_attached = cleaned_ev
@@ -432,7 +450,7 @@ impl CorticalLoop {
             ));
             let strategy = if existing_multiline
                 && prior_attempt
-                && !requires_structured_deliverable_early
+                && (!requires_structured_deliverable_early || target.ends_with(".py"))
             {
                 let slice_attached = cleaned_ev
                     .rfind("[WRITE_CONFORMANCE_FAILED]")
@@ -456,7 +474,7 @@ impl CorticalLoop {
                 } else {
                     format!("surgical_edit:{}", target)
                 }
-            } else if existing_on_disk && prior_attempt && !requires_structured_deliverable_early {
+            } else if existing_on_disk && prior_attempt && (!requires_structured_deliverable_early || target.ends_with(".py")) {
                 format!("edit_or_write:{}", target)
             } else {
                 format!("write_file:{}", target)
@@ -468,6 +486,46 @@ impl CorticalLoop {
             ));
 
             strategy
+        } else if pytest_failure_unresolved
+            && unread_source_refs.is_empty()
+            && !requires_structured_deliverable_early
+            && session
+                .contract
+                .required_artifact_paths
+                .first()
+                .is_some_and(|a| {
+                    a.path.ends_with(".py") && std::path::Path::new(&a.path).is_file()
+                })
+        {
+            let target = &session.contract.required_artifact_paths[0].path;
+            let cleaned_ev = strip_read_bodies_for_markers(&session.local_evidence);
+            let slice_attached = cleaned_ev
+                .rfind("[WRITE_CONFORMANCE_FAILED]")
+                .is_some_and(|pos| {
+                    session.local_evidence[pos..]
+                        .contains(&format!("[CONFORMANCE_FILE_SLICE] {}", target))
+                });
+            let s = if ast_test_repair_enabled()
+                && slice_attached
+                && !cleaned_ev.contains(&format!("[AST_UNADDRESSABLE_PIVOTED]:{}", target))
+            {
+                if let Some(failing_fn) =
+                    next_failing_python_repair_symbol(&session.local_evidence, Some(target))
+                {
+                    format!("patch_function:{}:{}", target, failing_fn)
+                } else {
+                    format!("surgical_edit:{}", target)
+                }
+            } else if slice_attached {
+                format!("surgical_edit:{}", target)
+            } else {
+                format!("surgical_edit_or_inspect:{}", target)
+            };
+            self.log(format!(
+                "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m Unresolved pytest conformance failure on `{}`; forcing `{}`.",
+                target, s
+            ));
+            s
         } else if auto_verify_path.is_some()
             && unwritten_targets.is_empty()
             && crate::evidence_markers::has_mutation_marker(&session.local_evidence)
@@ -718,6 +776,8 @@ impl CorticalLoop {
         } else if (session.contract.is_mutation_task
             || !session.contract.required_artifact_paths.is_empty())
             && unwritten_targets.is_empty()
+            && !pytest_inspect_pending
+            && !pytest_failure_unresolved
             && crate::evidence_markers::has_mutation_marker(&session.local_evidence)
             && (!halt_rejected_since_last_write(&session.local_evidence)
                 || critic_vetoed_halt_reasoning_only(&session.local_evidence))
@@ -829,6 +889,72 @@ impl CorticalLoop {
         } else {
             h_content.clone()
         };
+
+        if !session.contract.read_only && stuck_forced_reread_target.is_none() {
+            let (read_prefix, raw_ref_opt) = if let Some(rest) = active_strategy.strip_prefix("read_file:") {
+                ("read_file:", Some(rest.trim().to_string()))
+            } else if let Some(rest) = active_strategy.strip_prefix("read_file_chunk:") {
+                ("read_file_chunk:", Some(rest.trim().to_string()))
+            } else {
+                ("", None)
+            };
+            if let Some(raw_ref) = raw_ref_opt {
+                if !raw_ref.is_empty() && !std::path::Path::new(&raw_ref).exists() {
+                    let all_targets: Vec<String> = session
+                        .contract
+                        .required_artifact_paths
+                        .iter()
+                        .map(|a| a.path.clone())
+                        .collect();
+                    let resolved = crate::cortical::source_ref::resolve_reference_path(&raw_ref, &all_targets);
+                    let next_strat = match resolved {
+                        Some(ref r)
+                            if !crate::cortical::source_ref::source_read_satisfied(
+                                &session.local_evidence,
+                                r,
+                            ) =>
+                        {
+                            Some(format!("{}{}", read_prefix, r))
+                        }
+                        _ if !unread_source_refs.is_empty() => {
+                            Some(format!("read_file:{}", unread_source_refs[0]))
+                        }
+                        _ if pytest_failure_unresolved => all_targets
+                            .iter()
+                            .find(|p| p.ends_with(".py") && std::path::Path::new(p.as_str()).is_file())
+                            .map(|p| format!("surgical_edit:{}", p)),
+                        _ if !unwritten_targets.is_empty() => {
+                            let t = &unwritten_targets[0];
+                            let existing_py = !allow_full_rewrite
+                                && t.ends_with(".py")
+                                && std::fs::read_to_string(t.as_str())
+                                    .map(|c| {
+                                        c.lines().filter(|l| !l.trim().is_empty()).count()
+                                            >= 10
+                                    })
+                                    .unwrap_or(false)
+                                && strip_read_bodies_for_markers(&session.local_evidence)
+                                    .contains("[WRITE_CONFORMANCE_FAILED]");
+                            if existing_py {
+                                Some(format!("surgical_edit:{}", t))
+                            } else {
+                                Some(format!("write_file:{}", t))
+                            }
+                        }
+                        _ => resolved.map(|r| format!("{}{}", read_prefix, r)),
+                    };
+                    if let Some(s) = next_strat {
+                        if s != active_strategy {
+                            self.log(format!(
+                                "\x1b[1;35m>> [SOURCE_REF NORMALIZE]\x1b[0m Hypothesis `{}` is not a workspace path; rewriting to `{}`.",
+                                active_strategy, s
+                            ));
+                            active_strategy = s;
+                        }
+                    }
+                }
+            }
+        }
 
         let mut deadlock_coder_target: Option<String> = None;
         if !requires_structured_deliverable_early {
@@ -1032,21 +1158,42 @@ impl CorticalLoop {
         self.apply_ast_unaddressable_recovery(session, &mut active_strategy);
 
         if !pytest_inspect_pending && !pytest_failure_unresolved {
-            self.apply_post_read_mutation_pivot(
-                session,
-                &mut active_strategy,
-                mission,
-                write_phase_ready,
-            );
+            if unread_source_refs.is_empty() {
+                self.apply_post_read_mutation_pivot(
+                    session,
+                    &mut active_strategy,
+                    mission,
+                    write_phase_ready,
+                );
 
-            self.apply_patch_command_phase(
-                session,
-                &mut active_strategy,
-                mission,
-                write_phase_ready,
-            );
+                self.apply_patch_command_phase(
+                    session,
+                    &mut active_strategy,
+                    mission,
+                    write_phase_ready,
+                );
+            }
 
             self.apply_contract_first_recon(session, &mut active_strategy, write_phase_ready);
+        }
+
+        if !unread_source_refs.is_empty()
+            && !pytest_inspect_pending
+            && !read_loop_vetoed_since_edit
+            && stuck_forced_reread_target.is_none()
+            && active_strategy != "halt"
+            && !active_strategy.starts_with("halt:")
+            && !active_strategy.starts_with("read_file:")
+            && !active_strategy.starts_with("read_file_chunk:")
+            && !active_strategy.starts_with("surgical_edit")
+            && !active_strategy.starts_with("patch_function:")
+        {
+            let src = &unread_source_refs[0];
+            active_strategy = format!("read_file:{}", src);
+            self.log(format!(
+                "\x1b[1;35m>> [SOURCE_REF GATE]\x1b[0m Referenced source `{}` unread before mutation; forcing `{}`.",
+                src, active_strategy
+            ));
         }
 
         let active_cmd_is_mandated_recon = active_strategy
@@ -1096,7 +1243,19 @@ impl CorticalLoop {
                     "read required source and test files before creating the deliverable"
                         .to_string();
             } else {
-                active_strategy = format!("write_file:{}", unwritten_targets[0]);
+                let t = &unwritten_targets[0];
+                let existing_py = !allow_full_rewrite
+                    && t.ends_with(".py")
+                    && std::fs::read_to_string(t.as_str())
+                        .map(|c| c.lines().filter(|l| !l.trim().is_empty()).count() >= 10)
+                        .unwrap_or(false)
+                    && strip_read_bodies_for_markers(&session.local_evidence)
+                        .contains("[WRITE_CONFORMANCE_FAILED]");
+                active_strategy = if existing_py {
+                    format!("surgical_edit:{}", t)
+                } else {
+                    format!("write_file:{}", t)
+                };
             }
         }
 
@@ -1224,7 +1383,7 @@ impl CorticalLoop {
                     || conf_feedback.contains("ModuleNotFoundError:")
                 {
                     hint.push_str(&format!(
-                        "\n[MISSING IMPORT HINT] If pytest failed with NameError/ImportError for a missing symbol from the module under test, use `diff_patch` on the top-level imports of `{}` rather than hiding imports inside one test function.",
+                        "\n[MISSING IMPORT HINT] If pytest failed with NameError/ImportError for a missing symbol or stdlib module (e.g. `ast`), either add the import inside the locked test function or use `diff_patch` on the top-level imports of `{}`.",
                         lpath
                     ));
                 }
@@ -1890,6 +2049,7 @@ impl CorticalLoop {
         let coder_recovery_count = strip_read_bodies_for_markers(&session.local_evidence)
             .matches("[CODER_RECOVERY]")
             .count();
+        let mut used_coder_recovery = false;
         let deadlock_trigger = deadlock_coder_target.is_some();
         if ((actions.is_empty() && consecutive_parse_faults(&session.local_evidence) >= 2)
             || deadlock_trigger)
@@ -1933,6 +2093,7 @@ impl CorticalLoop {
                         "\n[CODER_RECOVERY] Regenerated `{}` ({}).\n",
                         target, trigger_why
                     ));
+                    used_coder_recovery = true;
                     active_strategy = format!("write_file:{}", target);
                     actions = vec![AgentAction::WriteFile {
                         _thought_process: None,
@@ -2126,7 +2287,7 @@ impl CorticalLoop {
                 }
             }
         }
-        if !allow_full_rewrite {
+        if !allow_full_rewrite && !used_coder_recovery {
             if let Some(AgentAction::WriteFile { path, .. }) = actions.first() {
                 let cleaned = strip_read_bodies_for_markers(&session.local_evidence);
                 let big_existing = path.ends_with(".py")
@@ -2966,7 +3127,7 @@ impl CorticalLoop {
                 "- Never replace real model classes under test with ad-hoc `type(...)` / `lambda` mock stubs returning `torch.randn(...)`; instantiate the real classes from the module with small configs.\n",
                 "- Audit EVERY exported function and class referenced in any test or `_ref_*` helper against the top-level imports so no test fails with `NameError`.\n",
                 "- Match every `_ref_<submodule>` helper's first parameter to the exact leaf submodule class under test (parent container `_ref_*` helpers must pass `block.attention` / `block.mlp` etc. into leaf `_ref_*` helpers, never the parent block itself).\n",
-                "- Double-check every import, helper parameter name, tensor dtype (never call `torch.randn_like` on integer tensors), and weight reshape/transpose against the read source (only import symbols verified in the source modules or `__init__.py`).\n\n"
+                "- Double-check every import, helper parameter name, tensor dtype (never call `torch.randn_like` on integer tensors), and weight reshape/transpose against the read source (only import symbols verified in the source modules or package exports; NEVER write `from __init__ import *` or `import __init__`).\n\n"
             )
         } else {
             ""

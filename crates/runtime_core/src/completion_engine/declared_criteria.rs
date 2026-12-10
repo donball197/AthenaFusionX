@@ -216,11 +216,18 @@ pub(super) fn declared_criteria_contract(
         }
     }
 
-    let named_cmds = if has_criteria_header {
+    let mut named_cmds = if has_criteria_header {
         extract_all_named_targets(criteria_text, "CMD_OK:")
     } else {
         Vec::new()
     };
+    if has_criteria_header {
+        for cmd in extract_all_named_targets(criteria_text, "COMMAND_OK:") {
+            if !named_cmds.contains(&cmd) {
+                named_cmds.push(cmd);
+            }
+        }
+    }
     if !named_cmds.is_empty() {
         for command in named_cmds {
             conditions.push(CompletionCondition::CommandExecutionVerified { command });

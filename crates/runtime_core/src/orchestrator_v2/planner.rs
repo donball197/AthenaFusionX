@@ -913,7 +913,15 @@ OUTPUT ONLY VALID JSON with this exact structure:
         lower.contains("command")
             || lower.contains("execute ")
             || lower.starts_with("run ")
-            || crate::completion_engine::any_word_unnegated(&lower, &["execute", "run"])
+            || crate::completion_engine::any_word_unnegated(
+                &lower,
+                &["execute", "run", "pytest", "unittest"],
+            )
+            || lower.contains("cargo test")
+            || lower.contains("cargo check")
+            || lower.contains("npm test")
+            || lower.contains("go test")
+            || crate::completion_engine::extract_required_command(objective).is_some()
     }
 
     fn validate_success_contracts(graph: &TaskGraph) -> Result<()> {
@@ -1421,18 +1429,37 @@ print("VERIFICATION_COMPLETE True")
             return Ok(vec!["CMD_OK".to_string()]);
         }
 
+        let read_only = crate::completion_engine::SubgoalCompletionEngine::infer_contract(
+            "planner_fallback",
+            directive,
+        )
+        .read_only;
+
+        if !read_only {
+            let artifacts =
+                crate::completion_engine::extract_required_artifact_paths(directive);
+            if !artifacts.is_empty() {
+                let mut criteria: Vec<String> = artifacts
+                    .into_iter()
+                    .map(|a| format!("WRITE_OK:{}", a.path))
+                    .collect();
+                if let Some(cmd) =
+                    crate::completion_engine::extract_required_command(directive)
+                {
+                    criteria.push(format!("COMMAND_OK:{}", cmd));
+                } else if Self::objective_requires_command(directive) {
+                    criteria.push("CMD_OK".to_string());
+                }
+                return Ok(criteria);
+            }
+        }
+
         let audit_report_fallback = directive_has_audit_intent(directive)
             && !extract_write_targets_from_directive(directive).is_empty()
             && crate::completion_engine::extract_required_command(directive).is_none();
         if Self::objective_requires_command(directive) && !audit_report_fallback {
             return Ok(vec!["CMD_OK".to_string()]);
         }
-
-        let read_only = crate::completion_engine::SubgoalCompletionEngine::infer_contract(
-            "planner_fallback",
-            directive,
-        )
-        .read_only;
 
         let trim_tok = |token: &str| -> String {
             token
@@ -1442,6 +1469,11 @@ print("VERIFICATION_COMPLETE True")
                 .to_string()
         };
 
+        const FILE_EXTS: &[&str] = &[
+            "md", "txt", "json", "yaml", "yml", "toml", "csv", "py", "rs", "ts",
+            "tsx", "js", "jsx", "sh", "sql", "html", "css", "c", "cpp", "h", "hpp",
+            "go", "java", "rb", "xml",
+        ];
         if !read_only {
             for marker in ["write ", "save ", "export ", "create "] {
                 if let Some(pos) = lower.find(marker) {
@@ -1449,7 +1481,15 @@ print("VERIFICATION_COMPLETE True")
                     if let Some(path) = remainder
                         .split_whitespace()
                         .map(trim_tok)
-                        .find(|token| token.contains('.') && !token.starts_with("the"))
+                        .find(|token| {
+                            !token.starts_with("the")
+                                && token.rsplit_once('.').is_some_and(|(stem, ext)| {
+                                    !stem.is_empty()
+                                        && FILE_EXTS
+                                            .iter()
+                                            .any(|e| ext.eq_ignore_ascii_case(e))
+                                })
+                        })
                     {
                         return Ok(vec![format!("WRITE_OK:{}", path)]);
                     }
@@ -1889,6 +1929,22 @@ Tasks:
                 .expect("read fallback should produce a contract");
 
         assert_eq!(criteria, vec!["READ_OK:crates/runtime_core/src/router.rs"]);
+    }
+
+    #[test]
+    fn fallback_skips_python_module_names_and_keeps_pytest_target() {
+        let d = "Write comprehensive pytest unit tests for glm53_flash.tokenizer and glm53_flash.evaluator into glm-5.3-flash-from-scratch/tests/test_zero_hints_eval.py and verify they pass with pytest -q glm-5.3-flash-from-scratch/tests/test_zero_hints_eval.py.";
+        let criteria = PlannerAgent::fallback_success_criteria(d).expect("fallback criteria");
+        assert_eq!(
+            criteria,
+            vec![
+                "WRITE_OK:glm-5.3-flash-from-scratch/tests/test_zero_hints_eval.py".to_string(),
+                "COMMAND_OK:pytest -q glm-5.3-flash-from-scratch/tests/test_zero_hints_eval.py".to_string(),
+            ]
+        );
+        assert!(PlannerAgent::objective_requires_command(
+            "Verify tests pass with pytest -q glm-5.3-flash-from-scratch/tests/test_zero_hints_eval.py"
+        ));
     }
 
     #[test]

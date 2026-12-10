@@ -552,7 +552,10 @@ impl CorticalLoop {
                 if session.budget.is_exhausted(turn)
                     && !matches!(state, CortexState::Execute { .. })
                 {
-                    if current_belief >= 0.80
+                    let active_pytest_repair = crate::cortical_loop::strategize::unresolved_pytest_conformance_failure(&session.local_evidence)
+                        && session.local_evidence.contains("[PATCH_FUNCTION_OK]")
+                        && turn < 60;
+                    if (current_belief >= 0.80 || active_pytest_repair)
                         && session.consecutive_mutation_vetoes < 2
                         && turn < 160
                     {

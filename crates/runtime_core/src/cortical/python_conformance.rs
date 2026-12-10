@@ -87,6 +87,49 @@ pub(crate) fn python_deliverable_stub_defects(path: &str, content: &str) -> Vec<
         );
     }
 
+    let mut in_doc: Option<&str> = None;
+    let mut has_bad_init_import = false;
+    for line in content.lines() {
+        let t = line.trim();
+        if let Some(delim) = in_doc {
+            if t.contains(delim) {
+                in_doc = None;
+            }
+            continue;
+        }
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        for delim in ["\x22\x22\x22", "'''"] {
+            if let Some(idx) = t.find(delim) {
+                let after = &t[idx + delim.len()..];
+                if !after.contains(delim) {
+                    in_doc = Some(delim);
+                }
+                break;
+            }
+        }
+        if in_doc.is_some() {
+            continue;
+        }
+        if t.starts_with("from __init__ import ")
+            || t.starts_with("from __init__ import\t")
+            || t == "import __init__"
+            || t.starts_with("import __init__ ")
+            || t.starts_with("import __init__,")
+            || t.starts_with("import __init__.")
+            || t.starts_with("import __init__;")
+        {
+            has_bad_init_import = true;
+            break;
+        }
+    }
+    if has_bad_init_import {
+        defects.push(
+            "invalid Python import (`from __init__ import` / `import __init__`); import directly from the real package module (e.g. `from pkg.module import ...`)".to_string(),
+        );
+    }
+
     if is_python_test_file(path) {
         let lines: Vec<&str> = content.lines().collect();
         let mut test_fn_count = 0usize;
@@ -894,6 +937,17 @@ if __name__ == '__main__':
         .is_empty());
         assert!(is_python_test_file("a/b/test_foo.py"));
         assert!(!is_python_test_file("a/b/foo.py"));
+    }
+
+    #[test]
+    fn rejects_bare_dunder_init_imports() {
+        let bad = "from __init__ import *\nimport pytest\n\ndef test_ok():\n    assert True\n";
+        let d = python_deliverable_stub_defects("tests/test_zero_hints_eval.py", bad);
+        assert!(d.iter().any(|m| m.contains("__init__")), "{d:?}");
+
+        let ok = "from glm53_flash.tokenizer import ByteTokenizer\n\ndef test_ok():\n    assert True\n";
+        let d_ok = python_deliverable_stub_defects("tests/test_zero_hints_eval.py", ok);
+        assert!(d_ok.is_empty(), "{d_ok:?}");
     }
 }
 

@@ -9,6 +9,7 @@ pub(crate) mod python_conformance;
 pub mod read_only_gate;
 pub(crate) mod recovery;
 pub(crate) mod semantic_support;
+pub(crate) mod source_ref;
 pub(crate) mod strategy_match;
 pub mod util;
 
