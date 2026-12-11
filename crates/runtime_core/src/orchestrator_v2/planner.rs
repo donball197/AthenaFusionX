@@ -1436,16 +1436,11 @@ print("VERIFICATION_COMPLETE True")
         .read_only;
 
         if !read_only {
-            let artifacts =
-                crate::completion_engine::extract_required_artifact_paths(directive);
+            let artifacts = crate::completion_engine::extract_required_artifact_paths(directive);
             if !artifacts.is_empty() {
-                let mut criteria: Vec<String> = artifacts
-                    .into_iter()
-                    .map(|a| format!("WRITE_OK:{}", a.path))
-                    .collect();
-                if let Some(cmd) =
-                    crate::completion_engine::extract_required_command(directive)
-                {
+                let mut criteria: Vec<String> =
+                    artifacts.into_iter().map(|a| format!("WRITE_OK:{}", a.path)).collect();
+                if let Some(cmd) = crate::completion_engine::extract_required_command(directive) {
                     criteria.push(format!("COMMAND_OK:{}", cmd));
                 } else if Self::objective_requires_command(directive) {
                     criteria.push("CMD_OK".to_string());
@@ -1470,27 +1465,20 @@ print("VERIFICATION_COMPLETE True")
         };
 
         const FILE_EXTS: &[&str] = &[
-            "md", "txt", "json", "yaml", "yml", "toml", "csv", "py", "rs", "ts",
-            "tsx", "js", "jsx", "sh", "sql", "html", "css", "c", "cpp", "h", "hpp",
-            "go", "java", "rb", "xml",
+            "md", "txt", "json", "yaml", "yml", "toml", "csv", "py", "rs", "ts", "tsx", "js",
+            "jsx", "sh", "sql", "html", "css", "c", "cpp", "h", "hpp", "go", "java", "rb", "xml",
         ];
         if !read_only {
             for marker in ["write ", "save ", "export ", "create "] {
                 if let Some(pos) = lower.find(marker) {
                     let remainder = directive[pos + marker.len()..].trim();
-                    if let Some(path) = remainder
-                        .split_whitespace()
-                        .map(trim_tok)
-                        .find(|token| {
-                            !token.starts_with("the")
-                                && token.rsplit_once('.').is_some_and(|(stem, ext)| {
-                                    !stem.is_empty()
-                                        && FILE_EXTS
-                                            .iter()
-                                            .any(|e| ext.eq_ignore_ascii_case(e))
-                                })
-                        })
-                    {
+                    if let Some(path) = remainder.split_whitespace().map(trim_tok).find(|token| {
+                        !token.starts_with("the")
+                            && token.rsplit_once('.').is_some_and(|(stem, ext)| {
+                                !stem.is_empty()
+                                    && FILE_EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e))
+                            })
+                    }) {
                         return Ok(vec![format!("WRITE_OK:{}", path)]);
                     }
                 }
@@ -1939,7 +1927,8 @@ Tasks:
             criteria,
             vec![
                 "WRITE_OK:glm-5.3-flash-from-scratch/tests/test_zero_hints_eval.py".to_string(),
-                "COMMAND_OK:pytest -q glm-5.3-flash-from-scratch/tests/test_zero_hints_eval.py".to_string(),
+                "COMMAND_OK:pytest -q glm-5.3-flash-from-scratch/tests/test_zero_hints_eval.py"
+                    .to_string(),
             ]
         );
         assert!(PlannerAgent::objective_requires_command(
@@ -2646,6 +2635,24 @@ fn checked_term_is_concrete(target: &str) -> bool {
         "coverage",
         "safety",
         "robustness",
+        "validation",
+        "verification",
+        "parsing",
+        "reporting",
+        "completion",
+        "planner",
+        "critic",
+        "contract",
+        "mission",
+        "evidence",
+        "success",
+        "failure",
+        "drift",
+        "requirement",
+        "requirements",
+        "deliverable",
+        "deliverables",
+        "implementation",
     ];
     // Multi-word: concrete if ANY word is not abstract (and passed syntax check above).
     // Single word:  concrete if not abstract.

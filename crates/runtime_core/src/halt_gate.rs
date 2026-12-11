@@ -94,6 +94,9 @@ fn preceded_by_line_word(chars: &[char], s0: usize) -> bool {
 
 /// None when the halt is acceptable; Some(reason) when it must be rejected.
 pub fn halt_range_gate(evidence: &str) -> Option<String> {
+    if let Some(reason) = path_aware_gate(evidence) {
+        return Some(reason);
+    }
     let cited = cited_ranges(evidence);
     if cited.is_empty() {
         // No explicit lines X-Y claims → range gate passes.
@@ -115,6 +118,95 @@ pub fn halt_range_gate(evidence: &str) -> Option<String> {
         }
         if !with_totals.iter().any(|l| l.total_lines().is_some_and(|t| e <= t) && l.covers(s, e)) {
             return Some(format!("halt cites lines {s}-{e} that were never fully read"));
+        }
+    }
+    None
+}
+
+fn halt_block_lines(evidence: &str) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    let mut in_halt = false;
+    for line in evidence.lines() {
+        let t = line.trim_start();
+        if t.starts_with("[HALT]") {
+            in_halt = true;
+            out.clear();
+        } else if t.starts_with('[') {
+            in_halt = false;
+        }
+        if in_halt {
+            out.push(t);
+        }
+    }
+    out
+}
+
+fn looks_like_source_path(tok: &str) -> bool {
+    const EXTS: [&str; 10] =
+        [".rs", ".py", ".md", ".toml", ".ts", ".js", ".zig", ".go", ".sh", ".json"];
+    !tok.contains(' ') && EXTS.iter().any(|e| tok.ends_with(e))
+}
+
+/// Splits a line at backticked file names; each segment is attributed to the
+/// nearest preceding file name (None before the first one).
+fn path_segments(line: &str) -> Vec<(Option<String>, &str)> {
+    let mut out = Vec::new();
+    let mut cur: Option<String> = None;
+    let mut seg_start = 0usize;
+    let mut pos = 0usize;
+    while let Some(o) = line[pos..].find('`') {
+        let open = pos + o;
+        let Some(c) = line[open + 1..].find('`') else { break };
+        let close = open + 1 + c;
+        let tok = line[open + 1..close].trim();
+        if looks_like_source_path(tok) {
+            out.push((cur.clone(), &line[seg_start..open]));
+            cur = Some(tok.to_string());
+            seg_start = close + 1;
+        }
+        pos = close + 1;
+    }
+    out.push((cur, &line[seg_start..]));
+    out
+}
+
+/// Checks "lines X-Y" claims that follow a backticked file name against that
+/// file's own ledger. Claims with no file name are left to the pooled check.
+fn path_aware_gate(evidence: &str) -> Option<String> {
+    let lines = halt_block_lines(evidence);
+    if lines.is_empty() {
+        return None;
+    }
+    let ledgers = CoverageLedger::ingest_all_files(evidence);
+    let strict = std::env::var("NEXUS_STRICT_HALT_PATHS").as_deref() == Ok("1");
+    for t in lines {
+        for (path, seg) in path_segments(t) {
+            let Some(p) = path else { continue };
+            for (s, e) in ranges_in(seg) {
+                let matching: Vec<&CoverageLedger> = ledgers
+                    .iter()
+                    .filter(|l| {
+                        l.current_path()
+                            .is_some_and(|lp| crate::evidence_paths::paths_equivalent(lp, &p))
+                    })
+                    .collect();
+                if matching.is_empty() {
+                    if strict && ledgers.iter().any(|l| l.current_path().is_some()) {
+                        return Some(format!(
+                            "halt cites lines {s}-{e} of `{p}`, which this node never read"
+                        ));
+                    }
+                    continue;
+                }
+                if !matching
+                    .iter()
+                    .any(|l| l.total_lines().is_some_and(|tot| e <= tot) && l.covers(s, e))
+                {
+                    return Some(format!(
+                        "halt cites lines {s}-{e} of `{p}` but this node's reads of that file do not cover them"
+                    ));
+                }
+            }
         }
     }
     None
@@ -243,5 +335,35 @@ mod tests {
             "[HALT] task_manager.rs lines 150-250 gate completion.\n",
         );
         assert!(halt_range_gate(bad).is_some());
+    }
+}
+
+#[cfg(test)]
+mod path_aware_tests {
+    use super::*;
+
+    fn full(path: &str, total: u32) -> String {
+        format!("[READ_CHUNK_OK] File: {path} | Lines 1-{total} of {total}\nCONTENT:\nbody\n")
+    }
+
+    #[test]
+    fn claim_checked_against_its_own_file_not_the_pool() {
+        let ev = format!(
+            "{}[READ_CHUNK_OK] File: b.rs | Lines 1-10 of 100\nCONTENT:\nbody\n[HALT] `b.rs` lines 20-30 are interesting\n",
+            full("a.rs", 100)
+        );
+        assert!(halt_range_gate(&ev).is_some());
+    }
+
+    #[test]
+    fn covered_claim_on_its_own_file_passes() {
+        let ev = format!("{}[HALT] `a.rs` lines 20-30 are interesting\n", full("a.rs", 100));
+        assert!(halt_range_gate(&ev).is_none());
+    }
+
+    #[test]
+    fn unread_file_passes_unless_strict() {
+        let ev = format!("{}[HALT] `zzz.rs` lines 5-9 matter\n", full("a.rs", 100));
+        assert!(halt_range_gate(&ev).is_none());
     }
 }

@@ -29,7 +29,7 @@ use std::io::{self, stdout};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 const BG_DARK: Color = Color::Rgb(10, 14, 18);
@@ -73,6 +73,7 @@ impl TerminalGuard {
         let mut out = stdout();
         out.execute(EnterAlternateScreen)?;
         out.execute(EnableBracketedPaste)?;
+        out.execute(EnableMouseCapture)?;
         Ok(Self { active: true })
     }
 }
@@ -117,7 +118,15 @@ struct App {
     last_term_inner: Rect,
     last_sidebar_rect: Rect,
     last_input_rect: Rect,
+    last_input_inner: Rect,
     last_tabs_rect: Rect,
+    input_scroll: usize,
+    input_sel_anchor: Option<usize>,
+    input_dragging: bool,
+    last_input_click: Option<(Instant, u16, u16, u8)>,
+    clipboard: String,
+    term_sel: Option<((u16, u16), (u16, u16))>,
+    term_dragging: bool,
 }
 
 impl App {
@@ -138,7 +147,7 @@ impl App {
             focus: Focus::Terminal,
             show_sidebar: true,
             show_help: false,
-            mouse_capture: false,
+            mouse_capture: true,
             prefix_mode: false,
             should_quit: false,
             vitals: VitalsSnapshot::default(),
@@ -149,17 +158,25 @@ impl App {
             input_cursor: 0,
             input_history: Vec::new(),
             history_idx: None,
-            status_notice: "Ready | Ctrl+G h Help | Mouse OFF (drag-copy OK)".into(),
+            status_notice: "Ready | Ctrl+G h Help | Mouse ON (Shift+drag for host)".into(),
             pty_tx,
             daemon_tx,
             last_term_inner: Rect::new(1, 4, initial_cols.max(20), initial_rows.max(8)),
             last_sidebar_rect: Rect::default(),
             last_input_rect: Rect::default(),
+            last_input_inner: Rect::default(),
             last_tabs_rect: Rect::default(),
+            input_scroll: 0,
+            input_sel_anchor: None,
+            input_dragging: false,
+            last_input_click: None,
+            clipboard: String::new(),
+            term_sel: None,
+            term_dragging: false,
         };
         app.push_cortex_log(
             "SYS",
-            "AthenaFusionX TUI online. Ctrl+G h for shortcuts; mouse capture starts OFF for native copy/paste.",
+            "AthenaFusionX TUI online. Mouse ON: click/drag/paste Directive box (Ctrl+G m toggles).",
         );
         app.spawn_tab(initial_rows, initial_cols, None)?;
         Ok(app)
@@ -169,11 +186,7 @@ impl App {
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         let cwd = cwd_override
-            .or_else(|| {
-                self.tabs
-                    .get(self.active_tab)
-                    .and_then(|t| t.pty.current_cwd())
-            })
+            .or_else(|| self.tabs.get(self.active_tab).and_then(|t| t.pty.current_cwd()))
             .or_else(|| self.cfg.cwd.clone());
         let pty = PtySession::spawn(
             id,
@@ -269,8 +282,7 @@ impl App {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                     tab.parser.feed(&mut tab.screen, &bytes);
                     if !tab.screen.outgoing_replies.is_empty() {
-                        let replies: Vec<Vec<u8>> =
-                            tab.screen.outgoing_replies.drain(..).collect();
+                        let replies: Vec<Vec<u8>> = tab.screen.outgoing_replies.drain(..).collect();
                         for reply in replies {
                             let _ = tab.pty.write_all(&reply);
                         }
@@ -348,9 +360,10 @@ impl App {
                 }
             }
             Focus::CortexInput => {
-                let single_line = text.replace(['\r', '\n'], " ");
-                self.input_buf.insert_str(self.input_cursor, &single_line);
-                self.input_cursor += single_line.len();
+                let n = self.insert_into_directive(text);
+                if n > 0 {
+                    self.status_notice = format!("Pasted {} char(s) into directive", n);
+                }
             }
         }
     }
@@ -363,7 +376,11 @@ impl App {
         if self.show_help {
             if matches!(
                 key.code,
-                KeyCode::Esc | KeyCode::F(1) | KeyCode::Enter | KeyCode::Char('q') | KeyCode::Char('h')
+                KeyCode::Esc
+                    | KeyCode::F(1)
+                    | KeyCode::Enter
+                    | KeyCode::Char('q')
+                    | KeyCode::Char('h')
             ) {
                 self.show_help = false;
             }
@@ -580,8 +597,7 @@ impl App {
                 }
                 KeyCode::Left => {
                     if !self.tabs.is_empty() {
-                        self.active_tab =
-                            (self.active_tab + self.tabs.len() - 1) % self.tabs.len();
+                        self.active_tab = (self.active_tab + self.tabs.len() - 1) % self.tabs.len();
                     }
                     return Ok(());
                 }
@@ -627,55 +643,139 @@ impl App {
 
     fn handle_cortex_key(&mut self, key: KeyEvent) -> Result<()> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         match key.code {
             KeyCode::Esc => {
+                self.input_sel_anchor = None;
                 self.focus = Focus::Terminal;
             }
             KeyCode::Enter => {
                 let cmd = self.input_buf.trim().to_string();
                 self.input_buf.clear();
                 self.input_cursor = 0;
+                self.input_scroll = 0;
+                self.input_sel_anchor = None;
                 self.history_idx = None;
                 if !cmd.is_empty() {
                     self.input_history.push(cmd.clone());
                     self.execute_cortex_command(cmd);
                 }
             }
+            KeyCode::Char('c') if ctrl => {
+                let text = if let Some((lo, hi)) = self.directive_selection() {
+                    self.input_buf[lo..hi].to_string()
+                } else {
+                    self.input_buf.clone()
+                };
+                self.copy_text_osc52(&text, "directive");
+            }
+            KeyCode::Char('x') if ctrl => {
+                let text = if let Some((lo, hi)) = self.directive_selection() {
+                    let s = self.input_buf[lo..hi].to_string();
+                    self.delete_directive_selection();
+                    s
+                } else {
+                    let s = std::mem::take(&mut self.input_buf);
+                    self.input_cursor = 0;
+                    self.input_scroll = 0;
+                    self.input_sel_anchor = None;
+                    s
+                };
+                self.copy_text_osc52(&text, "directive");
+                self.keep_directive_cursor_visible();
+            }
+            KeyCode::Char('v') if ctrl => {
+                if self.clipboard.is_empty() {
+                    self.status_notice =
+                        "Use Ctrl+Shift+V or Shift+RightClick to paste from host".into();
+                } else {
+                    let clip = self.clipboard.clone();
+                    let n = self.insert_into_directive(&clip);
+                    self.status_notice = format!("Pasted {} char(s) from TUI clipboard", n);
+                }
+            }
             KeyCode::Char('u') if ctrl => {
                 self.input_buf.clear();
                 self.input_cursor = 0;
+                self.input_scroll = 0;
+                self.input_sel_anchor = None;
             }
             KeyCode::Char('a') if ctrl => {
+                self.input_sel_anchor = None;
                 self.input_cursor = 0;
+                self.keep_directive_cursor_visible();
             }
             KeyCode::Char('e') if ctrl => {
+                self.input_sel_anchor = None;
                 self.input_cursor = self.input_buf.len();
+                self.keep_directive_cursor_visible();
             }
             KeyCode::Char(c) if !ctrl => {
+                self.delete_directive_selection();
                 self.input_buf.insert(self.input_cursor, c);
                 self.input_cursor += c.len_utf8();
+                self.input_sel_anchor = None;
+                self.keep_directive_cursor_visible();
             }
             KeyCode::Backspace => {
-                if self.input_cursor > 0 {
+                if !self.delete_directive_selection() && self.input_cursor > 0 {
                     let prev = prev_char_boundary(&self.input_buf, self.input_cursor);
                     self.input_buf.drain(prev..self.input_cursor);
                     self.input_cursor = prev;
                 }
+                self.keep_directive_cursor_visible();
             }
             KeyCode::Delete => {
-                if self.input_cursor < self.input_buf.len() {
+                if !self.delete_directive_selection() && self.input_cursor < self.input_buf.len() {
                     let next = next_char_boundary(&self.input_buf, self.input_cursor);
                     self.input_buf.drain(self.input_cursor..next);
                 }
+                self.keep_directive_cursor_visible();
             }
             KeyCode::Left => {
+                if shift {
+                    if self.input_sel_anchor.is_none() {
+                        self.input_sel_anchor = Some(self.input_cursor);
+                    }
+                } else {
+                    self.input_sel_anchor = None;
+                }
                 self.input_cursor = prev_char_boundary(&self.input_buf, self.input_cursor);
+                self.keep_directive_cursor_visible();
             }
             KeyCode::Right => {
+                if shift {
+                    if self.input_sel_anchor.is_none() {
+                        self.input_sel_anchor = Some(self.input_cursor);
+                    }
+                } else {
+                    self.input_sel_anchor = None;
+                }
                 self.input_cursor = next_char_boundary(&self.input_buf, self.input_cursor);
+                self.keep_directive_cursor_visible();
             }
-            KeyCode::Home => self.input_cursor = 0,
-            KeyCode::End => self.input_cursor = self.input_buf.len(),
+            KeyCode::Home => {
+                if shift {
+                    if self.input_sel_anchor.is_none() {
+                        self.input_sel_anchor = Some(self.input_cursor);
+                    }
+                } else {
+                    self.input_sel_anchor = None;
+                }
+                self.input_cursor = 0;
+                self.keep_directive_cursor_visible();
+            }
+            KeyCode::End => {
+                if shift {
+                    if self.input_sel_anchor.is_none() {
+                        self.input_sel_anchor = Some(self.input_cursor);
+                    }
+                } else {
+                    self.input_sel_anchor = None;
+                }
+                self.input_cursor = self.input_buf.len();
+                self.keep_directive_cursor_visible();
+            }
             KeyCode::Up => {
                 if !self.input_history.is_empty() {
                     let next_idx = match self.history_idx {
@@ -686,6 +786,8 @@ impl App {
                     self.history_idx = Some(next_idx);
                     self.input_buf = self.input_history[next_idx].clone();
                     self.input_cursor = self.input_buf.len();
+                    self.input_sel_anchor = None;
+                    self.keep_directive_cursor_visible();
                 }
             }
             KeyCode::Down => {
@@ -698,6 +800,8 @@ impl App {
                         self.input_buf.clear();
                     }
                     self.input_cursor = self.input_buf.len();
+                    self.input_sel_anchor = None;
+                    self.keep_directive_cursor_visible();
                 }
             }
             _ => {}
@@ -752,52 +856,311 @@ impl App {
         dispatch_directive(self.daemon_cfg.clone(), cmd, self.daemon_tx.clone());
     }
 
+    fn directive_selection(&self) -> Option<(usize, usize)> {
+        let anchor = self.input_sel_anchor?;
+        let a = anchor.min(self.input_buf.len());
+        let b = self.input_cursor.min(self.input_buf.len());
+        if a == b {
+            None
+        } else {
+            Some((a.min(b), a.max(b)))
+        }
+    }
+
+    fn delete_directive_selection(&mut self) -> bool {
+        if let Some((lo, hi)) = self.directive_selection() {
+            self.input_buf.drain(lo..hi);
+            self.input_cursor = lo;
+            self.input_sel_anchor = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn insert_into_directive(&mut self, text: &str) -> usize {
+        self.delete_directive_selection();
+        let clean: String = text
+            .chars()
+            .filter(|&c| c != '\0')
+            .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+            .collect();
+        if clean.is_empty() {
+            return 0;
+        }
+        let idx = self.input_cursor.min(self.input_buf.len());
+        self.input_buf.insert_str(idx, &clean);
+        self.input_cursor = idx + clean.len();
+        self.input_sel_anchor = None;
+        self.keep_directive_cursor_visible();
+        clean.chars().count()
+    }
+
+    fn keep_directive_cursor_visible(&mut self) {
+        let w = self.last_input_inner.width;
+        let h = self.last_input_inner.height;
+        if w == 0 || h == 0 {
+            return;
+        }
+        let cur_row = directive_cursor_pos(&self.input_buf, self.input_cursor, w as usize).0;
+        let vis_h = h.max(1) as usize;
+        if cur_row < self.input_scroll {
+            self.input_scroll = cur_row;
+        } else if cur_row >= self.input_scroll + vis_h {
+            self.input_scroll = cur_row + 1 - vis_h;
+        }
+    }
+
+    fn directive_byte_from_mouse(&self, col: u16, row: u16) -> usize {
+        let inner = self.last_input_inner;
+        if inner.width == 0 || inner.height == 0 {
+            return self.input_buf.len();
+        }
+        let clamped_col = col.clamp(inner.x, inner.x + inner.width - 1) - inner.x;
+        let clamped_row = row.clamp(inner.y, inner.y + inner.height - 1) - inner.y;
+        directive_byte_at(
+            &self.input_buf,
+            inner.width as usize,
+            self.input_scroll,
+            clamped_row as usize,
+            clamped_col as usize,
+        )
+    }
+
+    fn copy_text_osc52(&mut self, text: &str, label: &str) {
+        if text.is_empty() {
+            self.status_notice = "Nothing to copy".into();
+            return;
+        }
+        self.clipboard = text.to_string();
+        let b64 = base64_encode(text.as_bytes());
+        let osc = format!("\x1b]52;c;{}\x07", b64);
+        let mut out = stdout();
+        let _ = std::io::Write::write_all(&mut out, osc.as_bytes());
+        let _ = std::io::Write::flush(&mut out);
+        let lines = text.lines().count().max(1);
+        let chars = text.chars().count();
+        self.status_notice =
+            format!("Copied {} char(s) / {} line(s) from {} (OSC 52)", chars, lines, label);
+    }
+
     fn handle_mouse(&mut self, mouse: MouseEvent) {
+        if self.input_dragging {
+            match mouse.kind {
+                MouseEventKind::Drag(MouseButton::Left) => {
+                    self.input_cursor = self.directive_byte_from_mouse(mouse.column, mouse.row);
+                    self.keep_directive_cursor_visible();
+                    return;
+                }
+                MouseEventKind::Up(MouseButton::Left) => {
+                    self.input_cursor = self.directive_byte_from_mouse(mouse.column, mouse.row);
+                    self.input_dragging = false;
+                    if let Some((lo, hi)) = self.directive_selection() {
+                        let sel = self.input_buf[lo..hi].to_string();
+                        self.copy_text_osc52(&sel, "directive");
+                    } else {
+                        self.input_sel_anchor = None;
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        if self.term_dragging {
+            let ti = self.last_term_inner;
+            if ti.width > 0 && ti.height > 0 {
+                let c = mouse.column.clamp(ti.x, ti.x + ti.width - 1) - ti.x;
+                let r = mouse.row.clamp(ti.y, ti.y + ti.height - 1) - ti.y;
+                match mouse.kind {
+                    MouseEventKind::Drag(MouseButton::Left) => {
+                        if let Some((start, _)) = self.term_sel {
+                            self.term_sel = Some((start, (c, r)));
+                        }
+                        return;
+                    }
+                    MouseEventKind::Up(MouseButton::Left) => {
+                        self.term_dragging = false;
+                        if let Some((start, _)) = self.term_sel {
+                            let end = (c, r);
+                            self.term_sel = Some((start, end));
+                            if start != end {
+                                let txt = self.tabs.get(self.active_tab).map(|tab| {
+                                    extract_screen_selection(&tab.screen, start, end)
+                                });
+                                if let Some(txt) = txt {
+                                    self.copy_text_osc52(&txt, "shell");
+                                }
+                            } else {
+                                self.term_sel = None;
+                            }
+                        }
+                        return;
+                    }
+                    _ => {}
+                }
+            } else {
+                self.term_dragging = false;
+            }
+        }
+
         let pos = Position::new(mouse.column, mouse.row);
         if self.last_term_inner.contains(pos) {
             let term_x = self.last_term_inner.x;
             let term_y = self.last_term_inner.y;
-            if let Some(tab) = self.active_tab_mut() {
-                if tab.screen.mouse_reporting {
-                    let rel_x = (mouse.column - term_x) + 1;
-                    let rel_y = (mouse.row - term_y) + 1;
-                    let seq = match mouse.kind {
-                        MouseEventKind::Down(MouseButton::Left) => {
-                            Some(format!("\x1b[<0;{};{}M", rel_x, rel_y))
-                        }
-                        MouseEventKind::Up(MouseButton::Left) => {
-                            Some(format!("\x1b[<0;{};{}m", rel_x, rel_y))
-                        }
-                        MouseEventKind::ScrollUp => Some(format!("\x1b[<64;{};{}M", rel_x, rel_y)),
-                        MouseEventKind::ScrollDown => Some(format!("\x1b[<65;{};{}M", rel_x, rel_y)),
-                        _ => None,
-                    };
-                    if let Some(s) = seq {
-                        let _ = tab.pty.write_all(s.as_bytes());
-                        return;
-                    }
-                }
-                match mouse.kind {
+            let rel_c = mouse.column - term_x;
+            let rel_r = mouse.row - term_y;
+            let reporting =
+                self.tabs.get(self.active_tab).is_some_and(|t| t.screen.mouse_reporting);
+            if reporting {
+                let rel_x = rel_c + 1;
+                let rel_y = rel_r + 1;
+                let seq = match mouse.kind {
                     MouseEventKind::Down(MouseButton::Left) => {
-                        self.focus = Focus::Terminal;
+                        Some(format!("\x1b[<0;{};{}M", rel_x, rel_y))
                     }
-                    MouseEventKind::ScrollUp => tab.screen.scroll_view_up(3),
-                    MouseEventKind::ScrollDown => tab.screen.scroll_view_down(3),
-                    _ => {}
+                    MouseEventKind::Up(MouseButton::Left) => {
+                        Some(format!("\x1b[<0;{};{}m", rel_x, rel_y))
+                    }
+                    MouseEventKind::ScrollUp => Some(format!("\x1b[<64;{};{}M", rel_x, rel_y)),
+                    MouseEventKind::ScrollDown => Some(format!("\x1b[<65;{};{}M", rel_x, rel_y)),
+                    _ => None,
+                };
+                if let (Some(s), Some(tab)) = (seq, self.active_tab_mut()) {
+                    let _ = tab.pty.write_all(s.as_bytes());
+                    return;
                 }
+            }
+            match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    self.focus = Focus::Terminal;
+                    self.term_sel = Some(((rel_c, rel_r), (rel_c, rel_r)));
+                    self.term_dragging = true;
+                }
+                MouseEventKind::Down(MouseButton::Right) => {
+                    if let Some((a, b)) = self.term_sel {
+                        if a != b {
+                            let txt = self
+                                .tabs
+                                .get(self.active_tab)
+                                .map(|tab| extract_screen_selection(&tab.screen, a, b));
+                            if let Some(txt) = txt {
+                                self.copy_text_osc52(&txt, "shell");
+                            }
+                        }
+                    }
+                }
+                MouseEventKind::ScrollUp => {
+                    self.term_sel = None;
+                    if let Some(tab) = self.active_tab_mut() {
+                        tab.screen.scroll_view_up(3);
+                    }
+                }
+                MouseEventKind::ScrollDown => {
+                    self.term_sel = None;
+                    if let Some(tab) = self.active_tab_mut() {
+                        tab.screen.scroll_view_down(3);
+                    }
+                }
+                _ => {}
             }
             return;
         }
-
         if self.last_input_rect.contains(pos) {
-            if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
-                self.focus = Focus::CortexInput;
+            match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    self.focus = Focus::CortexInput;
+                    self.term_sel = None;
+                    let idx = self.directive_byte_from_mouse(mouse.column, mouse.row);
+                    let now = Instant::now();
+                    let clicks = match self.last_input_click {
+                        Some((t, lc, lr, n))
+                            if now.duration_since(t) <= Duration::from_millis(420)
+                                && lc.abs_diff(mouse.column) <= 1
+                                && lr == mouse.row =>
+                        {
+                            if n >= 3 { 1 } else { n + 1 }
+                        }
+                        _ => 1,
+                    };
+                    self.last_input_click = Some((now, mouse.column, mouse.row, clicks));
+                    if clicks == 2 {
+                        let (lo, hi) = word_bounds_at(&self.input_buf, idx);
+                        self.input_sel_anchor = Some(lo);
+                        self.input_cursor = hi;
+                        self.input_dragging = false;
+                        if lo < hi {
+                            let sel = self.input_buf[lo..hi].to_string();
+                            self.copy_text_osc52(&sel, "directive");
+                        }
+                    } else if clicks == 3 {
+                        self.input_sel_anchor = Some(0);
+                        self.input_cursor = self.input_buf.len();
+                        self.input_dragging = false;
+                        if !self.input_buf.is_empty() {
+                            let sel = self.input_buf.clone();
+                            self.copy_text_osc52(&sel, "directive");
+                        }
+                    } else if mouse.modifiers.contains(KeyModifiers::SHIFT) {
+                        if self.input_sel_anchor.is_none() {
+                            self.input_sel_anchor = Some(self.input_cursor);
+                        }
+                        self.input_cursor = idx;
+                        self.input_dragging = true;
+                    } else {
+                        self.input_sel_anchor = Some(idx);
+                        self.input_cursor = idx;
+                        self.input_dragging = true;
+                    }
+                    self.keep_directive_cursor_visible();
+                }
+                MouseEventKind::Down(MouseButton::Middle) => {
+                    self.focus = Focus::CortexInput;
+                    let idx = self.directive_byte_from_mouse(mouse.column, mouse.row);
+                    self.input_sel_anchor = None;
+                    self.input_cursor = idx;
+                    if self.clipboard.is_empty() {
+                        self.status_notice =
+                            "Use Ctrl+Shift+V or Shift+MiddleClick to paste from host".into();
+                    } else {
+                        let clip = self.clipboard.clone();
+                        let n = self.insert_into_directive(&clip);
+                        self.status_notice = format!("Pasted {} char(s) into directive", n);
+                    }
+                }
+                MouseEventKind::Down(MouseButton::Right) => {
+                    self.focus = Focus::CortexInput;
+                    if let Some((lo, hi)) = self.directive_selection() {
+                        let sel = self.input_buf[lo..hi].to_string();
+                        self.copy_text_osc52(&sel, "directive");
+                    } else if !self.clipboard.is_empty() {
+                        let idx = self.directive_byte_from_mouse(mouse.column, mouse.row);
+                        self.input_sel_anchor = None;
+                        self.input_cursor = idx;
+                        let clip = self.clipboard.clone();
+                        let n = self.insert_into_directive(&clip);
+                        self.status_notice = format!("Pasted {} char(s) into directive", n);
+                    } else {
+                        self.status_notice =
+                            "Host paste: use Shift+RightClick or Ctrl+Shift+V".into();
+                    }
+                }
+                MouseEventKind::ScrollUp => {
+                    self.input_scroll = self.input_scroll.saturating_sub(1);
+                }
+                MouseEventKind::ScrollDown => {
+                    self.input_scroll = self.input_scroll.saturating_add(1);
+                }
+                _ => {}
             }
             return;
         }
 
         if self.last_sidebar_rect.contains(pos) {
             match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    self.focus = Focus::CortexInput;
+                }
                 MouseEventKind::ScrollUp => {
                     self.cortex_scroll = self.cortex_scroll.saturating_add(3);
                 }
@@ -809,7 +1172,9 @@ impl App {
             return;
         }
 
-        if self.last_tabs_rect.contains(pos) && matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+        if self.last_tabs_rect.contains(pos)
+            && matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+        {
             let rel_x = mouse.column.saturating_sub(self.last_tabs_rect.x) as usize;
             let tab_est = rel_x / 18;
             if tab_est < self.tabs.len() {
@@ -824,17 +1189,28 @@ impl App {
         if self.mouse_capture {
             let _ = out.execute(DisableMouseCapture);
             self.mouse_capture = false;
+            self.input_dragging = false;
+            self.term_dragging = false;
             self.status_notice = "Mouse capture OFF (native drag-copy enabled)".into();
         } else {
             let _ = out.execute(EnableMouseCapture);
             self.mouse_capture = true;
-            self.status_notice = "Mouse capture ON (wheel & pane clicks enabled)".into();
+            self.status_notice = "Mouse capture ON (directive & shell click/drag)".into();
         }
     }
 
     fn copy_active_pane_osc52(&mut self) {
-        let text = match self.focus {
+        match self.focus {
             Focus::Terminal => {
+                if let Some((a, b)) = self.term_sel {
+                    if a != b {
+                        if let Some(tab) = self.tabs.get(self.active_tab) {
+                            let sel = extract_screen_selection(&tab.screen, a, b);
+                            self.copy_text_osc52(&sel, "shell selection");
+                            return;
+                        }
+                    }
+                }
                 let mut lines: Vec<String> = self
                     .tabs
                     .get(self.active_tab)
@@ -852,30 +1228,140 @@ impl App {
                 while lines.last().is_some_and(|l| l.is_empty()) {
                     lines.pop();
                 }
-                lines.join("\n")
+                let text = lines.join("\n");
+                self.copy_text_osc52(&text, "shell");
             }
             Focus::CortexInput => {
+                if let Some((lo, hi)) = self.directive_selection() {
+                    let sel = self.input_buf[lo..hi].to_string();
+                    self.copy_text_osc52(&sel, "directive selection");
+                    return;
+                }
+                if !self.input_buf.is_empty() {
+                    let buf = self.input_buf.clone();
+                    self.copy_text_osc52(&buf, "directive");
+                    return;
+                }
                 let start = self.cortex_logs.len().saturating_sub(50);
-                self.cortex_logs
+                let text = self
+                    .cortex_logs
                     .iter()
                     .skip(start)
                     .map(|(tag, msg)| format!("[{}] {}", tag, msg))
                     .collect::<Vec<_>>()
-                    .join("\n")
+                    .join("\n");
+                self.copy_text_osc52(&text, "cortex log");
             }
-        };
-        if text.is_empty() {
-            self.status_notice = "Nothing to copy".into();
-            return;
         }
-        let line_count = text.lines().count();
-        let b64 = base64_encode(text.as_bytes());
-        let osc = format!("\x1b]52;c;{}\x07", b64);
-        let mut out = stdout();
-        let _ = std::io::Write::write_all(&mut out, osc.as_bytes());
-        let _ = std::io::Write::flush(&mut out);
-        self.status_notice = format!("Copied {} line(s) to clipboard (OSC 52)", line_count);
     }
+}
+
+fn directive_cursor_pos(input: &str, byte_idx: usize, width: usize) -> (usize, usize) {
+    let avail = width.saturating_sub(2).max(1);
+    let clamped = byte_idx.min(input.len());
+    let char_idx = input[..clamped].chars().count();
+    (char_idx / avail, 2 + (char_idx % avail))
+}
+
+fn directive_byte_at(
+    input: &str,
+    width: usize,
+    scroll: usize,
+    rel_row: usize,
+    rel_col: usize,
+) -> usize {
+    let avail = width.saturating_sub(2).max(1);
+    let abs_row = scroll.saturating_add(rel_row);
+    let text_col = rel_col.saturating_sub(2).min(avail);
+    let target_char = abs_row.saturating_mul(avail).saturating_add(text_col);
+    input.char_indices().nth(target_char).map(|(b, _)| b).unwrap_or(input.len())
+}
+
+fn word_bounds_at(input: &str, byte_idx: usize) -> (usize, usize) {
+    if input.is_empty() {
+        return (0, 0);
+    }
+    let idx = if byte_idx >= input.len() {
+        prev_char_boundary(input, input.len())
+    } else {
+        let mut i = byte_idx;
+        while i > 0 && !input.is_char_boundary(i) {
+            i -= 1;
+        }
+        i
+    };
+    let is_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '/' | '.');
+    let mut lo = idx;
+    while lo > 0 {
+        let p = prev_char_boundary(input, lo);
+        if let Some(ch) = input[p..lo].chars().next() {
+            if is_word(ch) {
+                lo = p;
+                continue;
+            }
+        }
+        break;
+    }
+    let mut hi = next_char_boundary(input, idx);
+    while hi < input.len() {
+        let n = next_char_boundary(input, hi);
+        if let Some(ch) = input[hi..n].chars().next() {
+            if is_word(ch) {
+                hi = n;
+                continue;
+            }
+        }
+        break;
+    }
+    (lo, hi)
+}
+
+fn normalize_term_sel(a: (u16, u16), b: (u16, u16)) -> ((u16, u16), (u16, u16)) {
+    if (a.1, a.0) <= (b.1, b.0) { (a, b) } else { (b, a) }
+}
+
+fn cell_in_term_sel(col: u16, row: u16, sel: Option<((u16, u16), (u16, u16))>) -> bool {
+    let Some((a, b)) = sel else { return false };
+    if a == b {
+        return false;
+    }
+    let ((sc, sr), (ec, er)) = normalize_term_sel(a, b);
+    if row < sr || row > er {
+        false
+    } else if sr == er {
+        col >= sc && col <= ec
+    } else if row == sr {
+        col >= sc
+    } else if row == er {
+        col <= ec
+    } else {
+        true
+    }
+}
+
+fn extract_screen_selection(screen: &ScreenBuffer, a: (u16, u16), b: (u16, u16)) -> String {
+    let ((sc, sr), (ec, er)) = normalize_term_sel(a, b);
+    let visible = screen.visible_rows();
+    let mut out: Vec<String> = Vec::new();
+    for (r_idx, row) in visible.into_iter().enumerate() {
+        let r = r_idx as u16;
+        if r < sr || r > er {
+            continue;
+        }
+        let col_start = if r == sr { sc as usize } else { 0 };
+        let col_end = if r == er { (ec as usize) + 1 } else { row.len() };
+        let s: String = row
+            .into_iter()
+            .enumerate()
+            .filter(|(c, _)| *c >= col_start && *c < col_end)
+            .map(|(_, cell)| cell.ch)
+            .collect();
+        out.push(s.trim_end().to_string());
+    }
+    while out.last().is_some_and(|l| l.is_empty()) {
+        out.pop();
+    }
+    out.join("\n")
 }
 
 fn base64_encode(input: &[u8]) -> String {
@@ -888,7 +1374,11 @@ fn base64_encode(input: &[u8]) -> String {
         let triple = (b0 << 16) | (b1 << 8) | b2;
         out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
         out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
-        out.push(if chunk.len() > 1 { TABLE[((triple >> 6) & 0x3F) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
         out.push(if chunk.len() > 2 { TABLE[(triple & 0x3F) as usize] as char } else { '=' });
     }
     out
@@ -917,29 +1407,44 @@ fn next_char_boundary(s: &str, idx: usize) -> usize {
     i
 }
 
-fn render_screen_lines(screen: &ScreenBuffer) -> Vec<Line<'static>> {
+fn render_screen_lines(
+    screen: &ScreenBuffer,
+    term_sel: Option<((u16, u16), (u16, u16))>,
+) -> Vec<Line<'static>> {
     let visible = screen.visible_rows();
     let mut lines = Vec::with_capacity(visible.len());
-    for row in visible {
+    for (r_idx, row) in visible.into_iter().enumerate() {
         let mut spans: Vec<Span<'static>> = Vec::new();
-        let mut cur_style: Option<CellStyle> = None;
+        let mut cur_key: Option<(CellStyle, bool)> = None;
         let mut run = String::new();
-        for cell in row {
-            if cur_style == Some(cell.style) {
+        for (c_idx, cell) in row.into_iter().enumerate() {
+            let selected = cell_in_term_sel(c_idx as u16, r_idx as u16, term_sel);
+            let key = (cell.style, selected);
+            if cur_key == Some(key) {
                 run.push(cell.ch);
             } else {
                 if !run.is_empty() {
-                    if let Some(st) = cur_style {
-                        spans.push(Span::styled(std::mem::take(&mut run), st.to_ratatui()));
+                    if let Some((st, sel)) = cur_key {
+                        let rstyle = if sel {
+                            st.to_ratatui().bg(CYAN).fg(BG_DARK)
+                        } else {
+                            st.to_ratatui()
+                        };
+                        spans.push(Span::styled(std::mem::take(&mut run), rstyle));
                     }
                 }
-                cur_style = Some(cell.style);
+                cur_key = Some(key);
                 run.push(cell.ch);
             }
         }
         if !run.is_empty() {
-            if let Some(st) = cur_style {
-                spans.push(Span::styled(run, st.to_ratatui()));
+            if let Some((st, sel)) = cur_key {
+                let rstyle = if sel {
+                    st.to_ratatui().bg(CYAN).fg(BG_DARK)
+                } else {
+                    st.to_ratatui()
+                };
+                spans.push(Span::styled(run, rstyle));
             }
         }
         lines.push(Line::from(spans));
@@ -953,11 +1458,7 @@ fn draw(frame: &mut Frame, app: &mut App) {
 
     let outer = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(3),
-            Constraint::Min(8),
-            Constraint::Length(1),
-        ])
+        .constraints([Constraint::Length(3), Constraint::Min(8), Constraint::Length(1)])
         .split(area);
 
     draw_header(frame, app, outer[0]);
@@ -972,6 +1473,7 @@ fn draw(frame: &mut Frame, app: &mut App) {
     } else {
         app.last_sidebar_rect = Rect::default();
         app.last_input_rect = Rect::default();
+        app.last_input_inner = Rect::default();
         draw_terminal_pane(frame, app, outer[1]);
     }
 
@@ -1000,11 +1502,8 @@ fn draw_header(frame: &mut Frame, app: &mut App, area: Rect) {
                 .current_cwd()
                 .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
                 .unwrap_or_else(|| t.screen.title.clone());
-            let suffix = if let Some(code) = t.exited {
-                format!(" [exit {}]", code)
-            } else {
-                String::new()
-            };
+            let suffix =
+                if let Some(code) = t.exited { format!(" [exit {}]", code) } else { String::new() };
             let label = format!(" {}: {}{} ", idx + 1, cwd_short, suffix);
             Line::from(label)
         })
@@ -1079,9 +1578,7 @@ fn draw_terminal_pane(frame: &mut Frame, app: &mut App, area: Rect) {
         .border_style(Style::default().fg(border_col))
         .title(Span::styled(
             title_text,
-            Style::default()
-                .fg(if focused { CYAN } else { MUTED })
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(if focused { CYAN } else { MUTED }).add_modifier(Modifier::BOLD),
         ))
         .title_bottom(Line::from(vec![
             Span::styled(alt_badge, Style::default().fg(AMBER)),
@@ -1095,7 +1592,7 @@ fn draw_terminal_pane(frame: &mut Frame, app: &mut App, area: Rect) {
     let lines = app
         .tabs
         .get(app.active_tab)
-        .map(|t| render_screen_lines(&t.screen))
+        .map(|t| render_screen_lines(&t.screen, app.term_sel))
         .unwrap_or_default();
 
     frame.render_widget(Paragraph::new(lines).block(block), area);
@@ -1116,11 +1613,7 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     app.last_sidebar_rect = area;
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(5),
-            Constraint::Min(6),
-            Constraint::Length(4),
-        ])
+        .constraints([Constraint::Length(5), Constraint::Min(5), Constraint::Length(5)])
         .split(area);
 
     let cpu_pct = app.vitals.cpu_load.round().clamp(0.0, 100.0) as u16;
@@ -1141,7 +1634,9 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
                     Style::default().fg(CYAN),
                 )),
         )
-        .gauge_style(Style::default().fg(if cpu_pct > 85 { RED } else { GREEN }).bg(Color::Rgb(22, 30, 38)))
+        .gauge_style(
+            Style::default().fg(if cpu_pct > 85 { RED } else { GREEN }).bg(Color::Rgb(22, 30, 38)),
+        )
         .percent(cpu_pct)
         .label(format!(
             "CPU {:.1}%  |  RAM {:.2}/{:.1} GB",
@@ -1211,19 +1706,82 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
             Style::default().fg(if input_focused { GREEN } else { MUTED }),
         ));
     let input_inner = input_block.inner(chunks[2]);
-    let display_text = if app.input_buf.is_empty() && !input_focused {
-        Span::styled("Type directive or /help ...", Style::default().fg(MUTED))
-    } else {
-        Span::styled(format!("> {}", app.input_buf), Style::default().fg(TEXT))
-    };
-    frame.render_widget(Paragraph::new(Line::from(display_text)).block(input_block), chunks[2]);
+    app.last_input_inner = input_inner;
 
-    if input_focused && !app.show_help && input_inner.width > 2 {
-        let prefix_chars = app.input_buf[..app.input_cursor.min(app.input_buf.len())]
-            .chars()
-            .count() as u16;
-        let cx = input_inner.x + (2 + prefix_chars).min(input_inner.width - 1);
-        let cy = input_inner.y;
+    let inner_w = input_inner.width.max(1) as usize;
+    let inner_h = input_inner.height.max(1) as usize;
+    let avail = inner_w.saturating_sub(2).max(1);
+    let sel_range = app.directive_selection();
+
+    let (display_lines, cur_row, cur_col) = if app.input_buf.is_empty() && !input_focused {
+        (
+            vec![Line::from(Span::styled("Type directive or /help ...", Style::default().fg(MUTED)))],
+            0usize,
+            2usize,
+        )
+    } else {
+        let chars: Vec<(usize, char)> = app.input_buf.char_indices().collect();
+        let total_rows = (chars.len() / avail) + 1;
+        let max_scroll = total_rows.saturating_sub(inner_h);
+        if app.input_scroll > max_scroll {
+            app.input_scroll = max_scroll;
+        }
+        let (cr, cc) = directive_cursor_pos(&app.input_buf, app.input_cursor, inner_w);
+        let end_row = (app.input_scroll + inner_h).min(total_rows);
+        let mut lines = Vec::with_capacity(end_row.saturating_sub(app.input_scroll));
+        for row_idx in app.input_scroll..end_row {
+            let mut spans = Vec::new();
+            if row_idx == 0 {
+                spans.push(Span::styled("> ", Style::default().fg(GREEN)));
+            } else {
+                spans.push(Span::raw("  "));
+            }
+            let c_start = row_idx * avail;
+            let c_end = ((row_idx + 1) * avail).min(chars.len());
+            if c_start < c_end {
+                let mut cur_sel: Option<bool> = None;
+                let mut run = String::new();
+                for &(b_idx, ch) in &chars[c_start..c_end] {
+                    let is_sel = sel_range.is_some_and(|(lo, hi)| b_idx >= lo && b_idx < hi);
+                    if cur_sel == Some(is_sel) {
+                        run.push(ch);
+                    } else {
+                        if !run.is_empty() {
+                            let st = if cur_sel == Some(true) {
+                                Style::default().fg(BG_DARK).bg(CYAN).add_modifier(Modifier::BOLD)
+                            } else {
+                                Style::default().fg(TEXT)
+                            };
+                            spans.push(Span::styled(std::mem::take(&mut run), st));
+                        }
+                        cur_sel = Some(is_sel);
+                        run.push(ch);
+                    }
+                }
+                if !run.is_empty() {
+                    let st = if cur_sel == Some(true) {
+                        Style::default().fg(BG_DARK).bg(CYAN).add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(TEXT)
+                    };
+                    spans.push(Span::styled(run, st));
+                }
+            }
+            lines.push(Line::from(spans));
+        }
+        (lines, cr, cc)
+    };
+
+    frame.render_widget(Paragraph::new(display_lines).block(input_block), chunks[2]);
+
+    if input_focused
+        && !app.show_help
+        && input_inner.width > 2
+        && cur_row >= app.input_scroll
+        && cur_row < app.input_scroll + inner_h
+    {
+        let cx = input_inner.x + (cur_col as u16).min(input_inner.width - 1);
+        let cy = input_inner.y + (cur_row - app.input_scroll) as u16;
         frame.set_cursor_position(Position::new(cx, cy));
     }
 }
@@ -1279,7 +1837,10 @@ fn draw_help_modal(frame: &mut Frame, area: Rect) {
     );
     frame.render_widget(Clear, popup);
     let help_lines = vec![
-        Line::from(Span::styled(" Operational Terminal Keybindings (SSH / Crostini Safe)", Style::default().fg(CYAN).add_modifier(Modifier::BOLD))),
+        Line::from(Span::styled(
+            " Operational Terminal Keybindings (SSH / Crostini Safe)",
+            Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
+        )),
         Line::from(""),
         Line::from("  Ctrl+G h / F1         Toggle this Help overlay"),
         Line::from("  Ctrl+G b / Alt+B      Toggle Cortex Telemetry & Prompt Sidebar"),
@@ -1293,8 +1854,14 @@ fn draw_help_modal(frame: &mut Frame, area: Rect) {
         Line::from("  Ctrl+G Ctrl+G         Send literal Ctrl+G to active shell PTY"),
         Line::from("  Ctrl+G q / Alt+Q      Exit NEXUS Terminal cleanly"),
         Line::from(""),
-        Line::from(Span::styled("  Mouse capture starts OFF so terminal drag-select & Ctrl+Shift+C/V", Style::default().fg(GREEN))),
-        Line::from(Span::styled("  work out of the box over Crostini SSH.", Style::default().fg(GREEN))),
+        Line::from(Span::styled(
+            "  Mouse ON: click/drag/2x-click Directive or Shell to copy (OSC 52);",
+            Style::default().fg(GREEN),
+        )),
+        Line::from(Span::styled(
+            "  Ctrl+Shift+V or Shift+RightClick pastes from host over Crostini SSH.",
+            Style::default().fg(GREEN),
+        )),
         Line::from(""),
         Line::from(Span::styled("  Press Esc, Enter, or h to close.", Style::default().fg(AMBER))),
     ];
@@ -1304,7 +1871,10 @@ fn draw_help_modal(frame: &mut Frame, area: Rect) {
             .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(CYAN))
             .style(Style::default().bg(Color::Rgb(14, 20, 26)))
-            .title(Span::styled(" NEXUS TERMINAL HELP ", Style::default().fg(GREEN).add_modifier(Modifier::BOLD))),
+            .title(Span::styled(
+                " NEXUS TERMINAL HELP ",
+                Style::default().fg(GREEN).add_modifier(Modifier::BOLD),
+            )),
     );
     frame.render_widget(modal, popup);
 }
@@ -1337,9 +1907,8 @@ pub async fn run_tui(cfg: TuiConfig) -> Result<()> {
 
     let stop_input = Arc::new(AtomicBool::new(false));
     let stop_input_thread = stop_input.clone();
-    let input_handle = std::thread::Builder::new()
-        .name("tui-input-reader".into())
-        .spawn(move || {
+    let input_handle =
+        std::thread::Builder::new().name("tui-input-reader".into()).spawn(move || {
             while !stop_input_thread.load(Ordering::Relaxed) {
                 match event::poll(Duration::from_millis(25)) {
                     Ok(true) => {
@@ -1405,4 +1974,38 @@ pub async fn run_tui(cfg: TuiConfig) -> Result<()> {
     let _ = input_handle.join();
     let _ = io::Write::flush(&mut stdout());
     Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn directive_click_and_wrap_mapping_maps_chars_and_continuation_lines() {
+        let text = "abcdefghij12345";
+        let width = 10; // avail = 8 chars per row after 2-char prefix
+        assert_eq!(directive_cursor_pos(text, 0, width), (0, 2));
+        assert_eq!(directive_cursor_pos(text, 8, width), (1, 2));
+        assert_eq!(directive_cursor_pos(text, 10, width), (1, 4));
+        assert_eq!(directive_byte_at(text, width, 0, 0, 2), 0);
+        assert_eq!(directive_byte_at(text, width, 0, 0, 5), 3);
+        assert_eq!(directive_byte_at(text, width, 0, 1, 2), 8);
+        assert_eq!(directive_byte_at(text, width, 0, 1, 4), 10);
+        assert_eq!(directive_byte_at(text, width, 0, 3, 9), text.len());
+    }
+
+    #[test]
+    fn directive_word_bounds_selects_identifier_under_click() {
+        let s = "audit crates/terminal_core/src/tui.rs carefully";
+        let pos = s.find("tui").unwrap() + 1;
+        let (lo, hi) = word_bounds_at(s, pos);
+        assert_eq!(&s[lo..hi], "crates/terminal_core/src/tui.rs");
+    }
+
+    #[test]
+    fn term_selection_ordering_handles_reverse_drag() {
+        assert!(cell_in_term_sel(5, 1, Some(((8, 2), (2, 1)))));
+        assert!(!cell_in_term_sel(1, 1, Some(((8, 2), (2, 1)))));
+        assert!(cell_in_term_sel(0, 2, Some(((8, 2), (2, 1)))));
+        assert!(!cell_in_term_sel(9, 2, Some(((8, 2), (2, 1)))));
+    }
 }

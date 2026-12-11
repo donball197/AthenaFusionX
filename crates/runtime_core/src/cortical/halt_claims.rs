@@ -376,13 +376,67 @@ mod count_verified_symbols_tests {
     }
 }
 
-pub fn write_report_unverified_symbols(
+fn bounded_edit_distance(a: &[u8], b: &[u8], max_d: usize) -> Option<usize> {
+    if a.len().abs_diff(b.len()) > max_d {
+        return None;
+    }
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut curr = vec![0usize; b.len() + 1];
+    for (i, &ca) in a.iter().enumerate() {
+        curr[0] = i + 1;
+        let mut row_min = curr[0];
+        for (j, &cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            let v = (prev[j] + cost).min(prev[j + 1] + 1).min(curr[j] + 1);
+            curr[j + 1] = v;
+            row_min = row_min.min(v);
+        }
+        if row_min > max_d {
+            return None;
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    (prev[b.len()] <= max_d).then_some(prev[b.len()])
+}
+
+pub fn suggest_verified_similar(sym: &str, corpus: &str) -> Option<String> {
+    let max_d = if sym.len() >= 8 { 3 } else if sym.len() >= 4 { 2 } else { 1 };
+    let sb = sym.as_bytes();
+    let mut best: Option<(usize, String)> = None;
+    let mut i = 0usize;
+    let bytes = corpus.as_bytes();
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_alphanumeric() || b == b'_' {
+            let start = i;
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_')
+            {
+                i += 1;
+            }
+            let cand = &corpus[start..i];
+            if cand != sym && cand.len() >= 4 {
+                if let Some(d) = bounded_edit_distance(sb, cand.as_bytes(), max_d) {
+                    let take = best.as_ref().is_none_or(|(bd, _)| d < *bd);
+                    if take {
+                        best = Some((d, cand.to_string()));
+                    }
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    best.map(|(_, s)| s)
+}
+
+pub fn write_report_unverified_with_suggestions(
     path: &str,
     content: &str,
     local_evidence: &str,
     objective: &str,
     allow_objective_corpus: bool,
-) -> Vec<String> {
+) -> Vec<(String, Option<String>)> {
     if !is_report_artifact(path) {
         return Vec::new();
     }
@@ -392,11 +446,56 @@ pub fn write_report_unverified_symbols(
         corpus.push_str(strip_lineage(objective));
     }
     unverified_symbols(content, &corpus)
+        .into_iter()
+        .map(|s| {
+            let hint = suggest_verified_similar(&s, &corpus);
+            (s, hint)
+        })
+        .collect()
+}
+
+pub fn write_report_unverified_symbols(
+    path: &str,
+    content: &str,
+    local_evidence: &str,
+    objective: &str,
+    allow_objective_corpus: bool,
+) -> Vec<String> {
+    write_report_unverified_with_suggestions(
+        path,
+        content,
+        local_evidence,
+        objective,
+        allow_objective_corpus,
+    )
+    .into_iter()
+    .map(|(s, _)| s)
+    .collect()
 }
 
 #[cfg(test)]
 mod write_consistency_tests {
     use super::write_report_unverified_symbols;
+
+    #[test]
+    fn suggests_close_verified_symbol_for_typo() {
+        let ev = "[READ_OK] src/lib.rs\nFULL FILE CONTENT:\nfn command_condition_met() {}\n";
+        let report = "# Audit\nChecked `command_condition_meted`.\n";
+        let res = super::write_report_unverified_with_suggestions(
+            "audit.md",
+            report,
+            ev,
+            "Audit",
+            false,
+        );
+        assert_eq!(
+            res,
+            vec![(
+                "command_condition_meted".to_string(),
+                Some("command_condition_met".to_string()),
+            )]
+        );
+    }
 
     #[test]
     fn flags_fabricated_symbols_in_written_report() {

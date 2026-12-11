@@ -75,13 +75,23 @@ impl CorticalLoop {
                 )
                 .await
                 {
+                    let mut existing_candidates = Vec::new();
                     for h in hyps {
                         let h_norm = crate::cortical::util::normalize_strategy(&h);
-                        let already = session.graph.find_by_content(&h).is_some()
-                            || session.graph.nodes.values().any(|n| {
-                                crate::cortical::util::normalize_strategy(&n.content) == h_norm
-                            });
-                        if already {
+                        let existing_id = session.graph.find_by_content(&h).or_else(|| {
+                            session
+                                .graph
+                                .nodes
+                                .iter()
+                                .find(|(_, n)| {
+                                    matches!(n.kind, NodeKind::Hypothesis)
+                                        && crate::cortical::util::normalize_strategy(&n.content)
+                                            == h_norm
+                                })
+                                .map(|(id, _)| *id)
+                        });
+                        if let Some(eid) = existing_id {
+                            existing_candidates.push((eid, h));
                             continue;
                         }
                         let hid = session.graph.add_node(NodeKind::Hypothesis, &h, 0.51, 100);
@@ -91,6 +101,30 @@ impl CorticalLoop {
                             h
                         ));
                         return Ok(CortexState::Strategize);
+                    }
+                    let restores = strip_read_bodies_for_markers(&session.local_evidence)
+                        .matches("[HYPOTHESIS_FLOOR_RESTORED]")
+                        .count();
+                    if restores < 2 {
+                        for (eid, h) in existing_candidates {
+                            let target = h.split_once(':').map(|(_, r)| r.trim()).unwrap_or("");
+                            if !target.is_empty()
+                                && artifact_denied_by_policy(&session.local_evidence, target)
+                            {
+                                continue;
+                            }
+                            session.graph.promote_hypothesis(eid, 0.51);
+                            session.best_hypothesis_id = Some(eid);
+                            session.local_evidence.push_str(&format!(
+                                "\n[HYPOTHESIS_FLOOR_RESTORED] Restored `{}` to 0.51 for self-correction.\n",
+                                h
+                            ));
+                            self.log(format!(
+                                "\x1b[1;36m>> [CORTEX HYPOTHESIS RESTORE]\x1b[0m Restored `{}` to 0.51.",
+                                h
+                            ));
+                            return Ok(CortexState::Strategize);
+                        }
                     }
                 }
                 self.log(
@@ -266,12 +300,8 @@ impl CorticalLoop {
             && (target_is_code_early || session.contract.is_mutation_task)
             && !crate::evidence_markers::has_mutation_marker(&session.local_evidence)
         {
-            let targets: Vec<String> = session
-                .contract
-                .required_artifact_paths
-                .iter()
-                .map(|a| a.path.clone())
-                .collect();
+            let targets: Vec<String> =
+                session.contract.required_artifact_paths.iter().map(|a| a.path.clone()).collect();
             crate::cortical::source_ref::unread_referenced_sources(
                 &session.contract.objective,
                 &targets,
@@ -282,13 +312,12 @@ impl CorticalLoop {
         } else {
             Vec::new()
         };
-        let write_phase_ready =
-            Self::write_phase_ready(
-                &session.contract,
-                &unwritten_targets,
-                recon_ready_for_write || !has_recon_conditions,
-            ) && unread_source_refs.is_empty()
-                && (coverage_gaps_closed || pytest_inspect_pending || pytest_failure_unresolved);
+        let write_phase_ready = Self::write_phase_ready(
+            &session.contract,
+            &unwritten_targets,
+            recon_ready_for_write || !has_recon_conditions,
+        ) && unread_source_refs.is_empty()
+            && (coverage_gaps_closed || pytest_inspect_pending || pytest_failure_unresolved);
 
         // DETERMINISTIC PHASE TRANSITION:
         //
@@ -323,7 +352,6 @@ impl CorticalLoop {
                 let since_write = &session.local_evidence[since_write_start..];
                 !since_write.contains(&format!("[READ_OK] {}", p))
             });
-
 
         let read_loop_vetoed_since_edit = {
             let clean = strip_read_bodies_for_markers(&session.local_evidence);
@@ -891,13 +919,14 @@ impl CorticalLoop {
         };
 
         if !session.contract.read_only && stuck_forced_reread_target.is_none() {
-            let (read_prefix, raw_ref_opt) = if let Some(rest) = active_strategy.strip_prefix("read_file:") {
-                ("read_file:", Some(rest.trim().to_string()))
-            } else if let Some(rest) = active_strategy.strip_prefix("read_file_chunk:") {
-                ("read_file_chunk:", Some(rest.trim().to_string()))
-            } else {
-                ("", None)
-            };
+            let (read_prefix, raw_ref_opt) =
+                if let Some(rest) = active_strategy.strip_prefix("read_file:") {
+                    ("read_file:", Some(rest.trim().to_string()))
+                } else if let Some(rest) = active_strategy.strip_prefix("read_file_chunk:") {
+                    ("read_file_chunk:", Some(rest.trim().to_string()))
+                } else {
+                    ("", None)
+                };
             if let Some(raw_ref) = raw_ref_opt {
                 if !raw_ref.is_empty() && !std::path::Path::new(&raw_ref).exists() {
                     let all_targets: Vec<String> = session
@@ -906,7 +935,8 @@ impl CorticalLoop {
                         .iter()
                         .map(|a| a.path.clone())
                         .collect();
-                    let resolved = crate::cortical::source_ref::resolve_reference_path(&raw_ref, &all_targets);
+                    let resolved =
+                        crate::cortical::source_ref::resolve_reference_path(&raw_ref, &all_targets);
                     let next_strat = match resolved {
                         Some(ref r)
                             if !crate::cortical::source_ref::source_read_satisfied(
@@ -921,7 +951,9 @@ impl CorticalLoop {
                         }
                         _ if pytest_failure_unresolved => all_targets
                             .iter()
-                            .find(|p| p.ends_with(".py") && std::path::Path::new(p.as_str()).is_file())
+                            .find(|p| {
+                                p.ends_with(".py") && std::path::Path::new(p.as_str()).is_file()
+                            })
                             .map(|p| format!("surgical_edit:{}", p)),
                         _ if !unwritten_targets.is_empty() => {
                             let t = &unwritten_targets[0];
@@ -929,8 +961,7 @@ impl CorticalLoop {
                                 && t.ends_with(".py")
                                 && std::fs::read_to_string(t.as_str())
                                     .map(|c| {
-                                        c.lines().filter(|l| !l.trim().is_empty()).count()
-                                            >= 10
+                                        c.lines().filter(|l| !l.trim().is_empty()).count() >= 10
                                     })
                                     .unwrap_or(false)
                                 && strip_read_bodies_for_markers(&session.local_evidence)
@@ -1183,8 +1214,12 @@ impl CorticalLoop {
             && stuck_forced_reread_target.is_none()
             && active_strategy != "halt"
             && !active_strategy.starts_with("halt:")
-            && !active_strategy.starts_with("read_file:")
-            && !active_strategy.starts_with("read_file_chunk:")
+            && !crate::cortical::source_ref::is_live_unread_read_strategy(
+                &active_strategy,
+                &session.local_evidence,
+                session.coverage.current_path(),
+                coverage_gaps_closed,
+            )
             && !active_strategy.starts_with("surgical_edit")
             && !active_strategy.starts_with("patch_function:")
         {
@@ -1469,12 +1504,9 @@ impl CorticalLoop {
         }
 
         let clean_ev_for_halt = strip_read_bodies_for_markers(&session.local_evidence);
-        let conformance_passed_for_halt = clean_ev_for_halt
-            .rfind("[CONFORMANCE_PASSED]")
-            .is_some_and(|p| {
-                clean_ev_for_halt
-                    .rfind("[WRITE_CONFORMANCE_FAILED]")
-                    .is_none_or(|f| p > f)
+        let conformance_passed_for_halt =
+            clean_ev_for_halt.rfind("[CONFORMANCE_PASSED]").is_some_and(|p| {
+                clean_ev_for_halt.rfind("[WRITE_CONFORMANCE_FAILED]").is_none_or(|f| p > f)
                     && [
                         "[WRITE_OK]",
                         "[PATCH_FUNCTION_OK]",
@@ -1583,7 +1615,34 @@ impl CorticalLoop {
                 let raw_proposal = {
                     let stripped: String =
                         crate::proposal_sanitize::strip_control_tokens(&raw_proposal);
-                    crate::json_parser::sanitize_json_escapes(&stripped)
+                    let sanitized = crate::json_parser::sanitize_json_escapes(&stripped);
+                    // The model sometimes echoes the pinned label instead of JSON.
+                    // A bare `search_code:<path>:<term>` label is unambiguous, so
+                    // expand it deterministically rather than retrying with stale context.
+                    let expanded: Option<String> = {
+                        let label = sanitized.trim().trim_matches('`');
+                        label.strip_prefix("search_code:").and_then(|rest| {
+                            let (path, term) = rest.rsplit_once(':')?;
+                            let (path, term) = (path.trim(), term.trim());
+                            if path.is_empty()
+                                || term.is_empty()
+                                || label.contains('{')
+                                || label.contains('\n')
+                            {
+                                return None;
+                            }
+                            Some(
+                                serde_json::json!([{
+                                    "type": "search_code",
+                                    "path": path,
+                                    "query": term,
+                                    "reasoning": "Deterministic expansion of the pinned search_code strategy."
+                                }])
+                                .to_string(),
+                            )
+                        })
+                    };
+                    expanded.unwrap_or(sanitized)
                 };
                 let (actions, extract_failed) = match crate::json_parser::extract_actions(
                     &raw_proposal,
@@ -1635,9 +1694,17 @@ impl CorticalLoop {
                 .chars()
                 .take(120)
                 .collect();
+            let write_hint = if let Some(wp) = active_strategy.strip_prefix("write_file:") {
+                format!(
+                    r#" For `write_file`, EVERY required key MUST be present: [{{"type":"write_file","path":"{}","content":"<full file text>","reasoning":"<one sentence>"}}]. Never omit `content`."#,
+                    wp.trim()
+                )
+            } else {
+                String::new()
+            };
             let retry_mission = format!(
-                "{}\n\n[CRITICAL FORMAT CORRECTION]\nYour previous response could not be parsed as JSON (started with `{}`). Do NOT output prose, explanations, numbered lists, or \"Let me read...\". Reply ONLY with a raw JSON array starting with `[` invoking one allowed tool (`patch_function`, `diff_patch`, `replace_lines`, `search_code`, `read_file_chunk`, `read_file`, or `execute_command`).",
-                enhanced_mission, head
+                "{}\n\n[CRITICAL FORMAT CORRECTION]\nYour previous response could not be parsed as JSON (started with `{}`). Do NOT output prose, explanations, numbered lists, or \"Let me read...\". Reply ONLY with a raw JSON array starting with `[` invoking one allowed tool (`write_file`, `patch_function`, `diff_patch`, `replace_lines`, `search_code`, `read_file_chunk`, `read_file`, or `execute_command`).{}",
+                enhanced_mission, head, write_hint
             );
             session.budget.record_call();
             if let Ok(retry_raw) = EpistemicEngine::propose_action(
@@ -1762,12 +1829,9 @@ impl CorticalLoop {
                     || trimmed.ends_with("END OF REPORT");
                 let looks_truncated = trimmed.len() > 300 && !clean_ending;
                 let clean_ev = strip_read_bodies_for_markers(&session.local_evidence);
-                let conformance_passed_clean = clean_ev
-                    .rfind("[CONFORMANCE_PASSED]")
-                    .is_some_and(|p| {
-                        clean_ev
-                            .rfind("[WRITE_CONFORMANCE_FAILED]")
-                            .is_none_or(|f| p > f)
+                let conformance_passed_clean =
+                    clean_ev.rfind("[CONFORMANCE_PASSED]").is_some_and(|p| {
+                        clean_ev.rfind("[WRITE_CONFORMANCE_FAILED]").is_none_or(|f| p > f)
                             && [
                                 "[WRITE_OK]",
                                 "[PATCH_FUNCTION_OK]",
@@ -2232,12 +2296,30 @@ impl CorticalLoop {
             session.local_evidence.push('\n');
 
             let mut belief_after = current_belief;
+            if consecutive_parse_faults(&session.local_evidence) >= 5 {
+                return Ok(CortexState::Fail {
+                    belief: current_belief,
+                    evidence: "[PARSE_LOOP_TERMINAL] Repeated unparseable proposals (5+ consecutive faults).".to_string(),
+                });
+            }
             if let Some(h_id) = session.best_hypothesis_id {
-                if let Some(new_belief) = session.graph.decay(h_id, 0.05) {
-                    belief_after = new_belief;
+                let live_count = session.graph.live_hypothesis_count();
+                if live_count > 1 {
+                    if let Some(new_belief) = session.graph.decay(h_id, 0.05) {
+                        belief_after = new_belief;
+                        self.log(format!(
+                            "\x1b[1;31m>> [PARSE_FAULT] Hypothesis belief decayed to {:.2} to force pivot\x1b[0m",
+                            new_belief
+                        ));
+                    }
+                } else {
+                    let clamped = (current_belief - 0.05)
+                        .max(crate::cognition_graph::SELECT_FLOOR);
+                    session.graph.demote_hypothesis(h_id, clamped);
+                    belief_after = clamped;
                     self.log(format!(
-                        "\x1b[1;31m>> [PARSE_FAULT] Hypothesis belief decayed to {:.2} to force pivot\x1b[0m",
-                        new_belief
+                        "\x1b[1;33m>> [PARSE_FAULT] Sole hypothesis clamped at {:.2} (floor guard)\x1b[0m",
+                        clamped
                     ));
                 }
             }
@@ -2429,7 +2511,8 @@ impl CorticalLoop {
                         .deliverable_write(session, &path_owned, &initial_reasons, semantic)
                         .await
                     {
-                        if let Some(AgentAction::WriteFile { content: dst, .. }) = actions.first_mut()
+                        if let Some(AgentAction::WriteFile { content: dst, .. }) =
+                            actions.first_mut()
                         {
                             *dst = doc;
                             contract_defects =
@@ -2445,48 +2528,48 @@ impl CorticalLoop {
                 }
 
                 if let Some(AgentAction::WriteFile { path, content, .. }) = actions.first() {
-                if (incomplete || tiny || missing_contract) && prior < 3 {
-                    let mut reasons: Vec<String> = Vec::new();
-                    if unclosed_fence {
-                        reasons.push("ends inside an unclosed ``` code fence".to_string());
-                    }
-                    if truncated_ending {
-                        reasons.push(
+                    if (incomplete || tiny || missing_contract) && prior < 3 {
+                        let mut reasons: Vec<String> = Vec::new();
+                        if unclosed_fence {
+                            reasons.push("ends inside an unclosed ``` code fence".to_string());
+                        }
+                        if truncated_ending {
+                            reasons.push(
                             "ends mid-structure (dangling word/punctuation or unbalanced backticks)"
                                 .to_string(),
                         );
-                    }
-                    if tiny {
-                        reasons.push("too short to be a complete report".to_string());
-                    }
-                    reasons.extend(contract_defects.clone());
-                    let reason = format!(" ({})", reasons.join("; "));
-                    let size_hint = super::write_gate::build_size_hint(content);
-                    let obs = super::write_gate::build_rejection_observation(
-                        path, content, &reason, &size_hint,
-                    );
-                    self.log(format!(
+                        }
+                        if tiny {
+                            reasons.push("too short to be a complete report".to_string());
+                        }
+                        reasons.extend(contract_defects.clone());
+                        let reason = format!(" ({})", reasons.join("; "));
+                        let size_hint = super::write_gate::build_size_hint(content);
+                        let obs = super::write_gate::build_rejection_observation(
+                            path, content, &reason, &size_hint,
+                        );
+                        self.log(format!(
                         "\x1b[1;31m>> [WRITE_TRUNCATION]\x1b[0m Rejecting incomplete deliverable `{}` ({} bytes, unclosed_fence={}, truncated_ending={}, missing_contract={}, prior_rejects={})",
                         path, content.len(), unclosed_fence, truncated_ending, missing_contract, prior
                     ));
-                    session.local_evidence.push_str(&obs);
-                    if let Some(h_id) = session.best_hypothesis_id {
-                        Self::decay_hypothesis_belief(session, h_id, 0.05);
-                    }
-                    return Ok(CortexState::Strategize);
-                } else if incomplete || tiny || missing_contract {
-                    session.local_evidence.push_str(&format!(
+                        session.local_evidence.push_str(&obs);
+                        if let Some(h_id) = session.best_hypothesis_id {
+                            Self::decay_hypothesis_belief(session, h_id, 0.05);
+                        }
+                        return Ok(CortexState::Strategize);
+                    } else if incomplete || tiny || missing_contract {
+                        session.local_evidence.push_str(&format!(
                         "\n[WRITE_TRUNCATION_TERMINAL] Refused incomplete deliverable '{}' after {} rejections. No WRITE_OK or completion claim is authorized.\n",
                         path, prior
                     ));
-                    return Ok(CortexState::Fail {
+                        return Ok(CortexState::Fail {
                         belief: current_belief,
                         evidence: format!(
                             "[WRITE_TRUNCATION_TERMINAL] Deliverable `{}` could not be produced complete in {} attempts ({} bytes).",
                             path, prior, content.len()
                         ),
                     });
-                }
+                    }
                 }
             } else if path.ends_with(".py")
                 || path.ends_with(".rs")
@@ -2937,9 +3020,22 @@ impl CorticalLoop {
 
                 let mut belief_after = current_belief;
                 if let Some(h_id) = session.best_hypothesis_id {
-                    let keep_floor_for_pivot = active_strategy.starts_with("patch_function:")
+                    // Physical evidence already satisfies the contract: penalties must not
+                    // push the only hypothesis below the 0.15 selection floor, or the node
+                    // dies with contract_satisfied=true.
+                    let contract_already_satisfied = current_belief <= 0.45
+                        && matches!(
+                            crate::contract_status::ContractEvaluator::evaluate(
+                                &session.contract,
+                                &session.local_evidence,
+                                1.0,
+                            ),
+                            crate::contract_status::ContractStatus::Satisfied
+                        );
+                    let keep_floor_for_pivot = (active_strategy.starts_with("patch_function:")
                         && unresolved_pytest_conformance_failure(&session.local_evidence)
-                        && current_belief <= 0.25;
+                        && current_belief <= 0.25)
+                        || contract_already_satisfied;
                     if !keep_floor_for_pivot {
                         Self::decay_hypothesis_belief(session, h_id, violation_decay);
                     }
@@ -3277,7 +3373,8 @@ impl CorticalLoop {
                     || ts.starts_with("[CONFORMANCE_FILE_SLICE]")
                 {
                     in_keep_block = true;
-                } else if !ts.starts_with("[CMD_HASH]") && ts.starts_with('[')
+                } else if !ts.starts_with("[CMD_HASH]")
+                    && ts.starts_with('[')
                     && ts.find(']').is_some_and(|idx| {
                         idx >= 3
                             && ts[1..idx].chars().all(|c| {
@@ -4104,10 +4201,11 @@ fn artifact_denied_by_policy(evidence: &str, path: &str) -> bool {
 fn active_critic_veto_text(session: &EpistemicSession) -> Option<String> {
     let stripped = strip_read_bodies_for_markers(&session.local_evidence);
     let veto_pos = stripped.rfind("[CRITIC_VETO]")?;
-    const PROGRESS_MARKERS: [&str; 10] = [
+    const PROGRESS_MARKERS: [&str; 11] = [
         "[READ_OK]",
         "[READ_CHUNK_OK]",
         "[SEARCH_CODE_OK]",
+        "[SEARCH_CHECKED_OK]",
         "[SEARCH_MEMORY_OK]",
         "[WRITE_OK]",
         "[WRITE_NOOP]",

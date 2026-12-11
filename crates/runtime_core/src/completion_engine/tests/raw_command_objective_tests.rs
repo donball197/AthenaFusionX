@@ -38,6 +38,16 @@ fn run_prose_colon_shell_command_binds_exact_command() {
 }
 
 #[test]
+fn run_pytest_by_executing_colon_strips_prose_prefix() {
+    let m = "Run pytest on the newly created test file by executing: cd glm-5.3-flash-from-scratch && source .venv/bin/activate && python -m pytest tests/test_vision_embed_errors.py -q";
+    let got = extract_required_command(m);
+    assert_eq!(
+        got.as_deref(),
+        Some("cd glm-5.3-flash-from-scratch && source .venv/bin/activate && python -m pytest tests/test_vision_embed_errors.py -q")
+    );
+}
+
+#[test]
 fn multiline_numbered_run_colon_shell_command_binds_exact_command() {
     let m = "4. After writing the file, run:\n   cd glm-5.3-flash-from-scratch && source .venv/bin/activate && python -m pytest tests/test_vision_unit.py -v\n\nReport success only when tests pass.";
     let c = SubgoalCompletionEngine::infer_contract("task_1", m);
@@ -56,10 +66,7 @@ fn multiline_numbered_run_colon_shell_command_binds_exact_command() {
 #[test]
 fn verify_with_pytest_binds_exact_command() {
     let raw = "Write tests and verify they pass with pytest -q sub/tests/test_x.py.";
-    assert_eq!(
-        extract_required_command(raw).as_deref(),
-        Some("pytest -q sub/tests/test_x.py")
-    );
+    assert_eq!(extract_required_command(raw).as_deref(), Some("pytest -q sub/tests/test_x.py"));
     let m = "OBJECTIVE: Write tests into sub/tests/test_x.py\n\nMANDATORY NODE SUCCESS CRITERIA:\n- WRITE_OK:sub/tests/test_x.py\n- COMMAND_OK:pytest -q sub/tests/test_x.py";
     let c = SubgoalCompletionEngine::infer_contract("t", m);
     assert!(

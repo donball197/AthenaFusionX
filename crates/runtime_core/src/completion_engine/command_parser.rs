@@ -118,8 +118,8 @@ pub(crate) fn extract_required_command(objective: &str) -> Option<String> {
     // e.g. "Execute cargo check -p math_utils to verify ...".
     const KNOWN_BINARIES: &[&str] = &[
         "cargo", "git", "ls", "find", "cat", "echo", "cd", "rm", "cp", "mv", "mkdir", "touch",
-        "grep", "rg", "python", "python3", "pytest", "uv", "go", "node", "npm", "pnpm",
-        "npx", "yarn", "rustc", "make", "docker", "bash", "sh",
+        "grep", "rg", "python", "python3", "pytest", "uv", "go", "node", "npm", "pnpm", "npx",
+        "yarn", "rustc", "make", "docker", "bash", "sh",
     ];
 
     const STOPPERS: &[&str] =
@@ -143,21 +143,10 @@ pub(crate) fn extract_required_command(objective: &str) -> Option<String> {
 
                 if KNOWN_BINARIES.iter().any(|binary| first_word.eq_ignore_ascii_case(binary)) {
                     let raw_command = truncate_at_unquoted_stopper(line, STOPPERS);
-                    let after = &line[raw_command.len()..];
-                    let before_period = after.split(". ").next().unwrap_or(after);
+                    let clause_before_period =
+                        line.split(". ").next().unwrap_or(line);
                     let is_prose_colon_intro = matches!(verb, "execute " | "run ")
-                        && before_period.split_once(':').is_some_and(|(_, rhs)| {
-                            let tok = rhs.split_whitespace().next().unwrap_or("");
-                            matches!(
-                                tok,
-                                "cd" | "sqlite3" | "cargo" | "git" | "pytest"
-                                    | "python3" | "python" | "ls" | "grep" | "rg"
-                                    | "cat" | "echo" | "sleep" | "diff" | "pgrep"
-                                    | "ps" | "stat" | "wc" | "which" | "uptime"
-                                    | "df" | "du" | "free" | "uname" | "pwd"
-                                    | "tail" | "date" | "sed" | "ss" | "source"
-                            )
-                        });
+                        && has_unquoted_prose_colon_cmd(clause_before_period);
 
                     let command = raw_command.trim().trim_end_matches('.').trim();
 
@@ -210,9 +199,9 @@ pub(crate) fn extract_required_command(objective: &str) -> Option<String> {
     // degrading to a bare CommandMarkerAcquired any successful command satisfies.
     {
         const RAW_LEADERS: &[&str] = &[
-            "cd", "sqlite3", "cargo", "git", "pytest", "python3", "python", "ls", "grep", "rg", "cat",
-            "echo", "sleep", "diff", "pgrep", "ps", "stat", "wc", "which", "uptime", "df", "du",
-            "free", "uname", "pwd", "tail", "date", "sed", "ss",
+            "cd", "sqlite3", "cargo", "git", "pytest", "python3", "python", "ls", "grep", "rg",
+            "cat", "echo", "sleep", "diff", "pgrep", "ps", "stat", "wc", "which", "uptime", "df",
+            "du", "free", "uname", "pwd", "tail", "date", "sed", "ss",
         ];
         let body = objective.trim_start();
         let body = body
@@ -435,6 +424,78 @@ fn truncate_at_unquoted_stopper(line: &str, stoppers: &[&str]) -> String {
         prev = Some(c);
     }
     line.to_string()
+}
+
+fn has_unquoted_prose_colon_cmd(clause: &str) -> bool {
+    let mut quote: Option<char> = None;
+    let mut prev: Option<char> = None;
+    for (i, c) in clause.char_indices() {
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                }
+            }
+            None => {
+                let opens = match c {
+                    '"' | '`' => true,
+                    '\'' => single_quote_opens(prev),
+                    _ => false,
+                };
+                if opens {
+                    quote = Some(c);
+                } else if c == ':' {
+                    let lhs = &clause[..i];
+                    let rhs = &clause[i + 1..];
+                    let lhs_is_prose = !lhs.trim().is_empty()
+                        && !lhs.contains('/')
+                        && !lhs.contains('=')
+                        && !lhs.contains("&&")
+                        && !lhs.contains('|')
+                        && !lhs.contains(';')
+                        && !lhs.contains(" -");
+                    let tok = rhs.split_whitespace().next().unwrap_or("");
+                    let rhs_is_cmd = matches!(
+                        tok,
+                        "cd" | "sqlite3"
+                            | "cargo"
+                            | "git"
+                            | "pytest"
+                            | "python3"
+                            | "python"
+                            | "ls"
+                            | "grep"
+                            | "rg"
+                            | "cat"
+                            | "echo"
+                            | "sleep"
+                            | "diff"
+                            | "pgrep"
+                            | "ps"
+                            | "stat"
+                            | "wc"
+                            | "which"
+                            | "uptime"
+                            | "df"
+                            | "du"
+                            | "free"
+                            | "uname"
+                            | "pwd"
+                            | "tail"
+                            | "date"
+                            | "sed"
+                            | "ss"
+                            | "source"
+                    );
+                    if lhs_is_prose && rhs_is_cmd {
+                        return true;
+                    }
+                }
+            }
+        }
+        prev = Some(c);
+    }
+    false
 }
 
 /// A `'` opens a quoted span only after whitespace, `(` or `=` (or at line start),

@@ -11,18 +11,17 @@ use std::collections::HashSet;
 use std::path::{Component, Path};
 
 const SOURCE_EXTS: &[&str] = &[
-    "rs", "py", "pyi", "ts", "tsx", "js", "jsx", "mjs", "cjs", "zig", "go", "c", "h", "cpp",
-    "hpp", "cc", "hh", "java", "kt", "kts", "swift", "rb", "lua", "sh", "bash", "toml", "json",
-    "yaml", "yml",
+    "rs", "py", "pyi", "ts", "tsx", "js", "jsx", "mjs", "cjs", "zig", "go", "c", "h", "cpp", "hpp",
+    "cc", "hh", "java", "kt", "kts", "swift", "rb", "lua", "sh", "bash", "toml", "json", "yaml",
+    "yml",
 ];
 
-const MODULE_EXTS: &[&str] = &[
-    "py", "pyi", "rs", "ts", "tsx", "js", "jsx", "zig", "go", "java", "kt", "swift", "rb", "lua",
-];
+const MODULE_EXTS: &[&str] =
+    &["py", "pyi", "rs", "ts", "tsx", "js", "jsx", "zig", "go", "java", "kt", "swift", "rb", "lua"];
 
 const CODE_OR_TEST_EXTS: &[&str] = &[
-    "rs", "py", "pyi", "ts", "tsx", "js", "jsx", "mjs", "cjs", "zig", "go", "c", "h", "cpp",
-    "hpp", "cc", "hh", "java", "kt", "kts", "swift", "rb", "lua", "sh", "bash",
+    "rs", "py", "pyi", "ts", "tsx", "js", "jsx", "mjs", "cjs", "zig", "go", "c", "h", "cpp", "hpp",
+    "cc", "hh", "java", "kt", "kts", "swift", "rb", "lua", "sh", "bash",
 ];
 
 const SKIP_DIRS: &[&str] = &[
@@ -67,11 +66,7 @@ pub(crate) fn scope_node_objective(objective: &str) -> &str {
         "\n[CONFORMANCE",
         "\n[WRITE_CONFORMANCE_FAILED]",
     ];
-    let cutoff = markers
-        .iter()
-        .filter_map(|m| objective.find(m))
-        .min()
-        .unwrap_or(objective.len());
+    let cutoff = markers.iter().filter_map(|m| objective.find(m)).min().unwrap_or(objective.len());
     &objective[..cutoff]
 }
 
@@ -128,10 +123,7 @@ fn clean_token(raw: &str) -> Option<String> {
                 if let Some(second_colon) = s.rfind(':') {
                     let prev2 = second_colon > 0 && s.as_bytes()[second_colon - 1] == b':';
                     let suf2 = &s[second_colon + 1..];
-                    if !prev2
-                        && !suf2.is_empty()
-                        && suf2.chars().all(|c| c.is_ascii_digit())
-                    {
+                    if !prev2 && !suf2.is_empty() && suf2.chars().all(|c| c.is_ascii_digit()) {
                         s = &s[..second_colon];
                     }
                 }
@@ -169,12 +161,24 @@ fn strip_workspace_prefix(tok: &str, workspace: &Path) -> Option<String> {
     None
 }
 
+fn has_skipped_dir_component(rel_path: &Path) -> bool {
+    rel_path.parent().is_some_and(|parent| {
+        parent.components().any(|c| match c {
+            Component::Normal(s) => s
+                .to_str()
+                .is_some_and(|n| SKIP_DIRS.contains(&n) || n.starts_with('.')),
+            _ => false,
+        })
+    })
+}
+
 fn is_safe_workspace_file(workspace: &Path, rel: &str) -> bool {
     let rel_path = Path::new(rel);
     if rel_path.is_absolute()
         || rel_path
             .components()
             .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+        || has_skipped_dir_component(rel_path)
     {
         return false;
     }
@@ -324,12 +328,7 @@ fn resolve_token(
         if is_safe_workspace_file(workspace, trimmed) {
             return Some(trimmed.to_string());
         }
-        if !trimmed
-            .rsplit('/')
-            .next()
-            .unwrap_or("")
-            .contains('.')
-        {
+        if !trimmed.rsplit('/').next().unwrap_or("").contains('.') {
             for ext in MODULE_EXTS {
                 let cand = format!("{}.{}", trimmed, ext);
                 if is_safe_workspace_file(workspace, &cand) {
@@ -357,12 +356,14 @@ fn resolve_token(
         if parts.len() >= 3 {
             let ext = parts[parts.len() - 1];
             if SOURCE_EXTS.contains(&ext)
-                && parts[..parts.len() - 1]
-                    .iter()
-                    .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+                && parts[..parts.len() - 1].iter().all(|p| {
+                    !p.is_empty()
+                        && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                })
             {
                 let cand = format!("{}.{}", parts[..parts.len() - 1].join("/"), ext);
-                if let Some(hit) = resolve_suffix_candidate(&cand, workspace, files, context_roots) {
+                if let Some(hit) = resolve_suffix_candidate(&cand, workspace, files, context_roots)
+                {
                     return Some(hit);
                 }
             }
@@ -470,11 +471,7 @@ pub(crate) fn resolve_reference_path(token: &str, target_paths: &[String]) -> Op
     resolve_reference_path_in_dir(token, Path::new("."), target_paths)
 }
 
-fn resolve_relative_module(
-    base_dir: &Path,
-    rel_no_ext: &str,
-    workspace: &Path,
-) -> Option<String> {
+fn resolve_relative_module(base_dir: &Path, rel_no_ext: &str, workspace: &Path) -> Option<String> {
     let mut cleaned = base_dir.to_path_buf();
     for seg in rel_no_ext.split('/') {
         if seg.is_empty() || seg == "." {
@@ -502,11 +499,8 @@ fn resolve_relative_module(
         }
     }
     for idx_name in ["__init__.py", "mod.rs", "index.ts", "index.tsx", "index.js"] {
-        let cand = if rel.is_empty() {
-            idx_name.to_string()
-        } else {
-            format!("{}/{}", rel, idx_name)
-        };
+        let cand =
+            if rel.is_empty() { idx_name.to_string() } else { format!("{}/{}", rel, idx_name) };
         if is_safe_workspace_file(workspace, &cand) {
             return Some(cand);
         }
@@ -611,9 +605,12 @@ fn extract_one_hop_local_imports(
                     }
                 }
             }
-        } else if t.contains("from './") || t.contains("from '../")
-            || t.contains("from \x22./") || t.contains("from \x22../")
-            || t.contains("require('./") || t.contains("require('../")
+        } else if t.contains("from './")
+            || t.contains("from '../")
+            || t.contains("from \x22./")
+            || t.contains("from \x22../")
+            || t.contains("require('./")
+            || t.contains("require('../")
         {
             for quote in ['\'', '"'] {
                 let mut s = t;
@@ -683,9 +680,8 @@ pub(crate) fn extract_referenced_sources_in_dir(
         let Some(candidate) = resolve_token(raw, workspace, &files, &context_roots) else {
             continue;
         };
-        let is_excluded_target = exclude_targets
-            .iter()
-            .any(|t| crate::evidence_paths::paths_equivalent(t, &candidate));
+        let is_excluded_target =
+            exclude_targets.iter().any(|t| crate::evidence_paths::paths_equivalent(t, &candidate));
         if is_excluded_target {
             let test_target = crate::cortical::python_conformance::is_python_test_file(&candidate)
                 || candidate.to_ascii_lowercase().contains("test_");
@@ -718,7 +714,8 @@ pub(crate) fn extract_referenced_sources_in_dir(
                         let is_excluded_target = exclude_targets
                             .iter()
                             .any(|t| crate::evidence_paths::paths_equivalent(t, &dep));
-                        let test_dep = crate::cortical::python_conformance::is_python_test_file(&dep);
+                        let test_dep =
+                            crate::cortical::python_conformance::is_python_test_file(&dep);
                         if !is_excluded_target && !test_dep && seen.insert(dep.clone()) {
                             resolved.push(dep);
                             if resolved.len() >= MAX_REFERENCED_SOURCES {
@@ -795,6 +792,26 @@ pub(crate) fn unread_referenced_sources(
     )
 }
 
+pub(crate) fn is_live_unread_read_strategy(
+    active_strategy: &str,
+    evidence: &str,
+    coverage_current_path: Option<&str>,
+    coverage_gaps_closed: bool,
+) -> bool {
+    active_strategy
+        .strip_prefix("read_file:")
+        .or_else(|| active_strategy.strip_prefix("read_file_chunk:"))
+        .is_some_and(|rest| {
+            let p = rest.split_whitespace().next().unwrap_or("").trim();
+            !p.is_empty()
+                && (!source_read_satisfied(evidence, p)
+                    || (!coverage_gaps_closed
+                        && coverage_current_path.is_some_and(|cur| {
+                            crate::evidence_paths::paths_equivalent(cur, p)
+                        })))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -825,11 +842,20 @@ mod tests {
                    for `rope.py`.";
         let targets = vec!["glm-5.3-flash-from-scratch/tests/test_unit.py".to_string()];
         let refs = extract_referenced_sources_in_dir(obj, ws, &targets, "");
-        assert!(refs.contains(&"crates/runtime_core/src/cortical/path_grounding.rs".to_string()), "{refs:?}");
+        assert!(
+            refs.contains(&"crates/runtime_core/src/cortical/path_grounding.rs".to_string()),
+            "{refs:?}"
+        );
         assert!(refs.contains(&"src/config.zig".to_string()), "{refs:?}");
-        assert!(refs.contains(&"glm-5.3-flash-from-scratch/glm53_flash/vision.py".to_string()), "{refs:?}");
+        assert!(
+            refs.contains(&"glm-5.3-flash-from-scratch/glm53_flash/vision.py".to_string()),
+            "{refs:?}"
+        );
         assert!(refs.contains(&"pkg/unique_helper.ts".to_string()), "{refs:?}");
-        assert!(refs.contains(&"glm-5.3-flash-from-scratch/glm53_flash/rope.py".to_string()), "{refs:?}");
+        assert!(
+            refs.contains(&"glm-5.3-flash-from-scratch/glm53_flash/rope.py".to_string()),
+            "{refs:?}"
+        );
     }
 
     #[test]
@@ -845,7 +871,8 @@ mod tests {
 
         // Disambiguated by target root `repo_a/...`
         let targets = vec!["repo_a/tests/test_model.py".to_string()];
-        let resolved = extract_referenced_sources_in_dir("Write unit tests for model.py", ws, &targets, "");
+        let resolved =
+            extract_referenced_sources_in_dir("Write unit tests for model.py", ws, &targets, "");
         assert_eq!(resolved, vec!["repo_a/model.py"]);
     }
 
@@ -855,17 +882,21 @@ mod tests {
         let ws = dir.path();
         touch(ws, "glm-5.3-flash-from-scratch/glm53_flash/vision.py");
 
-        let obj = "Write tests for `glm53_flash.vision`.\nLINEAGE CONTEXT:\n[READ_OK] other/ignored.rs\n";
+        let obj =
+            "Write tests for `glm53_flash.vision`.\nLINEAGE CONTEXT:\n[READ_OK] other/ignored.rs\n";
         let targets = vec!["glm-5.3-flash-from-scratch/tests/test_vision_unit.py".to_string()];
 
         // Search hit alone is NOT enough to satisfy source_ref read gate
-        let search_only = "[SEARCH_CODE_OK] Path: glm-5.3-flash-from-scratch/glm53_flash/vision.py | Line: 10\n";
+        let search_only =
+            "[SEARCH_CODE_OK] Path: glm-5.3-flash-from-scratch/glm53_flash/vision.py | Line: 10\n";
         let unread = unread_referenced_sources_in_dir(obj, ws, &targets, search_only, None, false);
         assert_eq!(unread, vec!["glm-5.3-flash-from-scratch/glm53_flash/vision.py"]);
 
         // Real READ_OK satisfies it
-        let read_ev = "[READ_OK] glm-5.3-flash-from-scratch/glm53_flash/vision.py\nclass Vision:\n    pass\n";
-        let unread_after = unread_referenced_sources_in_dir(obj, ws, &targets, read_ev, None, false);
+        let read_ev =
+            "[READ_OK] glm-5.3-flash-from-scratch/glm53_flash/vision.py\nclass Vision:\n    pass\n";
+        let unread_after =
+            unread_referenced_sources_in_dir(obj, ws, &targets, read_ev, None, false);
         assert!(unread_after.is_empty(), "{unread_after:?}");
     }
 
@@ -890,7 +921,14 @@ mod tests {
         touch(ws, "src/config.rs");
 
         let targets = vec!["src/config.rs".to_string()];
-        let unread = unread_referenced_sources_in_dir("Fix bug in src/config.rs", ws, &targets, "", None, false);
+        let unread = unread_referenced_sources_in_dir(
+            "Fix bug in src/config.rs",
+            ws,
+            &targets,
+            "",
+            None,
+            false,
+        );
         assert_eq!(unread, vec!["src/config.rs"]);
     }
 
@@ -918,5 +956,28 @@ mod tests {
         let ev = "[READ_OK] pkg/sub/evaluator.py\nimport ast\nfrom .tasks import CodingTask\n=== END FILE ===\n";
         let unread = unread_referenced_sources_in_dir(obj, ws, &targets, ev, None, false);
         assert_eq!(unread, vec!["pkg/sub/tasks.py"]);
+    }
+
+    #[test]
+    fn live_unread_read_strategy_releases_once_file_is_read() {
+        let p = "glm-5.3-flash-from-scratch/glm53_flash/vision.py";
+        let strat = format!("read_file:{}", p);
+        assert!(is_live_unread_read_strategy(&strat, "", None, true));
+
+        let read_ev = "[READ_OK] /root/AthenaFusionX/glm-5.3-flash-from-scratch/glm53_flash/vision.py\nclass Vision:\n    pass\n";
+        assert!(!is_live_unread_read_strategy(&strat, read_ev, Some(p), true));
+        assert!(is_live_unread_read_strategy(&strat, read_ev, Some(p), false));
+    }
+
+    #[test]
+    fn skips_venv_and_target_paths_in_is_safe_workspace_file() {
+        let dir = TempDir::new().unwrap();
+        let ws = dir.path();
+        touch(ws, ".venv/bin/activate");
+        touch(ws, "target/debug/bin");
+        touch(ws, "pkg/src/lib.rs");
+        assert!(!is_safe_workspace_file(ws, ".venv/bin/activate"));
+        assert!(!is_safe_workspace_file(ws, "target/debug/bin"));
+        assert!(is_safe_workspace_file(ws, "pkg/src/lib.rs"));
     }
 }

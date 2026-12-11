@@ -456,7 +456,7 @@ impl CorticalLoop {
                             session.local_evidence.replace_range(pos..pos + evidence.len(), "");
                         }
                         session.local_evidence.push_str(&format!(
-                            "\n[HALT_REJECTED_REPORT] The halt `reasoning` field IS the deliverable. Put the full audit there: each large function by name with its line range, plus concrete findings. Defects: {}\n",
+                            "\n[HALT_REJECTED_REPORT] The halt `reasoning` field is this node's report. Do NOT call write_file unless this node's objective names a file to write; a later node writes the final file. Put the audit in the halt, citing only symbols present in THIS node's own evidence: each large function by name with its line range, plus concrete findings. Defects: {}\n",
                             defects.join("; ")
                         ));
                         append_eval_journal(
@@ -706,6 +706,25 @@ impl CorticalLoop {
                         current_belief,
                         &session.contract.conditions,
                     );
+                    let halt_diag = {
+                        let has_halt = session
+                            .local_evidence
+                            .lines()
+                            .any(|l| l.trim_start().starts_with("[HALT]"));
+                        let cited = crate::halt_gate::cited_ranges(&session.local_evidence);
+                        let gate = crate::halt_gate::halt_range_gate(&session.local_evidence);
+                        let ledgers: Vec<String> =
+                            crate::coverage::CoverageLedger::ingest_all_files(
+                                &session.local_evidence,
+                            )
+                            .iter()
+                            .map(|l| format!("{:?}/{:.0}%", l.total_lines(), l.coverage_pct()))
+                            .collect();
+                        format!(
+                            " [diag has_halt={} cited={:?} gate={:?} ledgers={:?}]",
+                            has_halt, cited, gate, ledgers
+                        )
+                    };
                     self.log(format!(
                         "\x1b[1;33m>> [CORTEX] HALT rejected: deterministic completion contract is not satisfied. Unmet: {:?}\x1b[0m",
                         unmet
@@ -714,8 +733,8 @@ impl CorticalLoop {
                         session.local_evidence.replace_range(pos..pos + evidence.len(), "");
                     }
                     session.local_evidence.push_str(&format!(
-                        "\n[HALT_REJECTED] Deterministic completion contract not satisfied. Unmet: {:?}\n",
-                        unmet
+                        "\n[HALT_REJECTED] Deterministic completion contract not satisfied. Unmet: {:?}{}\n",
+                        unmet, halt_diag
                     ));
                     append_eval_journal(
                         session.best_hypothesis_id,

@@ -364,11 +364,24 @@ impl CorticalLoop {
                 let trimmed = evidence.trim();
                 // Hash exactly the payload that the verifier will extract.
                 let (inherited_raw, inherit_stats) = inherit_physical_evidence(trimmed);
-                let (inherited, kept_blocks, pruned_blocks) = filter_claim_bound_lineage(
-                    inherited_raw.trim(),
-                    mission,
-                    &session.contract.conditions,
-                );
+                let (inherited, kept_blocks, pruned_blocks) = {
+                    let (f, k, p) = filter_claim_bound_lineage(
+                        inherited_raw.trim(),
+                        mission,
+                        &session.contract.conditions,
+                    );
+                    // Read-only analysis nodes that name no paths would otherwise lose
+                    // everything their dependencies read, and could not cite verified symbols.
+                    if k == 0 && p > 0 && session.contract.read_only {
+                        {
+                            let raw = inherited_raw.as_str();
+                            let cut = raw.floor_char_boundary(raw.len().min(40_000));
+                            (raw[..cut].to_string(), k, p)
+                        }
+                    } else {
+                        (f.to_string(), k, p)
+                    }
+                };
                 let inherited = inherited.trim();
 
                 self.log(format!(
@@ -552,9 +565,11 @@ impl CorticalLoop {
                 if session.budget.is_exhausted(turn)
                     && !matches!(state, CortexState::Execute { .. })
                 {
-                    let active_pytest_repair = crate::cortical_loop::strategize::unresolved_pytest_conformance_failure(&session.local_evidence)
-                        && session.local_evidence.contains("[PATCH_FUNCTION_OK]")
-                        && turn < 60;
+                    let active_pytest_repair =
+                        crate::cortical_loop::strategize::unresolved_pytest_conformance_failure(
+                            &session.local_evidence,
+                        ) && session.local_evidence.contains("[PATCH_FUNCTION_OK]")
+                            && turn < 60;
                     if (current_belief >= 0.80 || active_pytest_repair)
                         && session.consecutive_mutation_vetoes < 2
                         && turn < 160

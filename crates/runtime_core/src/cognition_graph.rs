@@ -160,6 +160,17 @@ impl CognitiveGraph {
             })
     }
 
+    /// Count Hypothesis nodes currently selectable (>= SELECT_FLOOR).
+    pub fn live_hypothesis_count(&self) -> usize {
+        self.nodes
+            .values()
+            .filter(|n| {
+                matches!(n.kind, NodeKind::Hypothesis)
+                    && n.belief_score >= SELECT_FLOOR
+            })
+            .count()
+    }
+
     /// Return the id of the first node whose content exactly matches
     /// `content`.
     pub fn find_by_content(&self, content: &str) -> Option<Uuid> {

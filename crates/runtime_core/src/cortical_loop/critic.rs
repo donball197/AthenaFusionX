@@ -56,8 +56,11 @@ impl CorticalLoop {
             let mut missing_reads: Vec<String> = Vec::new();
             let targets: Vec<String> =
                 session.contract.required_artifact_paths.iter().map(|a| a.path.clone()).collect();
-            let has_open_gap =
-                session.coverage.largest_interior_gap().or_else(|| session.coverage.largest_gap()).is_some();
+            let has_open_gap = session
+                .coverage
+                .largest_interior_gap()
+                .or_else(|| session.coverage.largest_gap())
+                .is_some();
 
             for a in &actions {
                 let (mut_path, is_patch_edit) = match a {
@@ -305,7 +308,7 @@ impl CorticalLoop {
                     ));
                     return Ok(CortexState::Strategize);
                 }
-                let bad = hc::write_report_unverified_symbols(
+                let bad = hc::write_report_unverified_with_suggestions(
                     path,
                     content,
                     &session.local_evidence,
@@ -313,8 +316,20 @@ impl CorticalLoop {
                     allow_obj,
                 );
                 if !bad.is_empty() {
-                    let names =
-                        bad.iter().map(|n| format!("`{}`", n)).collect::<Vec<_>>().join(", ");
+                    let names = bad
+                        .iter()
+                        .map(|(n, h)| match h {
+                            Some(s) => format!("`{}` (did you mean `{}`?)", n, s),
+                            None => format!("`{}`", n),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let all_typos = bad.iter().all(|(_, h)| h.is_some());
+                    let guidance = if all_typos {
+                        "Fix the symbol typo(s) using the exact verified identifier(s) shown above (already in READ_OK/evidence) and re-emit the write; do not re-read already-read files."
+                    } else {
+                        "Read the defining source file(s) with read_file/search_code before citing them, or remove unverified claims."
+                    };
                     self.log(format!(
                         ">> [CONTENT CONSISTENCY GATE] Rejecting report `{}`: unverified symbol(s) {}",
                         path, names
@@ -328,8 +343,8 @@ impl CorticalLoop {
                     session.last_critic_rejected_at_evidence_len =
                         Some(session.local_evidence.len());
                     session.local_evidence.push_str(&format!(
-                        "\n[CRITIC_VETO] CONTENT CONSISTENCY GATE: report `{}` cites symbol(s) never seen in READ_OK/evidence: {}. Read the defining source file(s) with read_file/search_code before citing them, or remove unverified claims. [CRITIC_VETO_ACTION] Do not repeat the fabricated write.\n",
-                        path, names
+                        "\n[CRITIC_VETO] CONTENT CONSISTENCY GATE: report `{}` cites symbol(s) never seen in READ_OK/evidence: {}. {} [CRITIC_VETO_ACTION] Do not repeat the fabricated write.\n",
+                        path, names, guidance
                     ));
                     return Ok(CortexState::Strategize);
                 }
@@ -1101,10 +1116,10 @@ impl CorticalLoop {
                         session.coverage.current_path(),
                         has_open_gap,
                     );
-                    unread
-                        .iter()
-                        .any(|u| crate::evidence_paths::paths_equivalent(u, path))
-                        || (targets.iter().any(|t| crate::evidence_paths::paths_equivalent(t, path))
+                    unread.iter().any(|u| crate::evidence_paths::paths_equivalent(u, path))
+                        || (targets
+                            .iter()
+                            .any(|t| crate::evidence_paths::paths_equivalent(t, path))
                             && !crate::cortical::python_conformance::is_python_test_file(path)
                             && !crate::cortical::source_ref::source_read_satisfied(
                                 &session.local_evidence,
@@ -1121,6 +1136,28 @@ impl CorticalLoop {
                 session.last_critic_rejected_actions = None;
                 return Ok(CortexState::Execute { actions, proposal, belief });
             }
+        }
+
+        // VETO_PIVOT_RECON_BYPASS: when Strategist admits a non-mutating
+        // read/search action under `veto_mandated_pivot_ok`, Critic must not
+        // veto it for failing to emit the final artifact yet.
+        if actions.len() == 1
+            && matches!(
+                &actions[0],
+                AgentAction::ReadFile { _thought_process: None, .. }
+                    | AgentAction::ReadFileChunk { _thought_process: None, .. }
+                    | AgentAction::ReadFunction { _thought_process: None, .. }
+                    | AgentAction::SearchCode { _thought_process: None, .. }
+                    | AgentAction::SearchMemory { _thought_process: None, .. }
+            )
+            && super::strategize::veto_mandated_pivot_ok(&actions[0], session)
+        {
+            self.log(
+                "\x1b[1;36m>> [CRITIC BYPASS] Veto-mandated recon pivot; LLM critic skipped.\x1b[0m"
+                    .to_string(),
+            );
+            session.last_critic_rejected_actions = None;
+            return Ok(CortexState::Execute { actions, proposal, belief });
         }
 
         // POST-FAILURE SOURCE/TEST REPAIR BYPASS: once a non-report source or
@@ -1649,25 +1686,26 @@ impl CorticalLoop {
                     session.local_evidence.push_str(&veto_feedback);
 
                     if let Some(h_id) = session.best_hypothesis_id {
+                        let live_hypotheses = session.graph.live_hypothesis_count();
                         let obs_id = session.graph.add_node(
                             NodeKind::Observation,
                             &format!("[CRITIC_VETO] {}", critic.critique),
                             1.0,
                             75,
                         );
+                        let is_edit_or_sole = strategy_is_write
+                            || h_content.starts_with("patch_function:")
+                            || h_content.starts_with("surgical_edit:")
+                            || live_hypotheses <= 1
+                            || matches!(actions.first(), Some(AgentAction::Halt { .. }));
                         session.graph.add_edge(
                             obs_id,
                             h_id,
                             EdgeRelation::Contradicts,
-                            // A vetoed halt judges the completion proposal, not the
-                            // strategy that produced the evidence.
-                            if (action_is_write && strategy_is_write)
-                                || matches!(actions.first(), Some(AgentAction::Halt { .. }))
-                            {
-                                0.10
-                            } else {
-                                0.40
-                            },
+                            // Never drop a write/patch or sole hypothesis off a -0.40
+                            // cliff on one critic veto; keep mild 0.10 decay so it can
+                            // self-correct on the next turn.
+                            if is_edit_or_sole { 0.10 } else { 0.40 },
                         );
                         session.graph.propagate_beliefs();
                     }
