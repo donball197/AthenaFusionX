@@ -487,7 +487,536 @@ pub(crate) fn python_conformance_defects(
     if let Some(limit) = max_lines {
         let n_lines = content.lines().count();
         if n_lines > limit {
-            defects.push(format!("{} lines exceeds the objective's limit of {}", n_lines, limit));
+            defects.push(format!(
+                "{} lines exceeds the objective's limit of {}",
+                n_lines, limit
+            ));
+        }
+    }
+
+    defects.extend(python_test_coverage_defects(objective, path, content));
+    defects
+}
+
+fn cov_requirement_scope(objective: &str) -> String {
+    let before_lineage =
+        objective.split("\nLINEAGE CONTEXT:").next().unwrap_or(objective);
+    let local = before_lineage
+        .split("\nASSIGNED ROLE:")
+        .next()
+        .unwrap_or(before_lineage)
+        .split("\nMANDATORY NODE SUCCESS CRITERIA:")
+        .next()
+        .unwrap_or(before_lineage);
+    let mut out = local.to_string();
+    if let Some(pos) = before_lineage.find("\nROOT DIRECTIVE CONTEXT:") {
+        let tail = &before_lineage[pos + "\nROOT DIRECTIVE CONTEXT:".len()..];
+        let trimmed = tail.trim();
+        if !trimmed.is_empty() && !out.contains(trimmed) {
+            out.push('\n');
+            out.push_str(trimmed);
+        }
+    }
+    out
+}
+
+fn cov_is_camel_symbol(w: &str) -> bool {
+    if w.len() < 4 || !w.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+        return false;
+    }
+    if !w.chars().any(|c| c.is_ascii_lowercase()) {
+        return false;
+    }
+    if w.chars().filter(|c| c.is_ascii_uppercase()).count() < 2 {
+        return false;
+    }
+    if w.ends_with("Error")
+        || w.ends_with("Exception")
+        || w.ends_with("Warning")
+    {
+        return false;
+    }
+    !matches!(
+        w,
+        "PyTorch"
+            | "NumPy"
+            | "SciPy"
+            | "TensorFlow"
+            | "JavaScript"
+            | "TypeScript"
+            | "Markdown"
+            | "GitHub"
+            | "HuggingFace"
+            | "CodeAnalyzer"
+            | "TaskGraph"
+            | "DataFrame"
+            | "TensorBoard"
+            | "OrderedDict"
+            | "DefaultDict"
+            | "SimpleNamespace"
+            | "Tensor"
+            | "Module"
+            | "Optional"
+            | "Callable"
+            | "Sequence"
+            | "Protocol"
+            | "Literal"
+            | "TypeVar"
+            | "Generic"
+    )
+}
+
+fn cov_has_word(hay: &str, word: &str) -> bool {
+    let hb = hay.as_bytes();
+    let mut from = 0usize;
+    while let Some(off) = hay[from..].find(word) {
+        let s = from + off;
+        let e = s + word.len();
+        let l_ok = s == 0
+            || !(hb[s - 1].is_ascii_alphanumeric() || hb[s - 1] == b'_');
+        let r_ok = e >= hb.len()
+            || !(hb[e].is_ascii_alphanumeric() || hb[e] == b'_');
+        if l_ok && r_ok {
+            return true;
+        }
+        from = e;
+    }
+    false
+}
+
+fn cov_split_top_level_clauses(spec: &str) -> usize {
+    let mut count = 0usize;
+    let mut depth = 0i32;
+    let mut has_tok = false;
+    for ch in spec.chars() {
+        match ch {
+            '(' | '[' => {
+                depth += 1;
+                has_tok = true;
+            }
+            ')' | ']' => {
+                depth = (depth - 1).max(0);
+                has_tok = true;
+            }
+            ',' | ';' if depth == 0 => {
+                if has_tok {
+                    count += 1;
+                    has_tok = false;
+                }
+            }
+            c if !c.is_whitespace() => {
+                has_tok = true;
+            }
+            _ => {}
+        }
+    }
+    if has_tok {
+        count += 1;
+    }
+    count
+}
+
+fn cov_extract_parens_clauses(line: &str) -> Option<&str> {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'(' {
+            let start = i + 1;
+            let mut depth = 1i32;
+            let mut j = start;
+            while j < bytes.len() && depth > 0 {
+                if bytes[j] == b'(' {
+                    depth += 1;
+                } else if bytes[j] == b')' {
+                    depth -= 1;
+                }
+                j += 1;
+            }
+            if depth == 0 {
+                let inner = &line[start..j - 1];
+                if !inner.trim().is_empty() && inner.contains(',') {
+                    return Some(inner);
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn cov_explicit_test_floor(req_lower: &str) -> usize {
+    let toks: Vec<&str> = req_lower.split_whitespace().collect();
+    let mut floor = 0usize;
+    let adjectives = [
+        "unit", "pytest", "focused", "independent", "passing", "separate",
+        "distinct", "comprehensive", "minimal", "small", "tiny", "granular",
+        "or", "more", "plus", "real", "valid",
+    ];
+    for (idx, raw) in toks.iter().enumerate() {
+        let t = raw.trim_matches(|c: char| matches!(c, ',' | '.' | ':' | ';'));
+        let (num_opt, op_add, has_op) = if let Some(s) = t.strip_suffix('+') {
+            (s.parse::<usize>().ok(), 0usize, true)
+        } else if let Some(s) = t.strip_prefix(">=") {
+            (s.parse::<usize>().ok(), 0usize, true)
+        } else if let Some(s) = t.strip_prefix('>') {
+            (s.parse::<usize>().ok(), 1usize, true)
+        } else {
+            (t.parse::<usize>().ok(), 0usize, false)
+        };
+        let Some(n) = num_opt else { continue };
+        if n < 2 || n > 500 {
+            continue;
+        }
+        let mut found_test = false;
+        for step in 1..=3 {
+            let Some(nt) = toks.get(idx + step) else { break };
+            let w = nt.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+            if w == "test" || w == "tests" || w == "testcases" {
+                found_test = true;
+                break;
+            }
+            if !adjectives.contains(&w) {
+                break;
+            }
+        }
+        if !found_test {
+            continue;
+        }
+        let p1 = toks
+            .get(idx.wrapping_sub(1))
+            .map(|s| s.trim_matches(|c: char| !c.is_ascii_alphanumeric()))
+            .unwrap_or("");
+        let p2 = toks
+            .get(idx.wrapping_sub(2))
+            .map(|s| s.trim_matches(|c: char| !c.is_ascii_alphanumeric()))
+            .unwrap_or("");
+        let add = if has_op {
+            Some(op_add)
+        } else if p1 == "over"
+            || (p2 == "more" && p1 == "than")
+            || p1 == "above"
+            || p1 == "exceeding"
+        {
+            Some(1)
+        } else if (p2 == "at" && p1 == "least")
+            || (p2 == "minimum" && p1 == "of")
+            || p1 == "minimum"
+            || p1 == "min"
+            || matches!(
+                p1,
+                "write" | "create" | "include" | "have" | "contain" | "with"
+                    | "of"
+            )
+            || toks.get(idx + 1).is_some_and(|w| *w == "+")
+        {
+            Some(0)
+        } else {
+            None
+        };
+        if let Some(delta) = add {
+            floor = floor.max(n + delta);
+        }
+    }
+    floor
+}
+
+fn cov_count_real_tests(content: &str) -> usize {
+    let lines: Vec<&str> = content.lines().collect();
+    let mut count = 0usize;
+    let mut i = 0usize;
+    while i < lines.len() {
+        let raw = lines[i];
+        let ts = raw.trim_start();
+        if ts.starts_with("def test_") || ts.starts_with("async def test_") {
+            let def_indent = raw.len() - ts.len();
+            let mut sig_end = i;
+            let mut depth: i32 = ts.matches('(').count() as i32
+                - ts.matches(')').count() as i32;
+            while depth > 0 && sig_end + 1 < lines.len() {
+                sig_end += 1;
+                let s = lines[sig_end];
+                depth +=
+                    s.matches('(').count() as i32 - s.matches(')').count() as i32;
+            }
+            let sig_line = lines[sig_end];
+            if let Some(col) = sig_line.rfind(':') {
+                let after = sig_line[col + 1..].trim();
+                let code = after.split('#').next().unwrap_or("").trim();
+                if !code.is_empty() {
+                    if code != "pass"
+                        && code != "..."
+                        && !code.starts_with("raise NotImplementedError")
+                    {
+                        count += 1;
+                    }
+                    i = sig_end + 1;
+                    continue;
+                }
+            }
+            let mut j = sig_end + 1;
+            let mut has_stmt = false;
+            while j < lines.len() {
+                let b = lines[j];
+                let bt = b.trim();
+                if bt.is_empty() || bt.starts_with('#') {
+                    j += 1;
+                    continue;
+                }
+                if (b.len() - b.trim_start().len()) <= def_indent {
+                    break;
+                }
+                let code = bt.split('#').next().unwrap_or("").trim();
+                if !code.is_empty()
+                    && code != "pass"
+                    && code != "..."
+                    && !code.starts_with("raise NotImplementedError")
+                    && !code.starts_with("\"\"\"")
+                    && !code.starts_with(concat!("'", "''"))
+                {
+                    has_stmt = true;
+                    break;
+                }
+                j += 1;
+            }
+            if has_stmt {
+                count += 1;
+            }
+            i = sig_end + 1;
+        } else {
+            i += 1;
+        }
+    }
+    count
+}
+
+fn cov_is_std_or_framework_mod(mod_name: &str) -> bool {
+    matches!(
+        mod_name,
+        "__future__"
+            | "pytest"
+            | "unittest"
+            | "torch"
+            | "numpy"
+            | "math"
+            | "typing"
+            | "dataclasses"
+            | "pathlib"
+            | "json"
+            | "os"
+            | "sys"
+            | "re"
+            | "functools"
+            | "itertools"
+            | "collections"
+            | "copy"
+            | "warnings"
+            | "contextlib"
+            | "io"
+            | "tempfile"
+            | "shutil"
+            | "inspect"
+            | "time"
+            | "random"
+    )
+}
+
+pub(crate) fn python_test_coverage_defects(
+    objective: &str,
+    path: &str,
+    content: &str,
+) -> Vec<String> {
+    let mut defects = Vec::new();
+    if !is_python_test_file(path) {
+        return defects;
+    }
+    let scope = cov_requirement_scope(objective);
+    let scope_l = scope.to_ascii_lowercase();
+    if scope_l.contains("failing test") || scope_l.contains("xfail") {
+        return defects;
+    }
+
+    let mut imported_project_syms: Vec<String> = Vec::new();
+    let mut body_code = String::new();
+    let mut in_import = false;
+    let mut import_is_std = false;
+    let push_import_names = |s: &str, list: &mut Vec<String>| {
+        let s = s.split('#').next().unwrap_or(s);
+        for part in s.split(',') {
+            let bound = part
+                .split(" as ")
+                .last()
+                .unwrap_or("")
+                .trim()
+                .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+            let ok = bound.len() >= 3
+                && bound.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && (cov_is_camel_symbol(bound) || bound.contains('_'));
+            if ok && !list.iter().any(|x| x == bound) {
+                list.push(bound.to_string());
+            }
+        }
+    };
+    for line in content.lines() {
+        let code_line = line.split('#').next().unwrap_or("");
+        let trim_code = code_line.trim();
+        if in_import {
+            if !import_is_std {
+                push_import_names(
+                    &trim_code.replace('(', "").replace(')', ""),
+                    &mut imported_project_syms,
+                );
+            }
+            if trim_code.contains(')') {
+                in_import = false;
+            }
+            continue;
+        }
+        let is_top = !line.starts_with(' ') && !line.starts_with('\t');
+        if is_top && trim_code.starts_with("from ") {
+            let rest = trim_code.strip_prefix("from ").unwrap_or("");
+            let mod_root = rest
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .split('.')
+                .next()
+                .unwrap_or("");
+            import_is_std = cov_is_std_or_framework_mod(mod_root);
+            if let Some((_, rhs)) = rest.split_once(" import ") {
+                if !import_is_std {
+                    let clean = rhs.replace('(', "").replace(')', "");
+                    push_import_names(&clean, &mut imported_project_syms);
+                }
+                if rhs.contains('(') && !rhs.contains(')') {
+                    in_import = true;
+                }
+            }
+            continue;
+        }
+        if is_top && trim_code.starts_with("import ") {
+            continue;
+        }
+        if !trim_code.is_empty() {
+            body_code.push_str(trim_code);
+            body_code.push('\n');
+        }
+    }
+
+    let dead_imports: Vec<String> = imported_project_syms
+        .into_iter()
+        .filter(|sym| !cov_has_word(&body_code, sym))
+        .collect();
+    if !dead_imports.is_empty() {
+        defects.push(format!(
+            concat!(
+                "imported project symbol(s) never exercised in any test or ",
+                "helper: {}; write unit tests exercising each one"
+            ),
+            dead_imports.join(", ")
+        ));
+    }
+
+    let mut spec_symbols: Vec<String> = Vec::new();
+    let mut bullet_count = 0usize;
+    let mut clause_total = 0usize;
+    for raw in scope.lines() {
+        let t = raw.trim();
+        let after_bullet = t
+            .strip_prefix("- ")
+            .or_else(|| t.strip_prefix("* "))
+            .or_else(|| {
+                let d = t.find(". ")?;
+                let h = &t[..d];
+                let ok = !h.is_empty()
+                    && h.len() <= 3
+                    && h.chars().all(|c| c.is_ascii_digit());
+                if ok { Some(&t[d + 2..]) } else { None }
+            });
+        if let Some(rest) = after_bullet {
+            let head = rest.split('(').next().unwrap_or(rest).trim();
+            let tok = head
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_matches(|c: char| {
+                    matches!(c, '`' | ':' | ',' | ';' | '"' | '\'')
+                });
+            if cov_is_camel_symbol(tok) && !spec_symbols.iter().any(|x| x == tok) {
+                spec_symbols.push(tok.to_string());
+            }
+            if let Some(inner) = cov_extract_parens_clauses(rest) {
+                let c = cov_split_top_level_clauses(inner);
+                if c >= 2 {
+                    bullet_count += 1;
+                    clause_total += c;
+                }
+            } else if let Some((_, rhs)) = rest.split_once(':') {
+                if rhs.contains(',') {
+                    let c = cov_split_top_level_clauses(rhs);
+                    if c >= 2 {
+                        bullet_count += 1;
+                        clause_total += c;
+                    }
+                }
+            }
+        }
+        let mut from = 0usize;
+        while let Some(off) = t[from..].find('`') {
+            let s = from + off + 1;
+            if let Some(end_off) = t[s..].find('`') {
+                let inner = &t[s..s + end_off];
+                if cov_is_camel_symbol(inner)
+                    && !spec_symbols.iter().any(|x| x == inner)
+                {
+                    spec_symbols.push(inner.to_string());
+                }
+                from = s + end_off + 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    let missing_spec: Vec<String> = spec_symbols
+        .into_iter()
+        .filter(|sym| !cov_has_word(&body_code, sym))
+        .collect();
+    if !missing_spec.is_empty() {
+        defects.push(format!(
+            concat!(
+                "required symbol(s) named in the specification are never ",
+                "exercised in tests: {}"
+            ),
+            missing_spec.join(", ")
+        ));
+    }
+
+    let explicit_floor = cov_explicit_test_floor(&scope_l);
+    let enumerated_floor = if bullet_count >= 4 && clause_total >= 12 {
+        let strict_per_behavior = scope_l.contains("one test per")
+            || scope_l.contains("separate test")
+            || scope_l.contains("per behavior")
+            || scope_l.contains("every branch");
+        if strict_per_behavior {
+            (clause_total * 3) / 4
+        } else {
+            clause_total / 2
+        }
+    } else {
+        0
+    };
+    let required_floor = explicit_floor.max(enumerated_floor);
+    if required_floor > 0 {
+        let actual = cov_count_real_tests(content);
+        if actual < required_floor {
+            defects.push(format!(
+                concat!(
+                    "only {} real `def test_*` function(s) written, but the ",
+                    "specification requires at least {}; write focused tests ",
+                    "for every enumerated behavior and error branch"
+                ),
+                actual, required_floor
+            ));
         }
     }
 
@@ -999,5 +1528,54 @@ def test_rmsnorm():
 "#;
         let d = python_test_reference_defects(OBJ, "tests/test_vision_unit.py", good);
         assert!(d.is_empty(), "unexpected defects: {:?}", d);
+    }
+}
+
+#[cfg(test)]
+mod test_coverage_floor_tests {
+    use super::python_conformance_defects;
+
+    #[test]
+    fn rejects_dead_imports_and_shallow_test_count() {
+        let obj = concat!(
+            "Write tests/test_vision_unit.py with over 20 unit tests ",
+            "with one test per behavior:\n",
+            "- AlphaConfig (defaults, custom, validate error, repr)\n",
+            "- BetaLayer (shape, math, dtype)\n",
+            "- GammaHead (causal, grad, error)\n",
+            "- DeltaBlock (forward, residual, norm)\n",
+        );
+        let shallow = concat!(
+            "import pytest\n",
+            "from pkg.vision import AlphaConfig, BetaLayer, GammaHead\n\n",
+            "def test_alpha():\n",
+            "    cfg = AlphaConfig()\n",
+            "    assert cfg is not None\n",
+        );
+        let d = python_conformance_defects(
+            obj,
+            "tests/test_vision_unit.py",
+            shallow,
+        );
+        assert!(d.iter().any(|x| x.contains("BetaLayer")), "{d:?}");
+        assert!(d.iter().any(|x| x.contains("DeltaBlock")), "{d:?}");
+        assert!(d.iter().any(|x| x.contains("at least 21")), "{d:?}");
+    }
+
+    #[test]
+    fn lineage_context_does_not_leak_phantom_test_floors() {
+        let obj = concat!(
+            "Write tests/test_ok.py verifying BetaModel.\n",
+            "ASSIGNED ROLE: CodeAnalyzer\n",
+            "LINEAGE CONTEXT:\n",
+            "Requires over 99 unit tests and UnknownType in other file.\n",
+        );
+        let ok = concat!(
+            "from pkg import BetaModel\n\n",
+            "def test_beta():\n",
+            "    assert BetaModel is not None\n",
+        );
+        let d = python_conformance_defects(obj, "tests/test_ok.py", ok);
+        assert!(d.is_empty(), "{d:?}");
     }
 }

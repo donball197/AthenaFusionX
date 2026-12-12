@@ -90,7 +90,7 @@ impl EpistemicEngine {
     ) -> Result<String> {
         let payload = serde_json::json!({
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": temperature, "maxOutputTokens": 12000}
+            "generationConfig": {"temperature": temperature, "maxOutputTokens": 32768}
         });
         Self::safe_api_call(client, api_key, models, &payload).await
     }

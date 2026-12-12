@@ -526,32 +526,135 @@ fn apply_command_deliverable_criterion(graph: &mut TaskGraph, directive: &str) {
     }
 }
 
-fn apply_directive_constraints_to_writers(graph: &mut TaskGraph, directive: &str) {
+fn writer_spec_bullets(directive: &str) -> Vec<String> {
+    directive
+        .lines()
+        .filter_map(|raw| {
+            let t = raw.trim();
+            let rest = t
+                .strip_prefix("- ")
+                .or_else(|| t.strip_prefix("* "))
+                .or_else(|| {
+                    let dot = t.find(". ")?;
+                    let h = &t[..dot];
+                    let ok = !h.is_empty()
+                        && h.len() <= 3
+                        && h.chars().all(|c| c.is_ascii_digit());
+                    if ok { Some(&t[dot + 2..]) } else { None }
+                })?;
+            let head = rest.split('(').next().unwrap_or(rest).trim();
+            let sym = head
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_matches(|c: char| {
+                    matches!(c, '`' | ':' | ',' | ';' | '"' | '\'')
+                });
+            if sym.len() >= 3 && (rest.contains('(') || rest.contains(':')) {
+                Some(sym.to_string())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn is_code_or_test_write_target(c: &str) -> bool {
+    let Some(p) = c.trim().strip_prefix("WRITE_OK:") else {
+        return false;
+    };
+    let p = p.trim();
+    [".py", ".rs", ".ts", ".tsx", ".js", ".jsx"]
+        .iter()
+        .any(|ext| p.ends_with(ext))
+}
+
+fn apply_directive_constraints_to_writers(
+    graph: &mut TaskGraph,
+    directive: &str,
+) {
     let dl = directive.to_ascii_lowercase();
-    let has_method_constraint = dl.contains("independent reference")
+    let has_ref = dl.contains("independent reference")
         || dl.contains("reference implementation")
-        || dl.contains("explicit loops")
-        || dl.contains("zero unit coverage");
+        || dl.contains("explicit loops");
+    let bullets = writer_spec_bullets(directive);
+    let has_behavior_list = bullets.len() >= 3
+        && directive.lines().any(|l| {
+            let t = l.trim();
+            t.contains('(') && t.contains(',') && t.contains(')')
+        });
+    let has_method_constraint = has_ref
+        || dl.contains("zero unit coverage")
+        || has_behavior_list;
     if !has_method_constraint {
         return;
     }
-    let spec: String = directive.trim().chars().take(2000).collect();
+    let spec: String = directive.trim().chars().take(6000).collect();
     for n in graph.nodes.values_mut() {
-        let is_writer = n.success_criteria.iter().any(|c| c.trim().starts_with("WRITE_OK:"));
+        let is_writer = n
+            .success_criteria
+            .iter()
+            .any(|c| c.trim().starts_with("WRITE_OK:"));
         if !is_writer {
             continue;
         }
+        let is_code_writer = n
+            .success_criteria
+            .iter()
+            .any(|c| is_code_or_test_write_target(c));
         let nl = n.objective.to_ascii_lowercase();
-        let missing_ref = (dl.contains("independent reference")
-            || dl.contains("reference implementation")
-            || dl.contains("explicit loops"))
+        let missing_ref = has_ref
             && !(nl.contains("independent reference")
                 || nl.contains("reference implementation")
                 || nl.contains("explicit loops"));
-        if missing_ref && !n.objective.contains("DELIVERABLE SPECIFICATION FROM DIRECTIVE") {
-            n.objective
-                .push_str(&format!("\n\nDELIVERABLE SPECIFICATION FROM DIRECTIVE:\n{}", spec));
+        let missing_details = is_code_writer
+            && has_behavior_list
+            && (n.objective.len() * 2 < spec.len()
+                || bullets.iter().any(|b| !n.objective.contains(b.as_str()))
+                || directive.lines().any(|l| {
+                    let t = l.trim();
+                    t.starts_with("- ")
+                        && t.contains('(')
+                        && t.contains(',')
+                        && !n.objective.contains(t)
+                }));
+        let marker = "DELIVERABLE SPECIFICATION FROM DIRECTIVE";
+        if (missing_ref || missing_details) && !n.objective.contains(marker) {
+            n.objective.push_str(&format!("\n\n{}:\n{}", marker, spec));
         }
+    }
+}
+
+#[cfg(test)]
+mod writer_spec_preservation_tests {
+    use super::*;
+
+    #[test]
+    fn compressed_test_writer_gets_full_behavior_checklist() {
+        let json = r#"{
+            "nodes": {
+                "task_2": {
+                    "id": "task_2",
+                    "deps": [],
+                    "required_agent": "CodeAnalyzer",
+                    "objective": "Write tests/test_unit.py with ref math.",
+                    "success_criteria": ["WRITE_OK:tests/test_unit.py"]
+                }
+            }
+        }"#;
+        let dir = concat!(
+            "Write tests/test_unit.py with over 20 unit tests and ",
+            "independent reference implementations:\n",
+            "- AlphaCfg (defaults, custom, validate() errors)\n",
+            "- BetaLayer (forward shape, weight math, dtype check)\n",
+            "- GammaHead (causal mask, gradient flow, zero-len error)\n",
+        );
+        let mut g: TaskGraph = serde_json::from_str(json).unwrap();
+        apply_directive_constraints_to_writers(&mut g, dir);
+        let obj = &g.nodes["task_2"].objective;
+        assert!(obj.contains("DELIVERABLE SPECIFICATION FROM DIRECTIVE"));
+        assert!(obj.contains("validate() errors"));
+        assert!(obj.contains("over 20 unit tests"));
     }
 }
 
@@ -695,6 +798,7 @@ CRITICAL RULE [TERMINAL STEPS]: A directive step that is purely a control-flow o
 CRITICAL RULE [WRITE STEPS ARE NEVER TERMINAL]: Any instruction to write, export, generate, or synthesize a file or report (e.g. "use synthesize_report", "write to X.md", "output a document to Y") IS real work and MUST become its own node with the exact output file path stated in its objective, even when the directive immediately follows it with a halt instruction. Never omit a write/output step.
 CRITICAL RULE [CONDITIONAL REMEDIATION]: Do not create a separate downstream node whose entire purpose is to "fix", "remediate", or "correct" something that a prior diagnostic node has not yet confirmed exists. When a directive says something like "check X, then fix any issues found" or "run tests and correct all errors", scope that as a SINGLE node (e.g. "check X and fix any issues found") rather than splitting diagnosis and remediation into two nodes -- the outcome depends on what the diagnostic step actually discovers, and a separate node presupposes there is necessarily something to fix.
 CRITICAL RULE [EXACT COMMAND PRESERVATION]: When the DIRECTIVE contains a literal shell command -- introduced by phrases such as "Use execute_command to run exactly:", "run this command:", "execute:", or a fenced command block -- the corresponding node's objective MUST embed that exact command verbatim, including every URL, path, SHA, branch name, and flag. NEVER paraphrase a URL or path into prose. The Strategist generates actions from the node objective alone and cannot recover a URL that was paraphrased into "clone the repository". Paraphrasing a factual URL into a description is a data-loss bug, not a style preference. Example: if the DIRECTIVE says `run exactly: git clone https://github.com/Org/Repo.git /apps/repo`, the node objective MUST contain the string `git clone https://github.com/Org/Repo.git /apps/repo` verbatim, not "clone the Org/Repo repository to /apps/repo".
+CRITICAL RULE [TEST & CODE SPECIFICATION PRESERVATION]: When the DIRECTIVE enumerates module symbols, classes, functions, parenthetical behavior checklists, error/exception branches, edge cases, or target test counts for a code or test file to write, the corresponding write node's objective MUST preserve EVERY named symbol, parenthetical behavior list, error condition, and target test count verbatim rather than compressing them to bare symbol names.
 CRITICAL RULE [AUDIT SEARCH USES CHECKED FORM]: When the mission is an audit, analysis, survey, verification, investigation, or report AND does not include a subsequent patch/fix/replace step on the searched code, emit every search criterion as SEARCH_CHECKED_OK:<path>:<term>, not SEARCH_CODE_OK:. A documented no-match is a VALID audit finding (e.g., 'no todo! macros in bins/'). Only use SEARCH_CODE_OK when a later node consumes the match to patch, replace, or rewrite existing code. When in doubt on an audit mission, prefer SEARCH_CHECKED_OK. Do NOT turn abstract prompt nouns or multi-word English topic descriptions (such as 'reliability', 'worker', 'verify complete', 'planner output validation', 'critic verification', or 'mission-status reporting') into mandatory SEARCH_CHECKED_OK criteria—only emit SEARCH_CHECKED_OK for concrete single-token code identifiers, macros, filenames, or literal code substrings (e.g. 'verify_contract', 'validate_success_contracts', 'planner.rs').
 CRITICAL RULE [NO INVENTED IDENTIFIERS]: NEVER guess or invent code symbol names (such as MirrorWorkerClient, MirrorConfig, health_check, dispatch_task, or FooTest) in SEARCH_CODE_OK: or SEARCH_CHECKED_OK: unless that exact identifier appears verbatim in the DIRECTIVE. When the DIRECTIVE describes concepts in prose (e.g. "Locate worker client, configuration, health check... starting with crates/foo.rs"), use READ_OK:<path> on the named files instead of guessing symbol names to search for.\nCRITICAL RULE [CHECKED SEARCH EVIDENCE]: SEARCH_CHECKED_OK:<target-path>:<term> means the specified path/query must be searched successfully. A positive MATCHES result OR the executor's exact 'No code matches found in specified path.' outcome satisfies this criterion. Use SEARCH_CODE_OK when the term MUST be found. Never substitute SEARCH_CHECKED_OK for a positive-match requirement. Preserve the exact target path and query.
 CRITICAL RULE [AUDIT / REPORT NODES — GROUNDING]:
