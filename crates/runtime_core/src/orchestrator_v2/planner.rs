@@ -13,10 +13,16 @@ fn directive_is_read_only(directive: &str) -> bool {
     lower.contains("read-only")
         || lower.contains("read only")
         || lower.contains("readonly")
-        || lower.contains("do not modify")
-        || lower.contains("don't modify")
         || lower.contains("audit only")
         || lower.contains("inspection only")
+        || crate::cortical::read_only_gate::has_unscoped_negated_phrase(
+            &lower,
+            "do not modify",
+        )
+        || crate::cortical::read_only_gate::has_unscoped_negated_phrase(
+            &lower,
+            "don't modify",
+        )
 }
 
 /// For READ-ONLY missions, rewrite a node's SEARCH_CODE_OK: criteria to
@@ -1880,6 +1886,21 @@ Tasks:
                 .expect("command fallback should produce a contract");
 
         assert_eq!(criteria, vec!["CMD_OK"]);
+    }
+
+    #[test]
+    fn scoped_carve_out_directive_is_not_read_only_for_verify_node() {
+        let directive = "Create tests/sample_unit.py. Do not modify any file other than tests/sample_unit.py. Then run pytest.";
+        assert!(!directive_is_read_only(directive));
+        let obj = format!(
+            "Run cd repo && .venv/bin/python -m pytest tests/sample_unit.py -v\n\nROOT DIRECTIVE CONTEXT:\n{}",
+            directive
+        );
+        let c = crate::completion_engine::SubgoalCompletionEngine::infer_contract(
+            "task_3",
+            &obj,
+        );
+        assert!(!c.read_only);
     }
 
     #[test]

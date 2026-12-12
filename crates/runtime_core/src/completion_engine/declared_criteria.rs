@@ -71,10 +71,11 @@ pub(super) fn has_declared_bare_marker(
 
 pub(super) fn detect_read_only(text: &str) -> bool {
     let lower = text.to_lowercase();
-    const PHRASES: &[&str] = &[
-        "read-only",
-        "read only",
-        "audit only",
+    const DIRECT: &[&str] = &["read-only", "read only", "audit only"];
+    if DIRECT.iter().any(|p| lower.contains(p)) {
+        return true;
+    }
+    const NEGATED: &[&str] = &[
         "do not modify any",
         "don't modify any",
         "without modifying any",
@@ -94,7 +95,9 @@ pub(super) fn detect_read_only(text: &str) -> bool {
         "must not be modified",
         "must not modify",
     ];
-    PHRASES.iter().any(|p| lower.contains(p))
+    NEGATED
+        .iter()
+        .any(|p| crate::cortical::read_only_gate::has_unscoped_negated_phrase(&lower, p))
 }
 
 pub(super) fn is_code_or_test_source_path(path: &str) -> bool {
