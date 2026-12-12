@@ -222,3 +222,145 @@ pub fn dispatch_directive(cfg: DaemonConfig, directive: String, tx: UnboundedSen
         let _ = tx.send(event);
     });
 }
+
+pub fn dispatch_self_audit(cfg: DaemonConfig, tx: UnboundedSender<DaemonEvent>) {
+    tokio::spawn(async move {
+        let client = Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap_or_else(|_| Client::new());
+        let res = client
+            .post(format!("{}/api/self-audit", cfg.api_url))
+            .header("Authorization", format!("Bearer {}", cfg.token))
+            .json(&serde_json::json!({ "write_report": true }))
+            .send()
+            .await;
+
+        match res {
+            Ok(resp) if resp.status().is_success() => {
+                if let Ok(v) = resp.json::<Value>().await {
+                    let ep = &v["episode_stats"];
+                    let msg = format!(
+                        "episodes={} completed={} stalled={} vetoed={} stubs={} report={}",
+                        ep["total"].as_u64().unwrap_or(0),
+                        ep["completed"].as_u64().unwrap_or(0),
+                        ep["stalled"].as_u64().unwrap_or(0),
+                        ep["vetoed"].as_u64().unwrap_or(0),
+                        v["semantic_defects"].as_array().map(|a| a.len()).unwrap_or(0),
+                        v["report_path"].as_str().unwrap_or("none")
+                    );
+                    let _ = tx.send(DaemonEvent::LogLine {
+                        tag: "AUDIT".into(),
+                        message: msg,
+                    });
+                    if let Some(clusters) = v["failure_clusters"].as_object() {
+                        let summary: Vec<String> = clusters
+                            .iter()
+                            .map(|(k, val)| format!("{}={}", k, val))
+                            .collect();
+                        if !summary.is_empty() {
+                            let _ = tx.send(DaemonEvent::LogLine {
+                                tag: "AUDIT".into(),
+                                message: format!("clusters: {}", summary.join(" ")),
+                            });
+                        }
+                    }
+                    let _ = tx.send(DaemonEvent::DispatchResult {
+                        ok: true,
+                        message: "Self-audit completed.".into(),
+                    });
+                } else {
+                    let _ = tx.send(DaemonEvent::DispatchResult {
+                        ok: false,
+                        message: "Invalid self-audit JSON response.".into(),
+                    });
+                }
+            }
+            Ok(resp) => {
+                let _ = tx.send(DaemonEvent::DispatchResult {
+                    ok: false,
+                    message: format!("Self-audit rejected ({}).", resp.status()),
+                });
+            }
+            Err(e) => {
+                let _ = tx.send(DaemonEvent::DispatchResult {
+                    ok: false,
+                    message: format!("Daemon unreachable: {}", e),
+                });
+            }
+        }
+    });
+}
+
+pub fn dispatch_adopt_examine(
+    cfg: DaemonConfig,
+    repo: String,
+    focus: String,
+    tx: UnboundedSender<DaemonEvent>,
+) {
+    tokio::spawn(async move {
+        let client = Client::builder()
+            .timeout(Duration::from_secs(60))
+            .build()
+            .unwrap_or_else(|_| Client::new());
+        let res = client
+            .post(format!("{}/api/adopt/examine", cfg.api_url))
+            .header("Authorization", format!("Bearer {}", cfg.token))
+            .json(&serde_json::json!({
+                "repo": repo,
+                "focus": focus,
+                "write_report": true,
+                "dispatch": false
+            }))
+            .send()
+            .await;
+
+        match res {
+            Ok(resp) if resp.status().is_success() => {
+                if let Ok(v) = resp.json::<Value>().await {
+                    let msg = format!(
+                        "repo={} files={} rs={} py={} symbols={} report={}",
+                        v["repo_name"].as_str().unwrap_or("?"),
+                        v["files_scanned"].as_u64().unwrap_or(0),
+                        v["rust_files"].as_u64().unwrap_or(0),
+                        v["python_files"].as_u64().unwrap_or(0),
+                        v["top_symbols"].as_array().map(|a| a.len()).unwrap_or(0),
+                        v["report_path"].as_str().unwrap_or("none")
+                    );
+                    let _ = tx.send(DaemonEvent::LogLine {
+                        tag: "ADOPT".into(),
+                        message: msg,
+                    });
+                    if let Some(dir) = v["recommended_directive"].as_str() {
+                        let _ = tx.send(DaemonEvent::LogLine {
+                            tag: "ADOPT".into(),
+                            message: format!("directive: {}", dir),
+                        });
+                    }
+                    let _ = tx.send(DaemonEvent::DispatchResult {
+                        ok: true,
+                        message: "External repo analysis ready.".into(),
+                    });
+                } else {
+                    let _ = tx.send(DaemonEvent::DispatchResult {
+                        ok: false,
+                        message: "Invalid adopt JSON response.".into(),
+                    });
+                }
+            }
+            Ok(resp) => {
+                let err_txt = resp.text().await.unwrap_or_default();
+                let _ = tx.send(DaemonEvent::DispatchResult {
+                    ok: false,
+                    message: format!("Adopt failed: {}", err_txt),
+                });
+            }
+            Err(e) => {
+                let _ = tx.send(DaemonEvent::DispatchResult {
+                    ok: false,
+                    message: format!("Daemon unreachable: {}", e),
+                });
+            }
+        }
+    });
+}

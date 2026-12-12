@@ -714,7 +714,13 @@ impl CorticalLoop {
                 }
                 let joined_failures = failures.join(" | ");
                 let inspect_hint = if joined_failures.contains("pytest check failed:") {
-                    " Fix failing tests directly via `patch_function` (preferred AST surgery) or `diff_patch` using the source already read. Only inspect an UNREAD defining module via `read_file` / `search_code` if pytest failed with ImportError, ModuleNotFoundError, or AttributeError on an unread symbol."
+                    if joined_failures.matches("NameError: name '").count() >= 2
+                        || joined_failures.contains("ImportError:")
+                    {
+                        " Multiple tests failed due to a missing top-level import (`NameError`/`ImportError`). Fix the TOP-LEVEL import block (lines 1-45) ONCE using `diff_patch` instead of patching individual test functions."
+                    } else {
+                        " Fix failing tests directly via `patch_function` (preferred AST surgery) or `diff_patch` using the source already read. Only inspect an UNREAD defining module via `read_file` / `search_code` if pytest failed with ImportError, ModuleNotFoundError, or AttributeError on an unread symbol."
+                    }
                 } else {
                     ""
                 };
@@ -844,6 +850,7 @@ impl CorticalLoop {
                         session.local_evidence.push('\n');
                     }
                 }
+                let made_progress;
                 {
                     fn failing_sites(s: &str) -> Vec<(String, String, String)> {
                         let mut out: Vec<(String, String, String)> = Vec::new();
@@ -968,6 +975,9 @@ impl CorticalLoop {
                         collapsed.push('\n');
                     }
                     session.local_evidence = collapsed;
+                    made_progress = !before_failing.is_empty()
+                        && (now_failing.len() < before_failing.len()
+                            || before_failing.iter().any(|b| !now_failing.contains(b)));
                     if !before_failing.is_empty() {
                         let fixed: Vec<String> = before_failing
                             .iter()
@@ -1032,9 +1042,17 @@ impl CorticalLoop {
                             sites_txt
                                 .push_str(&format!("- {} @ {} :: {} [{}]\n", name, loc, err, tag));
                         }
+                        if made_progress {
+                            session.local_evidence.push_str(&format!(
+                                "[CONFORMANCE_PROGRESS_STEP] fixed={}; before={}; now={}\n",
+                                fixed.len(),
+                                before_failing.len(),
+                                now_failing.len()
+                            ));
+                        }
                         session.local_evidence.push_str(&format!(
-                            "[CONFORMANCE_PROGRESS] fixed since: {}; newly broken: {}. Fix ONLY the failing assertions listed below (the first failing assertion of each test); do not re-edit lines that now pass.\n{}",
-                            show(&fixed), show(&broken), sites_txt
+                            "[CONFORMANCE_PROGRESS] fixed since: {}; newly broken: {}; failing now: {}. Fix ONLY the failing assertions listed below (the first failing assertion of each test); do not re-edit lines that now pass.\n{}",
+                            show(&fixed), show(&broken), show(&now_failing), sites_txt
                         ));
                     }
                 }
@@ -1054,31 +1072,59 @@ impl CorticalLoop {
                 }
                 session.local_evidence.push_str(&message);
                 session.local_evidence.push('\n');
-                // LEARNING LOOP: record this failure once per conformance fail
-                {
-                    let strat_label = format!("write_file:conformance_failed");
-                    let _ = crate::episodic::record_outcome(
+                // LEARNING LOOP: record genuine non-progress stalls under the real strategy
+                if !made_progress {
+                    let strat_label = if latest_evidence.contains("[PATCH_FUNCTION_OK]")
+                        || latest_evidence.contains("[PATCH_IDEMPOTENT_OK]")
+                    {
+                        "patch_function"
+                    } else if latest_evidence.contains("[DIFF_PATCH_OK]") {
+                        "diff_patch"
+                    } else if latest_evidence.contains("[REPLACE_LINES_OK]") {
+                        "replace_lines"
+                    } else {
+                        "write_file"
+                    };
+                    let conds: Vec<String> = session
+                        .contract
+                        .conditions
+                        .iter()
+                        .map(|c| format!("{:?}", c))
+                        .collect();
+                    crate::episodic::record_outcome_with_signature(
                         &self.client,
                         "http://127.0.0.1:9380/v1/embeddings",
                         &session.contract.objective,
-                        &strat_label,
+                        &conds,
+                        strat_label,
                         crate::episodic::EpisodeOutcome::Stalled,
                         "cortical_loop",
                     )
                     .await;
                 }
-                let conformance_fails = session
-                    .local_evidence
-                    .lines()
-                    .filter(|l| {
-                        l.starts_with("[WRITE_CONFORMANCE_FAILED]")
-                            || l.starts_with("[PRIOR_CONFORMANCE_FAILED]")
+                let ev_lines: Vec<&str> = session.local_evidence.lines().collect();
+                let last_progress_idx = ev_lines
+                    .iter()
+                    .rposition(|l| {
+                        let t = l.trim_start();
+                        t.starts_with("[CONFORMANCE_PROGRESS_STEP]")
+                            || t.starts_with("[CODER_RECOVERY]")
+                            || t.starts_with("[CONFORMANCE_PASSED]")
                     })
-                    .count();
+                    .map(|idx| idx + 1)
+                    .unwrap_or(0);
+                let is_fail_line = |l: &&str| {
+                    l.starts_with("[WRITE_CONFORMANCE_FAILED]")
+                        || l.starts_with("[PRIOR_CONFORMANCE_FAILED]")
+                };
+                let stalled_conformance_fails =
+                    ev_lines[last_progress_idx..].iter().filter(|l| is_fail_line(l)).count();
+                let total_conformance_fails =
+                    ev_lines.iter().filter(|l| is_fail_line(l)).count();
 
-                if conformance_fails >= 20 {
+                if stalled_conformance_fails >= 15 || total_conformance_fails >= 40 {
                     session.local_evidence.push_str(
-                        "[WRITE_CONFORMANCE_TERMINAL] Could not produce a conforming file after 20 attempts. No WRITE_OK or completion claim is authorized.\n",
+                        "[WRITE_CONFORMANCE_TERMINAL] Could not produce a conforming file after sustained non-progress attempts. No WRITE_OK or completion claim is authorized.\n",
                     );
                     return Ok(CortexState::Fail {
                         belief: 0.0,
@@ -1158,6 +1204,31 @@ impl CorticalLoop {
                     py_paths.join(", "),
                     next_instruction
                 ));
+                let conds: Vec<String> = session
+                    .contract
+                    .conditions
+                    .iter()
+                    .map(|c| format!("{:?}", c))
+                    .collect();
+                let pass_strat = if latest_evidence.contains("[PATCH_FUNCTION_OK]") {
+                    "patch_function"
+                } else if latest_evidence.contains("[DIFF_PATCH_OK]") {
+                    "diff_patch"
+                } else if latest_evidence.contains("[REPLACE_LINES_OK]") {
+                    "replace_lines"
+                } else {
+                    "write_file"
+                };
+                crate::episodic::record_outcome_with_signature(
+                    &self.client,
+                    "http://127.0.0.1:9380/v1/embeddings",
+                    &session.contract.objective,
+                    &conds,
+                    pass_strat,
+                    crate::episodic::EpisodeOutcome::Completed,
+                    "cortical_loop",
+                )
+                .await;
             }
         }
 
@@ -1331,11 +1402,28 @@ fn summarize_conf_reason(details: &str) -> String {
     let mut failed_test: Option<String> = None;
     let mut assertion_or_err: Option<String> = None;
     let mut tb_loc: Option<String> = None;
+    let mut saw_header_block = false;
 
     for raw in details.lines() {
         let t = raw.trim();
         if t.is_empty() {
             continue;
+        }
+        if t.len() > 6 && t.starts_with("___") && t.ends_with("___") {
+            if saw_header_block {
+                break;
+            }
+            saw_header_block = true;
+            if failed_test.is_none() {
+                failed_test = Some(format!("FAILED {}", t.trim_matches('_').trim()));
+            }
+            continue;
+        }
+        if t.starts_with("===") && (t.contains("short test summary") || assertion_or_err.is_some()) {
+            break;
+        }
+        if failed_test.is_some() && assertion_or_err.is_some() && t.starts_with("FAILED ") {
+            break;
         }
         if failed_test.is_none() {
             if let Some(fpos) = t.find("FAILED ") {

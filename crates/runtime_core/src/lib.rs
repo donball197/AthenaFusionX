@@ -110,5 +110,6 @@ pub mod episodic;
 pub mod journal;
 
 pub mod autofix;
+pub mod self_evolution;
 #[cfg(test)]
 mod report_readonly_dryrun;

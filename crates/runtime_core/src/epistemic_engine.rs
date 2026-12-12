@@ -11,10 +11,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::time::Duration;
 
+fn default_critic_approved() -> bool {
+    true
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CriticResponse {
     pub critique: String,
     pub confidence_modifier: f32,
+    #[serde(default = "default_critic_approved")]
+    pub approved: bool,
 }
 
 pub struct EpistemicEngine;
@@ -287,15 +293,23 @@ impl EpistemicEngine {
                                 p["messages"][0]["content"] = serde_json::json!(msg);
                             }
                         }
-                        // Reasoning control for NVIDIA NIM & Poolside: keep thinking off
-                        // (clear_thinking/enable_thinking=false; poolside uses reasoning_effort="none").
+                        // Reasoning control for NVIDIA NIM & Poolside
                         if !strip_reasoning_params && resolved.provider_name == "nvidia" {
                             if ep_lower.starts_with("z-ai/") {
                                 p["reasoning_effort"] = serde_json::json!("low");
+                            } else if ep_lower.starts_with("minimaxai/") {
+                                p["reasoning_effort"] = serde_json::json!("high");
+                            } else if ep_lower.contains("minimax") {
+                                // Thinking is always on for Minimax; only control depth
+                                p["reasoning_effort"] = serde_json::json!("high");
+                            } else if ep_lower.starts_with("poolside/") {
+                                p["reasoning_effort"] = serde_json::json!("none");
+                                p["chat_template_kwargs"] = serde_json::json!({
+                                    "enable_thinking": false,
+                                    "clear_thinking": true,
+                                    "thinking": false
+                                });
                             } else {
-                                if ep_lower.starts_with("poolside/") {
-                                    p["reasoning_effort"] = serde_json::json!("none");
-                                }
                                 p["chat_template_kwargs"] = serde_json::json!({
                                     "enable_thinking": false,
                                     "clear_thinking": true,
@@ -974,6 +988,19 @@ impl EpistemicEngine {
         problem: &str,
         world_context: &str,
     ) -> Result<Vec<String>> {
+        Self::generate_hypotheses_with_signature(
+            client, api_key, problem, world_context, "",
+        )
+        .await
+    }
+
+    pub async fn generate_hypotheses_with_signature(
+        client: &Client,
+        api_key: &str,
+        problem: &str,
+        world_context: &str,
+        contract_signature: &str,
+    ) -> Result<Vec<String>> {
         // DETERMINISTIC-COMPILER SCOPING:
         //
         // task_manager.rs embeds the complete original directive under
@@ -1105,7 +1132,7 @@ impl EpistemicEngine {
             client,
             "http://127.0.0.1:9380/v1/embeddings",
             scoped_problem,
-            "",
+            contract_signature,
             &crate::episodic::load_corpus(),
             3,
         )
@@ -1769,7 +1796,7 @@ or performance metric, you MUST check the EVIDENCE HISTORY. If there is no
 explicit [Measured] execution log proving the claim, you MUST VETO the proposal.
 CRITICAL RULE 6 [CLAIM CHECK]: PAIRING-EVIDENCE-EXT: Pairing evidence also includes (a) the stdout/stderr text inside a successful [CMD_OK] block, such as grep/rg match lists, file listings and cargo warning text; (b) any [SEARCH_CODE_OK] or [SEARCH_CHECKED_OK] block, where the exact line `No code matches found in specified path.` proves that query is absent from that path; and (c) the content shown in ACTION TAKEN. A claim is verified when its quoted file, line number, symbol or count appears in one of these. A claim whose specifics appear nowhere in EVIDENCE is still unverified and must fail. Lines marked TRUNCATED mean output was cut: do not fail a claim only because the visible excerpt is incomplete when the visible part is consistent with it. When the PROPOSED ACTION is a halt on an analysis or audit objective, verify every claimed behavior against the actual source text in EVIDENCE HISTORY before approving. Quote the exact source lines that support or contradict each numbered claim in the critique. If a claim cannot be paired with source lines, or if the source shows different behavior than claimed, VETO with a negative confidence_modifier and name the contradicted claim.
 CRITICAL RULE 7 [NO-DEFECT HALTS]: When the PROPOSED ACTION is a halt that reports NO defect on an audit whose directive says a defect may be reported only if the source establishes a violated contract, you may veto it ONLY by supplying a concrete counterexample: specific argument values for the function, and the exact sequence of branches the code takes for them, ending in the incorrect result. Walk the early returns and guards in order, since an earlier return can make a later branch unreachable for those inputs. A code comment is not a contract and cannot by itself establish a violation. If you cannot supply such a counterexample, approve the halt.
-OUTPUT ONLY VALID JSON: {{"critique": "", "confidence_modifier": <float from
+OUTPUT ONLY VALID JSON: {{"approved": <true|false>, "critique": "", "confidence_modifier": <float from
 -0.5 to 0.5>}}"#,
             preamble = CRITIC_GROUNDING_PREAMBLE,
             mission = mission,
@@ -1799,8 +1826,9 @@ OUTPUT ONLY VALID JSON: {{"critique": "", "confidence_modifier": <float from
         let parsed_val: serde_json::Value = match serde_json::from_str(json_str) {
             Ok(val) => val,
             Err(_) => serde_json::json!({
+                "approved": false,
                 "critique": clean_text.trim(),
-                "confidence_modifier": 0.0
+                "confidence_modifier": -0.30
             }),
         };
 
@@ -1821,7 +1849,12 @@ OUTPUT ONLY VALID JSON: {{"critique": "", "confidence_modifier": <float from
             })
             .unwrap_or(0.0);
 
-        Ok(CriticResponse { critique, confidence_modifier })
+        let approved = parsed_val
+            .get("approved")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(confidence_modifier > -0.25);
+
+        Ok(CriticResponse { critique, confidence_modifier, approved })
     }
 
     fn env_model_cascade(env_keys: &[&str], defaults: Vec<String>) -> Vec<String> {
@@ -1999,7 +2032,11 @@ OUTPUT ONLY VALID JSON:
             })
             .unwrap_or(0.0);
 
-        Ok(CriticResponse { critique, confidence_modifier })
+        Ok(CriticResponse {
+            critique,
+            confidence_modifier,
+            approved: confidence_modifier >= 0.0,
+        })
     }
 
     pub async fn verify_outcome(

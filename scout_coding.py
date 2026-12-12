@@ -54,8 +54,8 @@ MODELS = [
 ]
 
 def _strip_think_and_fences(code: str) -> str:
-    clean = re.sub(r"\uff1f\uff1f\uff1f.*?\uff1f\uff1f\uff1f", "", code, flags=re.DOTALL).strip()
-    clean = re.sub(r"\uff1f\uff1f\uff1f.*?\uff1f\uff1f\uff1f", "", code, flags=re.DOTALL).strip()
+    clean = re.sub(r"<think(?:ing)?>.*?</think(?:ing)?>", "", code, flags=re.DOTALL | re.IGNORECASE).strip()
+    clean = re.sub(r"^.*?</think(?:ing)?>", "", clean, flags=re.DOTALL | re.IGNORECASE).strip()
     clean = re.sub(r"^```(?:python)?\s*\n?", "", clean)
     clean = re.sub(r"\n?```\s*$", "", clean)
     return clean.strip()
@@ -215,54 +215,78 @@ def get_api_key(provider):
         return NVIDIA_KEY
     return ""
 
-def run_challenge(provider, model_id, endpoint, challenge):
-    api_key = get_api_key(provider)
-    payload = json.dumps({
+def _payload_variants(provider, model_id, prompt):
+    base = {
         "model": model_id,
-        "messages": [{"role": "user", "content": challenge["prompt"]}],
+        "messages": [{"role": "user", "content": prompt}],
         "max_tokens": 8192,
         "temperature": 0.1,
-    }).encode("utf-8")
-    req = urllib.request.Request(
-        endpoint, data=payload,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}" if api_key else "",
-        },
-    )
+    }
+    if provider == "nvidia":
+        return [
+            {**base, "chat_template_kwargs": {"enable_thinking": False, "clear_thinking": True}},
+            {**base, "chat_template_kwargs": {"thinking": False}},
+            {**base, "reasoning_effort": "low"},
+            base,
+        ]
+    return [
+        {**base, "reasoning_effort": "low"},
+        base,
+    ]
+
+def run_challenge(provider, model_id, endpoint, challenge):
+    api_key = get_api_key(provider)
     t0 = time.time()
-    try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            content = data["choices"][0]["message"].get("content") or ""
-            content = _strip_think_and_fences(content)
-            latency = int((time.time() - t0) * 1000)
-            results = {}
-            for check_name, check_fn in challenge["checks"]:
-                try:
-                    results[check_name] = bool(check_fn(content))
-                except Exception:
-                    results[check_name] = False
-            score = sum(results.values()) / len(results)
-            return {
-                "model": model_id,
-                "challenge": challenge["name"],
-                "score": score,
-                "checks": results,
-                "latency": latency,
-                "ok": True,
-                "content_len": len(content),
-            }
-    except Exception as e:
-        return {
-            "model": model_id,
-            "challenge": challenge["name"],
-            "score": 0.0,
-            "checks": {},
-            "latency": int((time.time() - t0) * 1000),
-            "ok": False,
-            "error": str(e),
-        }
+    last_err = ""
+    for body in _payload_variants(provider, model_id, challenge["prompt"]):
+        payload = json.dumps(body).encode("utf-8")
+        req = urllib.request.Request(
+            endpoint, data=payload,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {api_key}" if api_key else "",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                content = data["choices"][0]["message"].get("content") or ""
+                content = _strip_think_and_fences(content)
+                latency = int((time.time() - t0) * 1000)
+                results = {}
+                for check_name, check_fn in challenge["checks"]:
+                    try:
+                        results[check_name] = bool(check_fn(content))
+                    except Exception:
+                        results[check_name] = False
+                score = sum(results.values()) / len(results)
+                return {
+                    "model": model_id,
+                    "challenge": challenge["name"],
+                    "score": score,
+                    "checks": results,
+                    "latency": latency,
+                    "ok": True,
+                    "content_len": len(content),
+                }
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", "replace")[:180].replace("\n", " ")
+            last_err = f"HTTP {e.code}: {err_body}"
+            if e.code in (400, 422):
+                continue
+            break
+        except Exception as e:
+            last_err = str(e)
+            break
+    return {
+        "model": model_id,
+        "challenge": challenge["name"],
+        "score": 0.0,
+        "checks": {},
+        "latency": int((time.time() - t0) * 1000),
+        "ok": False,
+        "error": last_err,
+    }
 
 def main():
     CYAN = "\033[1;36m"
@@ -305,7 +329,8 @@ def main():
             else:
                 status = f"\033[1;31mFAIL{NC}"
             score_str = f"{r['score']:.0%}" if r["ok"] else "ERR"
-            print(f"  [{done}/{total}] {status} {model_id:<45} {ch_name:<25} {score_str}  ({r['latency']}ms)")
+            err_note = f"  [{r.get('error', '')[:90]}]" if not r["ok"] else ""
+            print(f"  [{done}/{total}] {status} {model_id:<45} {ch_name:<25} {score_str}  ({r['latency']}ms){err_note}")
 
     print(f"\n{CYAN}{'='*70}{NC}")
     print(f"{BOLD}>> CODING ABILITY RANKING{NC}")

@@ -181,9 +181,52 @@ impl DiffEngine {
     }
 }
 
+/// Strip `  37 | ` line-number gutters copied from file views. Only applies
+/// when every non-blank line carries one, so ordinary code is never altered.
+pub fn strip_view_prefixes(text: &str) -> String {
+    fn gutter_len(line: &str) -> Option<usize> {
+        let t = line.trim_start();
+        let digits = t.chars().take_while(|c| c.is_ascii_digit()).count();
+        if digits == 0 {
+            return None;
+        }
+        let rest = &t[digits..];
+        let rest_trim = rest.trim_start_matches(' ');
+        if !rest_trim.starts_with('|') {
+            return None;
+        }
+        let consumed = (line.len() - t.len()) + digits + (rest.len() - rest_trim.len()) + 1;
+        let extra = if line[consumed..].starts_with(' ') { 1 } else { 0 };
+        Some(consumed + extra)
+    }
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut non_blank = lines.iter().filter(|l| !l.trim().is_empty()).peekable();
+    if non_blank.peek().is_none() || !non_blank.all(|l| gutter_len(l).is_some()) {
+        return text.to_string();
+    }
+    lines
+        .iter()
+        .map(|l| match gutter_len(l) {
+            Some(n) => l[n..].to_string(),
+            None => (*l).to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::DiffEngine;
+    use super::{strip_view_prefixes, DiffEngine};
+
+    #[test]
+    fn strips_view_gutter_only_when_every_line_has_one() {
+        let g = "  37 | )\n  38 | \n  39 | def f():";
+        assert_eq!(strip_view_prefixes(g), ")\n\ndef f():");
+        let plain = "x = 1 | 2\ny = 3";
+        assert_eq!(strip_view_prefixes(plain), plain);
+        let mixed = "  37 | )\ny = 3";
+        assert_eq!(strip_view_prefixes(mixed), mixed);
+    }
 
     #[test]
     fn matches_across_interior_blank_line_with_indent_drift() {

@@ -67,11 +67,21 @@ impl CorticalLoop {
                         .to_string(),
                 );
                 session.budget.record_call();
-                if let Ok(hyps) = EpistemicEngine::generate_hypotheses(
+                let sig_conds: Vec<String> = session
+                    .contract
+                    .conditions
+                    .iter()
+                    .map(|c| format!("{:?}", c))
+                    .collect();
+                let contract_sig = crate::episodic::contract_signature(
+                    &sig_conds,
+                );
+                if let Ok(hyps) = EpistemicEngine::generate_hypotheses_with_signature(
                     &self.client,
                     &self.api_key,
                     mission,
                     world_context,
+                    &contract_sig,
                 )
                 .await
                 {
@@ -1088,12 +1098,17 @@ impl CorticalLoop {
                                 let t = l.trim_start();
                                 t.starts_with("[CODER_RECOVERY]")
                                     || t.starts_with("[CONFORMANCE_PASSED]")
+                                    || t.starts_with("[CONFORMANCE_PROGRESS_STEP]")
                             })
                             .map(|idx| idx + 1)
                             .unwrap_or(0);
                         let fails = lines[last_reset..]
                             .iter()
-                            .filter(|l| l.trim_start().starts_with("[WRITE_CONFORMANCE_FAILED]"))
+                            .filter(|l| {
+                                let t = l.trim_start();
+                                t.starts_with("[WRITE_CONFORMANCE_FAILED]")
+                                    || t.starts_with("[PRIOR_CONFORMANCE_FAILED]")
+                            })
                             .count();
                         let recoveries = lines
                             .iter()
@@ -1104,7 +1119,7 @@ impl CorticalLoop {
                     let conformance_stalled = target_path.ends_with(".py")
                         && pytest_failure_unresolved
                         && conformance_fails_since_recovery >= 3
-                        && coder_recovery_count_early < 2;
+                        && coder_recovery_count_early < 3;
                     if stuck_forced_reread_target.is_some() {
                         // Keep the forced read_file:<path> active until [READ_OK] lands.
                     } else if conformance_stalled {
@@ -1132,7 +1147,17 @@ impl CorticalLoop {
                             violation_count, vetoes_since_progress, target_path
                         ));
                     } else {
-                        let next_strategy = if ast_test_repair_enabled()
+                        let multi_name_or_import_fault = cleaned_ev
+                            .rfind("[WRITE_CONFORMANCE_FAILED]")
+                            .is_some_and(|pos| {
+                                let tail = &cleaned_ev[pos..];
+                                tail.matches("E   NameError: name '").count() >= 2
+                                    || tail.contains("ImportError:")
+                                    || tail.contains("cannot import name ")
+                            });
+                        let next_strategy = if multi_name_or_import_fault {
+                            format!("surgical_edit:{}", target_path)
+                        } else if ast_test_repair_enabled()
                             && pytest_failure_unresolved
                             && slice_attached
                             && !cleaned_ev
@@ -1171,8 +1196,68 @@ impl CorticalLoop {
             }
         }
 
-        // Keep surgical_edit active across incremental conformance fixes; genuine
-        // stalls are already handled by DEADLOCK BREAKER + CODER RECOVERY above.
+        let stalled_unlock = active_strategy
+            .strip_prefix("patch_function:")
+            .and_then(|r| r.rsplit_once(':'))
+            .and_then(|(tp, fn_name)| {
+                let f = fn_name.trim();
+                let stalled = stalled_python_repair_symbols(
+                    &session.local_evidence, Some(tp),
+                );
+                stalled.contains(f).then(|| {
+                    (tp.to_string(), f.to_string())
+                })
+            });
+        if let Some((tp, f)) = stalled_unlock {
+            active_strategy = format!("surgical_edit:{}", tp);
+            self.log(format!(
+                "\x1b[1;33m>> [DEADLOCK BREAKER]\x1b[0m stalled `{}`; unlocking to `{}`.",
+                f, active_strategy
+            ));
+        }
+        {
+            let clean_ev = strip_read_bodies_for_markers(
+                &session.local_evidence,
+            );
+            let lines: Vec<&str> = clean_ev.lines().collect();
+            let last_ok = lines
+                .iter()
+                .rposition(|l| {
+                    let t = l.trim_start();
+                    t.starts_with("[WRITE_OK]")
+                        || t.starts_with("[REPLACE_LINES_OK]")
+                        || t.starts_with("[DIFF_PATCH_OK]")
+                        || t.starts_with("[PATCH_FUNCTION_OK]")
+                        || t.starts_with("[CMD_OK]")
+                        || t.starts_with("[CODER_RECOVERY]")
+                })
+                .unwrap_or(0);
+            let since_ok = lines[last_ok..].join("\n");
+            let v_count = strategy_violation_count(&since_ok);
+            if v_count >= 3 && !active_strategy.is_empty() {
+                if let Some(rest) = active_strategy.strip_prefix(
+                    "patch_function:",
+                ) {
+                    if let Some((tp, _)) = rest.rsplit_once(':') {
+                        active_strategy = format!(
+                            "surgical_edit:{}", tp,
+                        );
+                    } else {
+                        active_strategy.clear();
+                    }
+                } else {
+                    active_strategy.clear();
+                }
+                self.log(format!(
+                    concat!(
+                        "\x1b[1;33m>> [DEADLOCK BREAKER]\x1b[0m ",
+                        "{} strategy violations since progress; ",
+                        "new strategy=`{}`",
+                    ),
+                    v_count, active_strategy
+                ));
+            }
+        }
 
         let patch_function_strategy = active_strategy.starts_with("patch_function:");
 
@@ -3282,7 +3367,28 @@ impl CorticalLoop {
                 raw.len(),
                 raw.chars().take(200).collect::<String>().replace('\n', "\\n")
             ));
-            let code = strip_code_fences(&raw);
+            let code = {
+                let stripped = strip_code_fences(&raw);
+                let mut ls: Vec<&str> = stripped.lines().collect();
+                while let Some(last) = ls.last().copied() {
+                    let c = last
+                        .trim()
+                        .trim_matches(|ch: char| matches!(ch, '\u{2060}' | '\u{FEFF}' | '\u{200B}'));
+                    if c.is_empty()
+                        || c == "[EOF]"
+                        || c.eq_ignore_ascii_case("eof")
+                        || c == "<|eof|>"
+                        || c == "<|endoftext|>"
+                    {
+                        ls.pop();
+                    } else {
+                        break;
+                    }
+                }
+                let mut s = ls.join("\n");
+                s.push('\n');
+                s
+            };
             let mut defects = crate::cortical::python_conformance::python_conformance_defects(
                 &session.contract.objective,
                 path,
@@ -3731,9 +3837,29 @@ pub(crate) fn stalled_python_repair_symbols(
     let clean = strip_read_bodies_for_markers(evidence);
     let mut stalled = std::collections::HashSet::<String>::new();
     let mut recent_mutated_fn: Option<String> = None;
+    let mut last_conf_reason: Option<String> = None;
 
     for line in clean.lines() {
         let t = line.trim();
+        if let Some(rest) = t.strip_prefix("[CONF_STATE_REASON:") {
+            let trimmed = rest.trim_end_matches(']');
+            let parts: Vec<&str> = trimmed.splitn(3, ':').collect();
+            if parts.len() == 3 {
+                let (p, _hash, reason) = (parts[0], parts[1], parts[2]);
+                let matches_target = target_path.is_none_or(|tp| {
+                    path_matches_python_target(p, Some(tp)) || tp.trim() == p.trim()
+                });
+                if matches_target && !reason.is_empty() {
+                    if let Some(prev) = &last_conf_reason {
+                        if prev != reason {
+                            stalled.clear();
+                        }
+                    }
+                    last_conf_reason = Some(reason.to_string());
+                }
+            }
+            continue;
+        }
         if let Some(rest) = t.strip_prefix("[CONFORMANCE_EDIT_NOTE]") {
             let note_path = rest.split('`').nth(1).unwrap_or("").trim();
             let matches_target = note_path.is_empty()

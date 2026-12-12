@@ -408,11 +408,19 @@ impl CorticalLoop {
 
         self.log("\x1b[36m>> [CORTEX] Generating competing strategies...\x1b[0m".to_string());
         session.budget.record_call();
-        let hypotheses = EpistemicEngine::generate_hypotheses(
+        let sig_conds: Vec<String> = session
+            .contract
+            .conditions
+            .iter()
+            .map(|c| format!("{:?}", c))
+            .collect();
+        let contract_sig = crate::episodic::contract_signature(&sig_conds);
+        let hypotheses = EpistemicEngine::generate_hypotheses_with_signature(
             &self.client,
             &self.api_key,
             mission,
             &world_context,
+            &contract_sig,
         )
         .await?;
         // FILTER: drop hypotheses that re-read files already fully read
@@ -556,6 +564,28 @@ impl CorticalLoop {
                         record_hash: String::new(),
                     });
 
+                    let strat_label = crate::episodic::canonical_strategy_label(
+                        &session.graph.content_of(best_node.id),
+                        &session.local_evidence,
+                    );
+                    if !strat_label.is_empty() {
+                        let conds: Vec<String> = session
+                            .contract
+                            .conditions
+                            .iter()
+                            .map(|c| format!("{:?}", c))
+                            .collect();
+                        crate::episodic::record_outcome_with_signature(
+                            &self.client,
+                            "http://127.0.0.1:9380/v1/embeddings",
+                            &session.contract.objective,
+                            &conds,
+                            &strat_label,
+                            crate::episodic::EpisodeOutcome::Completed,
+                            &format!("{:?}", best_node.id),
+                        )
+                        .await;
+                    }
                     return Ok(CortexOutcome::CompletionProposed {
                         belief: current_belief.max(0.95),
                         evidence: session.collect_evidence(best_node.id),

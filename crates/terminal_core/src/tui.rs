@@ -819,7 +819,35 @@ impl App {
         if cmd == "/help" {
             self.push_cortex_log(
                 "HELP",
-                "Commands: /clear | /shell <cmd> | /vitals | any mission prompt -> POST /api/task",
+                "Commands: /clear | /vitals | /audit | /adopt <repo> [focus] | /shell <cmd> | prompt -> /api/task",
+            );
+            return;
+        }
+        if cmd == "/audit" {
+            self.push_cortex_log("AUDIT", "Running workspace self-audit...");
+            self.status_notice = "Running self-audit...".into();
+            crate::daemon_client::dispatch_self_audit(
+                self.daemon_cfg.clone(),
+                self.daemon_tx.clone(),
+            );
+            return;
+        }
+        if cmd == "/adopt" || cmd.starts_with("/adopt ") {
+            let rest = cmd.strip_prefix("/adopt").unwrap_or("").trim();
+            let mut parts = rest.splitn(2, char::is_whitespace);
+            let repo = parts.next().unwrap_or("").trim().to_string();
+            let focus = parts.next().unwrap_or("").trim().to_string();
+            if repo.is_empty() {
+                self.push_cortex_log("HELP", "Usage: /adopt <local_path_or_https_url> [focus]");
+                return;
+            }
+            self.push_cortex_log("ADOPT", &format!("Examining repo '{}'...", repo));
+            self.status_notice = format!("Examining {}...", repo);
+            crate::daemon_client::dispatch_adopt_examine(
+                self.daemon_cfg.clone(),
+                repo,
+                focus,
+                self.daemon_tx.clone(),
             );
             return;
         }

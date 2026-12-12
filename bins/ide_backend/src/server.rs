@@ -94,6 +94,140 @@ async fn metrics_handler() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/plain")], text)
 }
 
+#[derive(Deserialize, Default)]
+pub struct SelfAuditReq {
+    #[serde(default)]
+    pub write_report: Option<bool>,
+}
+
+#[derive(Deserialize)]
+pub struct AdoptExamineReq {
+    pub repo: String,
+    #[serde(default)]
+    pub focus: Option<String>,
+    #[serde(default)]
+    pub write_report: Option<bool>,
+    #[serde(default)]
+    pub dispatch: Option<bool>,
+}
+
+pub async fn self_audit_handler(
+    State(state): State<Arc<AppState>>,
+    body: axum::body::Bytes,
+) -> impl IntoResponse {
+    let req: SelfAuditReq = serde_json::from_slice(&body).unwrap_or_default();
+    let write_report = req.write_report.unwrap_or(true);
+    let root = state.workspace_root.clone();
+    match tokio::task::spawn_blocking(move || {
+        nexus_runtime_core::self_evolution::audit_mission_diagnostics(&root, write_report)
+    })
+    .await
+    {
+        Ok(Ok(rep)) => {
+            let summary = format!(
+                "[SELF_AUDIT] clusters={} episodes={} stubs={} report={}",
+                rep.failure_clusters.len(),
+                rep.episode_stats.total,
+                rep.semantic_defects.len(),
+                rep.report_path.as_deref().unwrap_or("none")
+            );
+            let _ = state.tx.send(
+                serde_json::json!({ "type": "LOG_EVENT", "payload": summary }).to_string(),
+            );
+            (StatusCode::OK, Json(json!(rep))).into_response()
+        }
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn adopt_examine_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<AdoptExamineReq>,
+) -> impl IntoResponse {
+    let root = state.workspace_root.clone();
+    let repo = req.repo.clone();
+    let focus = req.focus.clone().unwrap_or_default();
+    let write_report = req.write_report.unwrap_or(true);
+    let should_dispatch = req.dispatch.unwrap_or(false);
+
+    match tokio::task::spawn_blocking(move || {
+        nexus_runtime_core::self_evolution::examine_external_repo(
+            &repo,
+            &focus,
+            &root,
+            write_report,
+        )
+    })
+    .await
+    {
+        Ok(Ok(rep)) => {
+            let summary = format!(
+                "[ADOPT] repo={} files={} symbols={} report={}",
+                rep.repo_name,
+                rep.files_scanned,
+                rep.top_symbols.len(),
+                rep.report_path.as_deref().unwrap_or("none")
+            );
+            let _ = state.tx.send(
+                serde_json::json!({ "type": "LOG_EVENT", "payload": summary }).to_string(),
+            );
+            if should_dispatch {
+                let directive = rep.recommended_directive.clone();
+                let s = state.clone();
+                tokio::spawn(async move {
+                    let d = nexus_runtime_core::cli_utils::inject_workspace_dna(&directive).await;
+                    let result = nexus_runtime_core::task_manager::send_task(
+                        s.orchestrator.clone(),
+                        nexus_runtime_core::task_manager::TaskContext {
+                            client: s.client.clone(),
+                            api_key: s.api_key.expose_secret().to_string(),
+                            memory: s.memory.clone(),
+                            vmo_state: s.vmo_state.clone(),
+                            tx: s.tx.clone(),
+                            dist: s.dist.clone(),
+                            belief_engine: Arc::new(
+                                nexus_runtime_core::cognition::belief_engine::BeliefEngine::new(),
+                            ),
+                            prediction_engine: Arc::new(
+                                nexus_runtime_core::cognition::prediction_engine::PredictionEngine::new(),
+                            ),
+                            reflection_engine: Arc::new(
+                                nexus_runtime_core::cognition::reflection_engine::ReflectionEngine::new(),
+                            ),
+                        },
+                        &d,
+                    )
+                    .await;
+                    let _ = s.tx.send(
+                        serde_json::json!({
+                            "type": "LOG_EVENT",
+                            "payload": format!("[ADOPT TASK RESULT] {}", result)
+                        })
+                        .to_string(),
+                    );
+                });
+            }
+            (StatusCode::OK, Json(json!(rep))).into_response()
+        }
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() })))
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 #[derive(Deserialize)]
 pub struct FsQuery {
     path: Option<String>,
@@ -210,6 +344,8 @@ pub async fn start_server(
         .route("/fs/list", get(fs_list_handler))
         .route("/vitals", get(vitals_handler::handle_vitals))
         .route("/cluster/nodes", get(cluster_api::list_nodes))
+        .route("/self-audit", post(self_audit_handler))
+        .route("/adopt/examine", post(adopt_examine_handler))
         .layer(middleware::from_fn(auth_guard));
 
     // ⚡ FIX: Unprotected API Routes (Login) + Merge Guarded Routes

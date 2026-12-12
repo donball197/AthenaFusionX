@@ -132,7 +132,9 @@ impl ApiClient {
             "temperature": temperature,
             "max_tokens": effective_max_tokens
         });
-        if lower_model.contains("mimo") || lower_model.starts_with("xiaomi") {
+        if lower_model.contains("minimax") {
+            body["reasoning_effort"] = json!("high");
+        } else if lower_model.contains("mimo") || lower_model.starts_with("xiaomi") {
             body["reasoning_effort"] = json!("none");
         }
 

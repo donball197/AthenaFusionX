@@ -25,12 +25,6 @@
   },
   {
     "provider": "Google",
-    "name": "deep-research-preview-04-2026",
-    "context": "1.0M in / 65.5K out",
-    "category": "GENERAL"
-  },
-  {
-    "provider": "Google",
     "name": "gemini-2.5-computer-use-preview-10-2025",
     "context": "131.1K in / 65.5K out",
     "category": "GENERAL"
@@ -229,6 +223,12 @@
   },
   {
     "provider": "Google",
+    "name": "gemini-nano-banana-3",
+    "context": "131.1K in / 65.5K out",
+    "category": "GENERAL"
+  },
+  {
+    "provider": "Google",
     "name": "gemini-omni-1.1-flash",
     "context": "131.1K in / 65.5K out",
     "category": "FLASH"
@@ -255,6 +255,12 @@
     "provider": "Google",
     "name": "gemini-robotics-er-2-preview",
     "context": "131.1K in / 65.5K out",
+    "category": "GENERAL"
+  },
+  {
+    "provider": "Google",
+    "name": "gemini-transcribe-1",
+    "context": "1.0M in / 262.1K out",
     "category": "GENERAL"
   },
   {
@@ -470,6 +476,12 @@
   {
     "provider": "Nvidia",
     "name": "stepfun-ai/step-5-preview",
+    "context": "Unknown",
+    "category": "GENERAL"
+  },
+  {
+    "provider": "Nvidia",
+    "name": "thinkingmachines/inkling-2-mini",
     "context": "Unknown",
     "category": "GENERAL"
   },

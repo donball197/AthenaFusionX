@@ -62,7 +62,11 @@ impl DagPlanner {
 
                 if !strip_params {
                     if resolved.provider_name == "google" {
+                        if model.to_lowercase().contains("minimax") {
+                        payload["reasoning_effort"] = json!("high");
+                    } else {
                         payload["reasoning_effort"] = json!("none");
+                    }
                     } else if resolved.provider_name == "nvidia" {
                         payload["chat_template_kwargs"] = json!({
                             "enable_thinking": false,

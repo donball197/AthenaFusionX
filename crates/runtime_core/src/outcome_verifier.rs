@@ -250,18 +250,12 @@ impl OutcomeVerifier {
                     )
                 }
                 CompletionCondition::CommandExecutionVerified { command } => {
-                    // Ordinary command contracts are exact: the evidence must
-                    // bind to the requested command through CMD_OK/CMD_HASH.
-                    crate::cmd_match::command_condition_met(command, local_evidence)
+                    crate::cmd_match::command_condition_met(command, &own_evidence)
                 }
                 CompletionCondition::MathematicalExecutionVerified { command } => {
-                    // Mathematical derivations deliberately permit the
-                    // compatibility path required by their generated
-                    // python3 -c command, but ONLY because the contract
-                    // explicitly identifies this node as mathematical.
-                    crate::cmd_match::command_condition_met(command, local_evidence)
-                        || (crate::completion_engine::math_command_satisfied(local_evidence)
-                            && crate::evidence_paths::cmd_ok_binds_command(local_evidence))
+                    crate::cmd_match::command_condition_met(command, &own_evidence)
+                        || (crate::completion_engine::math_command_satisfied(&own_evidence)
+                            && crate::evidence_paths::cmd_ok_binds_command(&own_evidence))
                 }
                 CompletionCondition::SourceCodeEvidenceRequired => {
                     // Has at least one distinct source path actually been examined?
@@ -370,6 +364,25 @@ impl OutcomeVerifier {
             return true;
         }
         false
+    }
+}
+
+pub fn conformance_passed_and_current(evidence: &str) -> bool {
+    let (mut pass_i, mut fail_i) = (None, None);
+    for (i, line) in evidence.lines().enumerate() {
+        let t = line.trim_start();
+        if t.starts_with("[CONFORMANCE_PASSED]") {
+            pass_i = Some(i);
+        } else if t.starts_with("[WRITE_CONFORMANCE_FAILED]")
+            || t.starts_with(">> [WRITE CONFORMANCE]")
+        {
+            fail_i = Some(i);
+        }
+    }
+    match (pass_i, fail_i) {
+        (Some(p), Some(f)) => p > f,
+        (Some(_), None) => true,
+        _ => false,
     }
 }
 

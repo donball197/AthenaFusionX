@@ -112,6 +112,11 @@ impl CorticalLoop {
                 }
             }
 
+            if let Some(t) = gated_target.as_deref() {
+                if crate::cortical::source_ref::source_read_satisfied(&session.local_evidence, t) {
+                    missing_reads.retain(|m| !crate::evidence_paths::paths_equivalent(m, t));
+                }
+            }
             if let (Some(target_path), true) = (gated_target, !missing_reads.is_empty()) {
                 let first_missing = missing_reads[0].clone();
                 let listed = missing_reads.join(", ");
@@ -522,6 +527,31 @@ impl CorticalLoop {
             return Ok(CortexState::Execute { actions, proposal, belief });
         }
 
+        if !session.contract.read_only && actions.len() == 1 {
+            let unread_local_file = match actions.first() {
+                Some(AgentAction::ReadFile { path, .. })
+                | Some(AgentAction::ReadFileChunk { path, .. }) => {
+                    let p = path.trim();
+                    std::path::Path::new(p).is_file()
+                        && !has_physical_read_in_own_evidence(
+                            &session.local_evidence, p,
+                        )
+                }
+                _ => false,
+            };
+            if unread_local_file {
+                self.log(
+                    concat!(
+                        "\x1b[1;36m>> [CRITIC BYPASS] Unread local",
+                        " diagnostic read; critic skipped.\x1b[0m",
+                    )
+                    .to_string(),
+                );
+                session.last_critic_rejected_actions = None;
+                return Ok(CortexState::Execute { actions, proposal, belief });
+            }
+        }
+
         // DETERMINISTIC CODE-CONFORMANCE HALT BYPASS: for non-semantic code/test
         // missions whose contract is satisfied and whose Python conformance/pytest
         // checks already passed, skip the LLM critic so stale failure text in
@@ -540,11 +570,9 @@ impl CorticalLoop {
                 ),
                 crate::contract_status::ContractStatus::Satisfied
             )
-            && session.local_evidence.contains("[CONFORMANCE_PASSED]")
-            && !session
-                .local_evidence
-                .lines()
-                .any(|l| l.trim_start().starts_with("[WRITE_CONFORMANCE_FAILED]"))
+            && crate::outcome_verifier::conformance_passed_and_current(
+                &session.local_evidence,
+            )
         {
             self.log(
                 "\x1b[1;36m>> [CRITIC BYPASS] Contract satisfied and conformance/pytest passed; LLM critic skipped.\x1b[0m"
@@ -1436,6 +1464,43 @@ impl CorticalLoop {
                 // LLM claim that the patch is merely a no-op. Keep every
                 // other critic veto intact.
                 let critic_text = critic.critique.to_ascii_lowercase();
+                let action_is_halt =
+                    actions.iter().any(|a| matches!(a, AgentAction::Halt { .. }));
+                let critic_unresolved_prose = [
+                    "must verify",
+                    "need to verify",
+                    "needs verification",
+                    "not verified",
+                    "unverified",
+                    "cannot confirm",
+                    "unable to verify",
+                    "have not verified",
+                    "haven't verified",
+                ]
+                .iter()
+                .any(|p| critic_text.contains(p));
+                if action_is_halt
+                    && (!critic.approved
+                        || critic.confidence_modifier < 0.0
+                        || critic_unresolved_prose)
+                {
+                    self.log(
+                        "\x1b[1;31m>> [CRITIC HALT BARRIER] Rejecting HALT: critic did not cleanly approve verification.\x1b[0m"
+                            .to_string(),
+                    );
+                    let rejected_action_keys = actions
+                        .iter()
+                        .map(crate::cortical::action_identity::action_key)
+                        .collect::<Vec<_>>();
+                    session.last_critic_rejected_actions = Some(rejected_action_keys);
+                    session.last_critic_rejected_at_evidence_len =
+                        Some(session.local_evidence.len());
+                    session.local_evidence.push_str(&format!(
+                        "\n[CRITIC_VETO] HALT blocked by verification barrier: {} [CRITIC_VETO_ACTION] Verify all cited files/lines and evidence before halting.\n",
+                        critic.critique.replace('\n', " ")
+                    ));
+                    return Ok(CortexState::Strategize);
+                }
                 let critic_claims_noop = critic_text.contains("no-op")
                     || critic_text.contains("no op")
                     || critic_text.contains("noop")
@@ -1620,7 +1685,8 @@ impl CorticalLoop {
                     );
                     session.last_critic_rejected_actions = None;
                     Ok(CortexState::Execute { actions, proposal, belief })
-                } else if critic.confidence_modifier > -0.25
+                } else if critic.approved
+                    && critic.confidence_modifier > -0.25
                     && !(action_is_write
                         && critic.confidence_modifier < 0.0
                         && (critic_text.contains("incomplete")

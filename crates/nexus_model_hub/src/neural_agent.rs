@@ -175,7 +175,11 @@ impl MicroAgent {
                 p["reasoning_effort"] = json!("low");
             } else if !is_gemini && !is_reflection {
                 if ml.starts_with("poolside/") {
+                    if model.to_lowercase().contains("minimax") {
+                    p["reasoning_effort"] = json!("high");
+                } else {
                     p["reasoning_effort"] = json!("none");
+                }
                 }
                 p["chat_template_kwargs"] = json!({
                     "enable_thinking": false,

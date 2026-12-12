@@ -149,12 +149,23 @@ impl UniversalProvider {
                 });
 
                 if kind == ProviderKind::Nvidia {
+                    let model_lc = model.to_ascii_lowercase();
                     if model.starts_with("z-ai/") {
                         payload["reasoning_effort"] = json!("low");
+                    } else if model_lc.starts_with("minimaxai/") {
+                        payload["reasoning_effort"] = json!("high");
+                    } else if model_lc.starts_with("poolside/") {
+                        if model.to_lowercase().contains("minimax") {
+                        payload["reasoning_effort"] = json!("high");
                     } else {
-                        if model.to_ascii_lowercase().starts_with("poolside/") {
-                            payload["reasoning_effort"] = json!("none");
-                        }
+                        payload["reasoning_effort"] = json!("none");
+                    }
+                        payload["chat_template_kwargs"] = json!({
+                            "enable_thinking": false,
+                            "clear_thinking": true,
+                            "thinking": false
+                        });
+                    } else {
                         payload["chat_template_kwargs"] = json!({
                             "enable_thinking": false,
                             "clear_thinking": true,

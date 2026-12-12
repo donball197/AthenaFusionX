@@ -33,6 +33,23 @@ fn sanitize_python_write_source(source: &str) -> String {
         }
     }
 
+    while let Some(last) = lines.last().copied() {
+        let cleaned = last
+            .trim()
+            .trim_matches(|c: char| matches!(c, '\u{2060}' | '\u{FEFF}' | '\u{200B}'));
+        if cleaned.is_empty()
+            || cleaned == "[EOF]"
+            || cleaned.eq_ignore_ascii_case("eof")
+            || cleaned == "<|eof|>"
+            || cleaned == "<|endoftext|>"
+            || cleaned == "```"
+        {
+            lines.pop();
+        } else {
+            break;
+        }
+    }
+
     let mut sanitized = lines.join("\n");
     sanitized.push('\n');
     sanitized
@@ -1238,7 +1255,16 @@ impl RoboticExecutor {
             MotorAction::DiffPatch { path, search, replace } => {
                 let safe_path = sanitize(&path)?;
                 let original = tokio::fs::read_to_string(&safe_path).await?;
-                let patched = match crate::diff::DiffEngine::apply(&original, &search, &replace) {
+                let stripped_search = crate::diff::strip_view_prefixes(&search);
+                let stripped_replace = crate::diff::strip_view_prefixes(&replace);
+                let applied = crate::diff::DiffEngine::apply(&original, &search, &replace).or_else(|e| {
+                    if stripped_search != search || stripped_replace != replace {
+                        crate::diff::DiffEngine::apply(&original, &stripped_search, &stripped_replace)
+                    } else {
+                        Err(e)
+                    }
+                });
+                let patched = match applied {
                     Ok(p) => p,
                     Err(e) => {
                         let search_lines: Vec<&str> =
@@ -1274,7 +1300,7 @@ impl RoboticExecutor {
                             }
                         }
                         return Ok(format!(
-                            "[DIFF_PATCH_REJECTED] {} NOT applied (file unchanged): {}\n\n[CURRENT_FILE_STATE]\n{}\nSearch block failed to match uniquely. Use exact lines from [CURRENT_FILE_STATE] (with surrounding context if ambiguous) or `replace_lines`.",
+                            "[DIFF_PATCH_REJECTED] {} NOT applied (file unchanged): {}\n\n[CURRENT_FILE_STATE]\n{}\nSearch block failed to match. Copy the code WITHOUT the `NNNN | ` line-number gutter, or use `replace_lines` with the line numbers shown above.",
                             path, e, ctx
                         ));
                     }

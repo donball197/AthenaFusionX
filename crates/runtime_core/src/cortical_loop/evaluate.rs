@@ -100,6 +100,7 @@ impl CorticalLoop {
                     let fallback_eval = crate::epistemic_engine::CriticResponse {
                         critique: "Deterministic physical compiler check passed; evaluator fallback applied.".to_string(),
                         confidence_modifier: 0.35,
+                        approved: true,
                     };
                     session.record_evidence(&evidence, &fallback_eval, h_id);
                 } else if ["[READ_CHUNK_OK]", "[READ_OK]", "[READ_FUNCTION_OK]", "[SEARCH_CODE_OK]"]
@@ -115,6 +116,7 @@ impl CorticalLoop {
                             "Evaluator unavailable; recon evidence recorded with neutral modifier."
                                 .to_string(),
                         confidence_modifier: 0.0,
+                        approved: true,
                     };
                     session.record_evidence(&evidence, &neutral, h_id);
                 }
@@ -135,6 +137,7 @@ impl CorticalLoop {
                         critique: "Typed physical evidence verified; evaluator fallback applied."
                             .to_string(),
                         confidence_modifier: 0.20,
+                        approved: true,
                     };
                     session.record_evidence(&evidence, &fallback_eval, h_id);
                     ("eval_err_fallback:typed_verified", 0.20)
@@ -531,22 +534,55 @@ impl CorticalLoop {
                         eval.confidence_modifier,
                     );
 
+                    {
+                        let conds: Vec<String> = session
+                            .contract
+                            .conditions
+                            .iter()
+                            .map(|c| format!("{:?}", c))
+                            .collect();
+                        let label = crate::episodic::canonical_strategy_label(
+                            &h_content,
+                            &session.local_evidence,
+                        );
+                        if !label.is_empty() {
+                            crate::episodic::record_outcome_with_signature(
+                                &self.client,
+                                "http://127.0.0.1:9380/v1/embeddings",
+                                &session.contract.objective,
+                                &conds,
+                                &label,
+                                crate::episodic::EpisodeOutcome::Completed,
+                                &format!("{:?}", h_id),
+                            )
+                            .await;
+                        }
+                    }
                     return Ok(CortexState::Complete {
                         belief: current_belief.max(0.95),
                         evidence: session.collect_evidence(h_id),
                     });
                 }
 
+                let eval_unresolved = [
+                    "must verify",
+                    "not verified",
+                    "unverified",
+                    "cannot confirm",
+                    "unable to verify",
+                ]
+                .iter()
+                .any(|p| eval.critique.to_ascii_lowercase().contains(p));
+
                 if is_halt_action
+                    && !eval_unresolved
                     && (deterministic_contract_satisfied || physical_completion_ready)
                     && (eval.confidence_modifier >= 0.0
                         || session.contract.read_only
                         || (deterministic_contract_satisfied
-                            && session.local_evidence.contains("[CONFORMANCE_PASSED]")
-                            && !session
-                                .local_evidence
-                                .lines()
-                                .any(|l| l.trim_start().starts_with("[WRITE_CONFORMANCE_FAILED]"))))
+                            && crate::outcome_verifier::conformance_passed_and_current(
+                                &session.local_evidence,
+                            )))
                 {
                     let strategy_for_verification = format!(
                         "MISSION OBJECTIVE:\n{}\n\nCURRENT STRATEGY:\n{}",
@@ -642,6 +678,30 @@ impl CorticalLoop {
                                 eval.confidence_modifier,
                             );
 
+                            {
+                                let conds: Vec<String> = session
+                                    .contract
+                                    .conditions
+                                    .iter()
+                                    .map(|c| format!("{:?}", c))
+                                    .collect();
+                                let label = crate::episodic::canonical_strategy_label(
+                                    &h_content,
+                                    &session.local_evidence,
+                                );
+                                if !label.is_empty() {
+                                    crate::episodic::record_outcome_with_signature(
+                                        &self.client,
+                                        "http://127.0.0.1:9380/v1/embeddings",
+                                        &session.contract.objective,
+                                        &conds,
+                                        &label,
+                                        crate::episodic::EpisodeOutcome::Completed,
+                                        &format!("{:?}", h_id),
+                                    )
+                                    .await;
+                                }
+                            }
                             return Ok(CortexState::Complete {
                                 belief: final_belief,
                                 evidence: session.collect_evidence(h_id),
@@ -649,6 +709,30 @@ impl CorticalLoop {
                         }
 
                         Ok(report) => {
+                            {
+                                let conds: Vec<String> = session
+                                    .contract
+                                    .conditions
+                                    .iter()
+                                    .map(|c| format!("{:?}", c))
+                                    .collect();
+                                let label = crate::episodic::canonical_strategy_label(
+                                    &h_content,
+                                    &session.local_evidence,
+                                );
+                                if !label.is_empty() {
+                                    crate::episodic::record_outcome_with_signature(
+                                        &self.client,
+                                        "http://127.0.0.1:9380/v1/embeddings",
+                                        &session.contract.objective,
+                                        &conds,
+                                        &label,
+                                        crate::episodic::EpisodeOutcome::HaltRejected,
+                                        &format!("{:?}", h_id),
+                                    )
+                                    .await;
+                                }
+                            }
                             self.log(format!(
                                 "\x1b[1;33m>> [CORTEX] HALT rejected at mission level. goal_satisfied={} independent_check_passed={} confidence={:.2}. Continuing.\x1b[0m",
                                 report.goal_satisfied,
