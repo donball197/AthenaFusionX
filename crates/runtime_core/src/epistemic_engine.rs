@@ -296,24 +296,27 @@ impl EpistemicEngine {
                         // Reasoning control for NVIDIA NIM & Poolside
                         if !strip_reasoning_params && resolved.provider_name == "nvidia" {
                             if ep_lower.starts_with("z-ai/") {
-                                p["reasoning_effort"] = serde_json::json!("low");
-                            } else if ep_lower.starts_with("minimaxai/") {
-                                p["reasoning_effort"] = serde_json::json!("high");
+                                p["reasoning_effort"] = serde_json::json!("none");
+                                p["chat_template_kwargs"] = serde_json::json!({
+                                    "enable_thinking": false,
+                                    "clear_thinking": true
+                                });
                             } else if ep_lower.contains("minimax") {
-                                // Thinking is always on for Minimax; only control depth
-                                p["reasoning_effort"] = serde_json::json!("high");
+                                p["reasoning_effort"] = serde_json::json!("low");
+                                p["chat_template_kwargs"] = serde_json::json!({
+                                    "enable_thinking": false,
+                                    "clear_thinking": true
+                                });
                             } else if ep_lower.starts_with("poolside/") {
                                 p["reasoning_effort"] = serde_json::json!("none");
                                 p["chat_template_kwargs"] = serde_json::json!({
                                     "enable_thinking": false,
-                                    "clear_thinking": true,
-                                    "thinking": false
+                                    "clear_thinking": true
                                 });
                             } else {
                                 p["chat_template_kwargs"] = serde_json::json!({
                                     "enable_thinking": false,
-                                    "clear_thinking": true,
-                                    "thinking": false
+                                    "clear_thinking": true
                                 });
                             }
                         }

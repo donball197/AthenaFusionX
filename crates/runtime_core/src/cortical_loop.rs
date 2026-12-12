@@ -766,9 +766,7 @@ impl CorticalLoop {
     /// Belief is probed at 1.0 so a decayed MinBeliefScore cannot circularly
     /// block the check.
     fn evidence_satisfies_contract(session: &EpistemicSession) -> bool {
-        use crate::completion_engine::{requires_semantic_verification, SubgoalCompletionEngine};
-        SubgoalCompletionEngine::evaluate(&session.contract, &session.local_evidence, 1.0)
-            && !requires_semantic_verification(&session.contract.objective)
+        TerminalGate::is_evidence_halt_ready(session)
     }
 
     fn log_turns_exhausted(&self, session: &EpistemicSession, belief: f32) {

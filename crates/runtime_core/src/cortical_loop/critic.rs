@@ -435,7 +435,10 @@ impl CorticalLoop {
         // vetoes it releases, so a report about a not-yet-created path cannot loop.
         if let Some(AgentAction::WriteFile { path, content, .. }) = actions.first() {
             if crate::cortical::halt_claims::is_report_artifact(path) {
-                let missing = crate::cortical::path_grounding::ungrounded_paths_on_disk(content);
+                let missing = crate::cortical::path_grounding::ungrounded_paths_on_disk_with_evidence(
+                    content,
+                    &session.local_evidence,
+                );
                 if !missing.is_empty() {
                     let prior = session
                         .local_evidence
@@ -552,59 +555,15 @@ impl CorticalLoop {
             }
         }
 
-        // DETERMINISTIC CODE-CONFORMANCE HALT BYPASS: for non-semantic code/test
-        // missions whose contract is satisfied and whose Python conformance/pytest
-        // checks already passed, skip the LLM critic so stale failure text in
-        // evidence history cannot trigger a false veto.
-        if !session.contract.read_only
-            && actions.len() == 1
+        if actions.len() == 1
             && matches!(actions.first(), Some(AgentAction::Halt { .. }))
-            && !crate::completion_engine::requires_semantic_verification(
-                &session.contract.objective,
-            )
-            && matches!(
-                crate::contract_status::ContractEvaluator::evaluate(
-                    &session.contract,
-                    &session.local_evidence,
-                    1.0,
-                ),
-                crate::contract_status::ContractStatus::Satisfied
-            )
-            && crate::outcome_verifier::conformance_passed_and_current(
-                &session.local_evidence,
-            )
         {
-            self.log(
-                "\x1b[1;36m>> [CRITIC BYPASS] Contract satisfied and conformance/pytest passed; LLM critic skipped.\x1b[0m"
-                    .to_string(),
-            );
-            session.last_critic_rejected_actions = None;
-            return Ok(CortexState::Execute { actions, proposal, belief });
-        }
-
-        // DETERMINISTIC NON-MUTATION HALT BYPASS: when a node has
-        // `is_mutation_task = false` and `required_artifact_paths = []` and all
-        // contract conditions are satisfied, skip the LLM critic so it cannot
-        // demand downstream deliverables (e.g. writing test_vision_unit.py).
-        if !session.contract.is_mutation_task
-            && session.contract.required_artifact_paths.is_empty()
-            && actions.len() == 1
-            && matches!(actions.first(), Some(AgentAction::Halt { .. }))
-            && matches!(
-                crate::contract_status::ContractEvaluator::evaluate(
-                    &session.contract,
-                    &session.local_evidence,
-                    1.0,
-                ),
-                crate::contract_status::ContractStatus::Satisfied
-            )
-        {
-            self.log(
-                "\x1b[1;36m>> [CRITIC BYPASS] Non-mutation node contract satisfied; LLM critic skipped.\x1b[0m"
-                    .to_string(),
-            );
-            session.last_critic_rejected_actions = None;
-            return Ok(CortexState::Execute { actions, proposal, belief });
+            let tg = crate::cortical::terminal_gate::TerminalGate::evaluate(&session, 1.0);
+            if let Some(msg) = tg.should_bypass_halt_critic(&session) {
+                self.log(msg.to_string());
+                session.last_critic_rejected_actions = None;
+                return Ok(CortexState::Execute { actions, proposal, belief });
+            }
         }
 
         // HALT PRE-GATE (read-only audits): the LLM critic is not authoritative on

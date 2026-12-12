@@ -504,21 +504,14 @@ impl CorticalLoop {
                         &session.contract.conditions,
                     );
 
-                let command_only_contract = session.contract.conditions.len() == 1
-                    && matches!(
-                        session.contract.conditions.first(),
-                        Some(crate::completion_engine::CompletionCondition::CommandExecutionVerified { .. })
-                    );
-
-                let requires_semantic_verification =
-                    crate::completion_engine::requires_semantic_verification(
-                        &session.contract.objective,
-                    );
+                let term_gate = crate::cortical::terminal_gate::TerminalGate::evaluate(
+                    &session,
+                    current_belief,
+                );
 
                 if is_halt_action
                     && deterministic_contract_satisfied
-                    && command_only_contract
-                    && !requires_semantic_verification
+                    && term_gate.is_command_halt_satisfied()
                 {
                     self.log(
                         "\x1b[1;36m>> [CORTEX TERMINAL] Deterministic command contract satisfied by physical CMD_OK evidence. No additional model verification required. Node complete.\x1b[0m"

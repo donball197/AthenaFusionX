@@ -24,6 +24,7 @@ pub fn resolve_provider(model_name: &str) -> ProviderResolved {
     if (model.contains("e4b") || model.contains("litert") || model == "nexus")
         && !model.contains("31b")
         && !model.contains("26b")
+        && !model.contains("nemotron")
     {
         let gw = env::var("OPENAI_BASE_URL")
             .or_else(|_| env::var("NEXUS_API_GATEWAY"))
@@ -68,8 +69,7 @@ pub fn resolve_provider(model_name: &str) -> ProviderResolved {
         || model.contains("lyria")
         || model.contains("antigravity")
         || model.contains("deep-research")
-        || model == "gemma-4-31b-it"
-        || model == "gemma-4-26b-a4b-it"
+        || model.starts_with("gemma-4")
     {
         let api_key =
             env::var("GEMINI_API_KEY").or_else(|_| env::var("GOOGLE_API_KEY")).unwrap_or_default();

@@ -90,9 +90,45 @@ pub fn ungrounded_paths(report: &str, exists: impl Fn(&str) -> bool) -> Vec<Stri
     missing
 }
 
-/// Same, resolved against the process working directory (the workspace root).
-pub fn ungrounded_paths_on_disk(report: &str) -> Vec<String> {
-    ungrounded_paths(report, |p| std::path::Path::new(p).exists())
+pub fn extract_observed_evidence_corpus(ev: &str) -> String {
+    let mut corpus = String::new();
+    let mut in_obs = false;
+    for line in ev.lines() {
+        let t = line.trim_start();
+        if t.starts_with("[READ_OK]")
+            || t.starts_with("[READ_CHUNK_OK]")
+            || t.starts_with("[READ_FUNCTION_OK]")
+            || t.starts_with("[CMD_OK]")
+            || t.starts_with("[SEARCH_CODE_OK]")
+            || t.starts_with("[SEARCH_CHECKED_OK]")
+        {
+            in_obs = true;
+        } else if t.starts_with("[CRITIC_VETO]")
+            || t.starts_with("[CRITIC_REPEAT_VETO]")
+            || t.starts_with("[WRITE_CONFORMANCE_FAILED]")
+            || t.starts_with("[ACTION FAILED]")
+            || t.starts_with("[NODE PHASE]")
+            || t.starts_with("[DIRECTIVE]")
+            || t.starts_with("[OBJECTIVE]")
+        {
+            in_obs = false;
+        }
+        if in_obs {
+            corpus.push_str(line);
+            corpus.push('\n');
+        }
+    }
+    corpus
+}
+
+pub fn ungrounded_paths_on_disk_with_evidence(
+    report: &str,
+    evidence: &str,
+) -> Vec<String> {
+    let obs = extract_observed_evidence_corpus(evidence);
+    ungrounded_paths(report, |p| {
+        std::path::Path::new(p).exists() || obs.contains(p)
+    })
 }
 
 #[cfg(test)]
@@ -108,6 +144,14 @@ mod tests {
     fn flags_nonexistent_crates() {
         let r = "The `crates/` directory has `crates/memory_graph` and crates/protocol.";
         assert_eq!(ungrounded_paths(r, fake), vec!["crates/memory_graph", "crates/protocol"]);
+    }
+
+    #[test]
+    fn read_ok_quoted_path_is_grounded_invented_flagged() {
+        let ev = "[READ_OK] tests/s.rs\n// crates/other/src/foo.rs\n[CRITIC_VETO] crates/trap/src/bad.rs\n";
+        let r = "Saw `crates/other/src/foo.rs` and `crates/ghost/x.rs`.";
+        let m = ungrounded_paths_on_disk_with_evidence(r, ev);
+        assert_eq!(m, vec!["crates/ghost/x.rs"]);
     }
 
     #[test]

@@ -1124,7 +1124,7 @@ impl CorticalLoop {
                         // Keep the forced read_file:<path> active until [READ_OK] lands.
                     } else if conformance_stalled {
                         deadlock_coder_target = Some(target_path.clone());
-                        active_strategy = String::new();
+                        active_strategy = format!("write_file:{}", target_path);
                         self.log(format!(
                             "\x1b[1;33m>> [CONFORMANCE ESCALATION]\x1b[0m {} consecutive pytest conformance failures without recovery on `{}`; escalating to coder_write.",
                             conformance_fails_since_recovery, target_path
@@ -1573,19 +1573,53 @@ impl CorticalLoop {
             proposal_strategy
         };
 
-        let direct_coder_py_path: Option<String> = active_strategy
-            .strip_prefix("write_file:")
-            .map(str::trim)
-            .filter(|p| p.ends_with(".py") && !std::path::Path::new(p).is_file())
-            .map(str::to_string);
+        let direct_coder_py_path: Option<String> = deadlock_coder_target
+            .clone()
+            .or_else(|| {
+                active_strategy
+                    .strip_prefix("write_file:")
+                    .map(str::trim)
+                    .filter(|p| p.ends_with(".py") && !std::path::Path::new(p).is_file())
+                    .map(str::to_string)
+            });
         let mut direct_coder_code: Option<String> = None;
         if let Some(ref dpath) = direct_coder_py_path {
+            let esc_defects: Vec<String> = if deadlock_coder_target.is_some() {
+                let cln = strip_read_bodies_for_markers(&session.local_evidence);
+                let fail: String = cln
+                    .rfind("[WRITE_CONFORMANCE_FAILED]")
+                    .map(|i| cln[i..].chars().take(16_000).collect())
+                    .unwrap_or_default();
+                let cur: String = std::fs::read_to_string(dpath)
+                    .map(|c| c.chars().take(40_000).collect())
+                    .unwrap_or_default();
+                vec![format!(
+                    concat!(
+                        "Output ONLY valid Python source at line 1.\n",
+                        "Latest failure:\n{}\nCURRENT FILE:\n{}"
+                    ),
+                    fail, cur
+                )]
+            } else {
+                Vec::new()
+            };
             self.log(format!(
-                "\x1b[1;35m>> [CODER FAST-PATH]\x1b[0m New Python deliverable `{}`; generating directly via coder_write.",
+                concat!(
+                    "\x1b[1;35m>> [CODER FAST-PATH]\x1b[0m Python ",
+                    "deliverable `{}`; generating via coder_write."
+                ),
                 dpath
             ));
             session.budget.record_call();
-            direct_coder_code = self.coder_write(session, mission, dpath, &[]).await;
+            direct_coder_code = self
+                .coder_write(session, mission, dpath, &esc_defects)
+                .await;
+            if direct_coder_code.is_some() && deadlock_coder_target.is_some() {
+                session.local_evidence.push_str(&format!(
+                    "\n[CODER_RECOVERY] Escalated `{}`.\n",
+                    dpath
+                ));
+            }
         }
 
         let clean_ev_for_halt = strip_read_bodies_for_markers(&session.local_evidence);

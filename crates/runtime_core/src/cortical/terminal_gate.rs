@@ -1,10 +1,37 @@
 // crates/runtime_core/src/cortical/terminal_gate.rs
 
 use crate::cognition::epistemic_session::EpistemicSession;
+use crate::completion_engine::SubgoalContract;
 
-/// Authoritative evaluator for terminal completion conditions across cognitive states.
-#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MissionArchetype {
+    AuditOnly,
+    AuditToReportFile,
+    CodeAndTests,
+    PatchAndVerify,
+}
+
+pub fn classify_archetype(c: &SubgoalContract) -> MissionArchetype {
+    let all_reports = !c.required_artifact_paths.is_empty()
+        && c.required_artifact_paths.iter().all(|a| {
+            crate::cortical::halt_claims::is_report_artifact(&a.path)
+        });
+    if c.read_only
+        || (!c.is_mutation_task && c.required_artifact_paths.is_empty())
+    {
+        MissionArchetype::AuditOnly
+    } else if all_reports {
+        MissionArchetype::AuditToReportFile
+    } else if c.is_mutation_task && c.required_artifact_paths.is_empty() {
+        MissionArchetype::PatchAndVerify
+    } else {
+        MissionArchetype::CodeAndTests
+    }
+}
+
+/// Authoritative terminal completion gate across cognitive states.
 pub struct TerminalGate {
+    pub archetype: MissionArchetype,
     pub contract_satisfied: bool,
     pub compile_remediation_resolved: bool,
     pub is_command_only: bool,
@@ -14,21 +41,22 @@ pub struct TerminalGate {
 
 impl TerminalGate {
     pub fn evaluate(session: &EpistemicSession, belief: f32) -> Self {
-        let contract_satisfied = crate::completion_engine::SubgoalCompletionEngine::evaluate(
+        use crate::completion_engine as ce;
+        let archetype = classify_archetype(&session.contract);
+        let contract_satisfied = ce::SubgoalCompletionEngine::evaluate(
             &session.contract,
             &session.local_evidence,
             belief,
         );
-        let compile_remediation_resolved = !session.compile_remediation.is_active();
+        let compile_remediation_resolved =
+            !session.compile_remediation.is_active();
         let is_command_only = session.contract.conditions.len() == 1
             && matches!(
                 session.contract.conditions.first(),
-                Some(
-                    crate::completion_engine::CompletionCondition::CommandExecutionVerified { .. }
-                )
+                Some(ce::CompletionCondition::CommandExecutionVerified { .. })
             );
         let requires_semantic_verification =
-            crate::completion_engine::requires_semantic_verification(&session.contract.objective);
+            ce::requires_semantic_verification(&session.contract.objective);
         let has_unread_gap = session
             .coverage
             .largest_interior_gap()
@@ -36,6 +64,7 @@ impl TerminalGate {
             .is_some();
 
         Self {
+            archetype,
             contract_satisfied,
             compile_remediation_resolved,
             is_command_only,
@@ -51,8 +80,148 @@ impl TerminalGate {
             && !self.has_unread_gap
     }
 
-    #[allow(dead_code)] // sibling of is_autonomous_completion_satisfied without the remediation gate; intentionally unwired
-    pub fn is_pure_command_satisfied(&self) -> bool {
-        self.contract_satisfied && self.is_command_only && !self.requires_semantic_verification
+    pub fn is_command_halt_satisfied(&self) -> bool {
+        self.contract_satisfied
+            && self.is_command_only
+            && !self.requires_semantic_verification
+    }
+
+    pub fn is_evidence_halt_ready(session: &EpistemicSession) -> bool {
+        let g = Self::evaluate(session, 1.0);
+        g.contract_satisfied && !g.requires_semantic_verification
+    }
+
+    pub fn should_bypass_halt_critic(
+        &self,
+        session: &EpistemicSession,
+    ) -> Option<&'static str> {
+        if !session.contract.read_only
+            && !self.requires_semantic_verification
+            && self.contract_satisfied
+            && crate::outcome_verifier::conformance_passed_and_current(
+                &session.local_evidence,
+            )
+        {
+            return Some(concat!(
+                "\x1b[1;36m>> [CRITIC BYPASS] Contract satisfied and ",
+                "conformance/pytest passed; LLM critic skipped.\x1b[0m"
+            ));
+        }
+        if !session.contract.is_mutation_task
+            && session.contract.required_artifact_paths.is_empty()
+            && self.contract_satisfied
+        {
+            return Some(concat!(
+                "\x1b[1;36m>> [CRITIC BYPASS] Non-mutation node contract ",
+                "satisfied; LLM critic skipped.\x1b[0m"
+            ));
+        }
+        if self.archetype == MissionArchetype::AuditToReportFile
+            && self.contract_satisfied
+            && self.compile_remediation_resolved
+            && !self.has_unread_gap
+        {
+            return Some(concat!(
+                "\x1b[1;36m>> [CRITIC BYPASS] AuditToReportFile contract ",
+                "satisfied after grounded write; critic skipped.\x1b[0m"
+            ));
+        }
+        None
+    }
+
+    }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::completion_engine::{ArtifactSpec, CompletionCondition};
+
+    #[test]
+    fn archetype_replay_audit_only() {
+        let mut s = EpistemicSession::new("Read-only audit of src/lib.rs");
+        s.contract.read_only = true;
+        s.contract.is_mutation_task = false;
+        s.contract.required_artifact_paths.clear();
+        s.contract.conditions = vec![CompletionCondition::ReadPathAcquired {
+            path: "src/lib.rs".into(),
+        }];
+        s.local_evidence.push_str("[READ_OK] src/lib.rs\nfn ok() {}\n");
+        let g = TerminalGate::evaluate(&s, 1.0);
+        assert_eq!(g.archetype, MissionArchetype::AuditOnly);
+        assert!(g.contract_satisfied);
+        assert!(g.should_bypass_halt_critic(&s).is_some());
+    }
+
+    #[test]
+    fn archetype_replay_audit_to_report_file() {
+        let mut s = EpistemicSession::new(
+            "Audit runtime_core and write report.md",
+        );
+        s.contract.read_only = false;
+        s.contract.is_mutation_task = true;
+        s.contract.required_artifact_paths = vec![ArtifactSpec {
+            path: "report.md".into(),
+            reason: "audit report".into(),
+        }];
+        s.contract.conditions = vec![
+            CompletionCondition::ReadPathAcquired {
+                path: "crates/runtime_core/src/lib.rs".into(),
+            },
+            CompletionCondition::WritePathAcquired {
+                path: "report.md".into(),
+            },
+        ];
+        s.local_evidence.push_str(concat!(
+            "[READ_OK] crates/runtime_core/src/lib.rs\npub mod x;\n",
+            "[WRITE_OK] report.md\n",
+        ));
+        let g = TerminalGate::evaluate(&s, 1.0);
+        assert_eq!(g.archetype, MissionArchetype::AuditToReportFile);
+        assert!(g.contract_satisfied);
+        assert!(g.should_bypass_halt_critic(&s).is_some());
+    }
+
+    #[test]
+    fn archetype_replay_code_and_tests() {
+        let mut s = EpistemicSession::new(
+            "Write checks/sample_suite.py and run pytest",
+        );
+        s.contract.read_only = false;
+        s.contract.is_mutation_task = true;
+        s.contract.required_artifact_paths = vec![ArtifactSpec {
+            path: "checks/sample_suite.py".into(),
+            reason: "unit test".into(),
+        }];
+        s.contract.conditions = vec![CompletionCondition::WritePathAcquired {
+            path: "checks/sample_suite.py".into(),
+        }];
+        s.local_evidence.push_str(concat!(
+            "[WRITE_OK] checks/sample_suite.py\n",
+            "[CONFORMANCE_PASSED] pytest ok\n",
+        ));
+        let g = TerminalGate::evaluate(&s, 1.0);
+        assert_eq!(g.archetype, MissionArchetype::CodeAndTests);
+        assert!(g.contract_satisfied);
+        assert!(g.is_autonomous_completion_satisfied());
+        assert!(g.should_bypass_halt_critic(&s).is_some());
+    }
+
+    #[test]
+    fn archetype_replay_patch_and_verify() {
+        let mut s = EpistemicSession::new("Run cargo check");
+        s.contract.read_only = false;
+        s.contract.is_mutation_task = true;
+        s.contract.required_artifact_paths.clear();
+        s.contract.conditions =
+            vec![CompletionCondition::CommandExecutionVerified {
+                command: "cargo check".into(),
+            }];
+        s.local_evidence.push_str(
+            "[CMD_OK] Command: cargo check\nStatus: exit status: 0\n",
+        );
+        let g = TerminalGate::evaluate(&s, 1.0);
+        assert_eq!(g.archetype, MissionArchetype::PatchAndVerify);
+        assert!(g.contract_satisfied);
+        assert!(g.is_command_halt_satisfied());
     }
 }
