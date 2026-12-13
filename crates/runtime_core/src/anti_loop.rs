@@ -97,7 +97,9 @@ pub fn classify_duplicate(
         }
     }
     if let AgentAction::WriteFile { path, .. } = action {
-        let required = contract.required_artifact_paths.iter().any(|a| a.path == *path);
+        let required = contract.required_artifact_paths.iter().any(|a| {
+            crate::evidence_paths::paths_equivalent(&a.path, path)
+        });
         // P0-b: Only count ACCEPTED writes (post-conformance), not raw WRITE_OK
         let has_accepted = evidence.lines().any(|l| {
             l.trim()
@@ -432,5 +434,42 @@ mod p2b_attempt_cap_tests {
     #[test]
     fn one_failed_read_is_still_retry() {
         assert!(matches!(classify_duplicate(&read(), &contract(), F), FilterOutcome::AllowRetry));
+    }
+}
+
+
+#[cfg(test)]
+mod narrow_patch_regression_tests {
+    use crate::agent_protocol::AgentAction;
+    use crate::anti_loop::{classify_duplicate, FilterOutcome};
+    use crate::completion_engine::{ArtifactSpec, SubgoalContract};
+
+    #[test]
+    fn required_write_with_equivalent_relative_path_is_retryable() {
+        let contract = SubgoalContract {
+            node_id: "path-equivalence-regression".into(),
+            objective: "write vendor/a.rs".into(),
+            read_only: false,
+            is_mutation_task: true,
+            required_artifact_paths: vec![ArtifactSpec {
+                path: "vendor/a.rs".into(),
+                reason: "regression test".into(),
+            }],
+            conditions: vec![],
+        };
+
+        let action = AgentAction::WriteFile {
+            _thought_process: None,
+            path: "./vendor/a.rs".into(),
+            content: "fn example() {}".into(),
+            reasoning: "retry required artifact write".into(),
+            confidence: 0.9,
+        };
+
+        // No accepted-write marker: this required write must remain retryable.
+        assert!(matches!(
+            classify_duplicate(&action, &contract, ""),
+            FilterOutcome::AllowRetry
+        ));
     }
 }

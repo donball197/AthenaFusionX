@@ -140,6 +140,37 @@ fn sqlite3_is_safe(args: &[String]) -> bool {
     payload.starts_with("select ") || payload.starts_with("pragma ") || payload.starts_with("with ")
 }
 
+fn is_safe_pytest_invocation(first: &str, args: &[String]) -> bool {
+    let is_pytest_bin = first == "pytest" || first.ends_with("/pytest");
+    let is_python_bin = first == "python"
+        || first == "python3"
+        || first.ends_with("/python")
+        || first.ends_with("/python3");
+
+    let pytest_args = if is_pytest_bin {
+        args
+    } else if is_python_bin
+        && args.len() >= 2
+        && args[0] == "-m"
+        && args[1] == "pytest"
+    {
+        &args[2..]
+    } else {
+        return false;
+    };
+
+    !pytest_args.iter().any(|a| {
+        a.contains("..")
+            || a == "-c"
+            || a.starts_with("-c=")
+            || a == "-o"
+            || a.starts_with("--override-ini")
+            || a.starts_with("--basetemp")
+            || a.starts_with("--confcutdir")
+            || a.starts_with("--cache-clear")
+    })
+}
+
 fn cargo_is_safe(args: &[String]) -> bool {
     let mut it = args.iter().filter(|a| !a.starts_with('+'));
     let Some(sub) = it.next() else { return false };
@@ -386,10 +417,13 @@ pub(crate) fn is_read_only_safe_command(cmd: &str) -> bool {
         let Some(first) = toks.first() else {
             return false;
         };
+        let args = &toks[1..];
+        if is_safe_pytest_invocation(first.as_str(), args) {
+            continue;
+        }
         if !SAFE_COMMANDS.contains(&first.as_str()) {
             return false;
         }
-        let args = &toks[1..];
 
         // sed -i / --in-place write files. Refused.
         if first.as_str() == "sed" && !sed_is_safe(args) {
@@ -558,6 +592,16 @@ mod tests {
         };
 
         assert!(!violates_read_only(&action), "RunTests must be allowed under READ_ONLY");
+    }
+
+    #[test]
+    fn venv_python_pytest_is_allowed_and_python_dash_c_stays_blocked() {
+        assert!(is_read_only_safe_command(
+            "cd glm-5.3-flash-from-scratch && .venv/bin/python -m pytest tests/test_vision_unit.py -v"
+        ));
+        assert!(is_read_only_safe_command("pytest -v tests/test_vision_unit.py"));
+        assert!(!is_read_only_safe_command("python3 -c 1"));
+        assert!(!is_read_only_safe_command("pytest --basetemp=/tmp/evil"));
     }
 }
 

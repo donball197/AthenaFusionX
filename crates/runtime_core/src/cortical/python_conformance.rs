@@ -326,7 +326,8 @@ pub(crate) fn python_conformance_defects(
         ".py", ".rs", ".md", ".txt", ".json", ".toml", ".yaml", ".yml", ".sh", ".ts", ".js",
         ".cfg", ".ini", ".lock",
     ];
-    let bytes = objective.as_bytes();
+    let ident_scope = cov_requirement_scope(objective);
+    let bytes = ident_scope.as_bytes();
     let mut tok_positions: Vec<(String, bool)> = Vec::new();
     let mut i = 0usize;
     while i < bytes.len() {
@@ -336,7 +337,7 @@ pub(crate) fn python_conformance_defects(
                 i += 1;
             }
             let end = i;
-            let tok = objective[start..end].trim_matches('_');
+            let tok = ident_scope[start..end].trim_matches('_');
             if tok.len() < 3 || !tok.contains('_') {
                 continue;
             }
@@ -351,7 +352,7 @@ pub(crate) fn python_conformance_defects(
             {
                 continue;
             }
-            let after = &objective[end..];
+            let after = &ident_scope[end..];
             let followed_by_ext = FILE_EXTS.iter().any(|ext| {
                 after.starts_with(ext)
                     && after[ext.len()..]

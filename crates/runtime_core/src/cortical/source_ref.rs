@@ -767,6 +767,14 @@ pub(crate) fn unread_referenced_sources_in_dir(
     extract_referenced_sources_in_dir(objective, workspace, target_paths, evidence)
         .into_iter()
         .filter(|p| {
+            // Phantom guard: a referenced path that does not exist on
+            // disk cannot be read.  Demanding a read of a nonexistent
+            // file produces an unsatisfiable gate deadlock.  This does
+            // NOT weaken the read-before-mutation gate for files that
+            // do exist — those are still required to be read first.
+            if !workspace.join(p).is_file() {
+                return false;
+            }
             let gap_open_here = has_open_coverage_gap
                 && coverage_current_path
                     .is_some_and(|cur| crate::evidence_paths::paths_equivalent(cur, p));

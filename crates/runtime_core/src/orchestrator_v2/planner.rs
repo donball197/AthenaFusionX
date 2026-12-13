@@ -374,15 +374,23 @@ pub(crate) fn extract_write_targets_from_directive(directive: &str) -> Vec<Strin
     for spec in crate::completion_engine::extract_required_artifact_paths(directive) {
         let t = spec.path.trim();
         let lower = t.to_ascii_lowercase();
-        let is_report = lower.ends_with(".md")
+        let is_write_target = lower.ends_with(".md")
             || lower.ends_with(".txt")
             || lower.ends_with(".json")
             || lower.ends_with(".yaml")
-            || lower.ends_with(".yml");
+            || lower.ends_with(".yml")
+            || lower.ends_with(".py")
+            || lower.ends_with(".rs")
+            || lower.ends_with(".ts")
+            || lower.ends_with(".tsx")
+            || lower.ends_with(".js")
+            || lower.ends_with(".jsx")
+            || lower.ends_with(".toml")
+            || lower.ends_with(".sh");
         let is_ok_path = !t.is_empty()
             && !t.contains("..")
             && (!t.starts_with('/') || crate::executor::is_authorized_external_path_str(t));
-        if is_report && is_ok_path && !out.iter().any(|e| e == t) {
+        if is_write_target && is_ok_path && !out.iter().any(|e| e == t) {
             out.push(t.to_string());
         }
     }
@@ -2576,11 +2584,23 @@ mod write_deliverable_tests {
     }
 
     #[test]
-    fn source_extension_is_not_a_report() {
-        assert!(extract_write_targets_from_directive(
-            "Write the implementation to crates/foo/src/lib.rs"
-        )
-        .is_empty());
+    fn source_extension_is_extracted_as_write_target() {
+        assert_eq!(
+            extract_write_targets_from_directive(
+                "Write the implementation to crates/foo/src/lib.rs"
+            ),
+            vec!["crates/foo/src/lib.rs".to_string()]
+        );
+    }
+
+    #[test]
+    fn python_test_file_is_extracted() {
+        assert_eq!(
+            extract_write_targets_from_directive(
+                "Create glm-5.3-flash-from-scratch/tests/test_vision_unit.py"
+            ),
+            vec!["glm-5.3-flash-from-scratch/tests/test_vision_unit.py".to_string()]
+        );
     }
 
     #[test]

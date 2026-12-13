@@ -65,8 +65,14 @@ pub fn sanitize_json_escapes(json_str: &str) -> String {
 ///
 /// Both may be bare or wrapped in ```json fences.
 fn try_unwrap_envelope(s: &str) -> Option<Vec<crate::agent_protocol::AgentAction>> {
-    let stripped =
-        s.trim_start_matches("```json").trim_start_matches("```").trim_end_matches("```").trim();
+    let stripped = if let Some(a) = s.find("```") {
+        let r = &s[a + 3..];
+        let r = r.strip_prefix("json").unwrap_or(r);
+        let r = r.trim_start_matches(['\r', '\n']);
+        r.find("```").map(|b| r[..b].trim()).unwrap_or(r.trim())
+    } else {
+        s.trim()
+    };
     let candidates: [&str; 2] = [s, stripped];
     for candidate in candidates {
         if candidate.is_empty() {
@@ -114,6 +120,11 @@ pub fn extract_actions(response: &str) -> Result<Vec<AgentAction>> {
     let text = response.trim();
     if text.is_empty() || text == "[]" {
         return Ok(vec![]);
+    }
+
+    // 1. Deterministic <tool_call> markup (provider-agnostic)
+    if let Some(actions) = parse_tool_call_markup(text) {
+        return Ok(actions);
     }
 
     // Fix 2: Envelope unwrap for common "plan then execute" shapes.
@@ -625,9 +636,51 @@ fn inject_missing_reasoning_key(raw: &str) -> String {
     out
 }
 
+fn fix_unescaped_string_quotes(json: &str) -> String {
+    let chars: Vec<char> = json.chars().collect();
+    let mut result = String::with_capacity(json.len() + 128);
+    let mut in_string = false;
+    let mut escape = false;
+
+    for (i, &ch) in chars.iter().enumerate() {
+        if escape {
+            result.push(ch);
+            escape = false;
+            continue;
+        }
+        match ch {
+            '\\' => {
+                result.push('\\');
+                escape = true;
+            }
+            '"' => {
+                if !in_string {
+                    in_string = true;
+                    result.push('"');
+                } else {
+                    let mut j = i + 1;
+                    while j < chars.len() && chars[j].is_whitespace() {
+                        j += 1;
+                    }
+                    let next = chars.get(j).copied().unwrap_or('\0');
+                    if next == ':' || next == ',' || next == '}' || next == ']' || next == '\0' {
+                        in_string = false;
+                        result.push('"');
+                    } else {
+                        result.push_str("\\\"");
+                    }
+                }
+            }
+            _ => result.push(ch),
+        }
+    }
+    result
+}
+
 fn repair_malformed_action_array(raw: &str) -> Option<String> {
     let sliced = slice_first_json_array(raw);
-    let repaired = inject_missing_reasoning_key(sliced);
+    let quote_fixed = fix_unescaped_string_quotes(sliced);
+    let repaired = inject_missing_reasoning_key(&quote_fixed);
     if repaired != raw {
         Some(repaired)
     } else {
@@ -1029,5 +1082,104 @@ mod envelope_unwrap_tests {
         let parsed = extract_actions(raw).expect("bare array must be unaffected");
         assert_eq!(parsed.len(), 1);
         assert!(matches!(parsed[0], AgentAction::ReadFile { .. }));
+    }
+}
+
+
+/// Deterministic parser for `<tool_call>NAME<arg_key>K</arg_key><arg_value>V</arg_value>...</tool_call>`.
+/// Returns None unless at least one call deserializes into AgentAction.
+fn parse_tool_call_markup(text: &str) -> Option<Vec<AgentAction>> {
+    const OPEN: &str = "<tool_call>";
+    if !text.contains(OPEN) {
+        return None;
+    }
+    const RAW_KEYS: &[&str] = &[
+        "content", "new_body", "replacement", "search", "replace", "target",
+        "new_str", "old_str", "diff", "patch", "command", "reasoning",
+    ];
+    const INT_KEYS: &[&str] = &[
+        "start_line", "max_lines", "end_line", "line", "line_start", "line_end",
+    ];
+    let mut actions: Vec<AgentAction> = Vec::new();
+    for chunk in text.split(OPEN).skip(1) {
+        let chunk = chunk.split("</tool_call>").next().unwrap_or(chunk);
+        let name_end = chunk.find("<arg_key>").unwrap_or(chunk.len());
+        let name = chunk[..name_end].trim();
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            continue;
+        }
+        let mut obj = serde_json::Map::new();
+        obj.insert("type".to_string(), serde_json::Value::String(name.to_string()));
+        let mut rest = &chunk[name_end..];
+        while let Some(ks) = rest.find("<arg_key>") {
+            let after_k = &rest[ks + "<arg_key>".len()..];
+            let Some(ke) = after_k.find("</arg_key>") else { break };
+            let key = after_k[..ke].trim().to_string();
+            let after_key = &after_k[ke + "</arg_key>".len()..];
+            let Some(vs) = after_key.find("<arg_value>") else { break };
+            let val_area = &after_key[vs + "<arg_value>".len()..];
+            let (raw, next) = match val_area.find("</arg_value>") {
+                Some(ve) => (&val_area[..ve], &val_area[ve + "</arg_value>".len()..]),
+                None => (val_area, ""),
+            };
+            let value = if RAW_KEYS.contains(&key.as_str()) {
+                serde_json::Value::String(raw.to_string())
+            } else if INT_KEYS.contains(&key.as_str()) {
+                match raw.trim().parse::<i64>() {
+                    Ok(n) => serde_json::Value::from(n),
+                    Err(_) => serde_json::Value::String(raw.trim().to_string()),
+                }
+            } else if key == "confidence" {
+                match raw.trim().parse::<f64>() {
+                    Ok(f) => serde_json::Value::from(f),
+                    Err(_) => serde_json::Value::String(raw.trim().to_string()),
+                }
+            } else {
+                serde_json::Value::String(raw.trim().to_string())
+            };
+            obj.insert(key, value);
+            rest = next;
+        }
+        if let Ok(action) = serde_json::from_value::<AgentAction>(serde_json::Value::Object(obj)) {
+            actions.push(action);
+        }
+    }
+    if actions.is_empty() {
+        None
+    } else {
+        Some(actions)
+    }
+}
+
+#[cfg(test)]
+mod tool_call_markup_tests {
+    use super::extract_actions;
+    use crate::agent_protocol::AgentAction;
+
+    #[test]
+    fn write_file_markup_keeps_multiline_python_intact() {
+        let raw = "I will write it.\n<tool_call>write_file<arg_key>path</arg_key><arg_value>t/test_a.py</arg_value><arg_key>content</arg_key><arg_value>\"\"\"Doc.\"\"\"\nimport torch\n\n\ndef test_x():\n    assert True\n</arg_value><arg_key>reasoning</arg_key><arg_value>skeleton</arg_value></tool_call>";
+        let acts = extract_actions(raw).expect("markup must parse");
+        assert_eq!(acts.len(), 1);
+        match &acts[0] {
+            AgentAction::WriteFile { path, content, .. } => {
+                assert_eq!(path, "t/test_a.py");
+                assert!(content.contains("def test_x():"), "{content:?}");
+            }
+            other => panic!("unexpected action: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn read_file_chunk_markup_coerces_numbers() {
+        let raw = "<tool_call>read_file_chunk<arg_key>path</arg_key><arg_value>a.py</arg_value><arg_key>start_line</arg_key><arg_value>10</arg_value><arg_key>max_lines</arg_key><arg_value>50</arg_value></tool_call>";
+        let acts = extract_actions(raw).expect("markup must parse");
+        match &acts[0] {
+            AgentAction::ReadFileChunk { path, start_line, max_lines, .. } => {
+                assert_eq!(path, "a.py");
+                assert_eq!((*start_line, *max_lines), (10, 50));
+            }
+            other => panic!("unexpected action: {other:?}"),
+        }
     }
 }

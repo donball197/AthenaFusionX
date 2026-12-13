@@ -170,10 +170,7 @@ impl EpistemicEngine {
                             } else {
                                 Some(serde_json::json!({ "thinkingBudget": 0 }))
                             }
-                        } else if ep_l.contains("gemini-3")
-                            || ep_l.contains("gemini-4")
-                            || ep_l.contains("flash-lite")
-                        {
+                        } else if ep_l.contains("gemini-3") || ep_l.contains("flash-lite") {
                             Some(serde_json::json!({ "thinkingLevel": "MINIMAL" }))
                         } else {
                             None
@@ -302,7 +299,6 @@ impl EpistemicEngine {
                                     "clear_thinking": true
                                 });
                             } else if ep_lower.contains("minimax") {
-                                p["reasoning_effort"] = serde_json::json!("low");
                                 p["chat_template_kwargs"] = serde_json::json!({
                                     "enable_thinking": false,
                                     "clear_thinking": true
@@ -362,6 +358,7 @@ impl EpistemicEngine {
                             "[RETRY] {} connection-error attempt {}/2: {}",
                             model_endpoint, retries, last_err
                         );
+                        Self::note_model_overload(model_endpoint);
                         if (timed_out && model_idx + 1 < total_models) || retries >= 2 {
                             break;
                         }
@@ -990,9 +987,10 @@ impl EpistemicEngine {
         api_key: &str,
         problem: &str,
         world_context: &str,
+        contract_signature: &str,
     ) -> Result<Vec<String>> {
         Self::generate_hypotheses_with_signature(
-            client, api_key, problem, world_context, "",
+            client, api_key, problem, world_context, contract_signature,
         )
         .await
     }
@@ -2227,7 +2225,7 @@ mod tests {
 
 You MUST verify the mutation by running `cargo check -p math_utils`."#;
 
-        let strategies = EpistemicEngine::generate_hypotheses(&Client::new(), "", directive, "")
+        let strategies = EpistemicEngine::generate_hypotheses(&Client::new(), "", directive, "", "")
             .await
             .expect("compound patch mission should produce a deterministic strategy");
 
@@ -2245,7 +2243,7 @@ You MUST verify the mutation by running `cargo check -p math_utils`."#;
     async fn command_only_mission_still_prefers_execute_command() {
         let directive = "Execute cargo check -p math_utils to verify the package.";
 
-        let strategies = EpistemicEngine::generate_hypotheses(&Client::new(), "", directive, "")
+        let strategies = EpistemicEngine::generate_hypotheses(&Client::new(), "", directive, "", "")
             .await
             .expect("command-only mission should produce a deterministic strategy");
 
@@ -2262,7 +2260,7 @@ READ_OK:crates/runtime_core/src/cortical_loop.rs
 
 NODE COMPLETION RULE: Every mandatory criterion must be physically evidenced before this node can be considered complete."#;
 
-        let strategies = EpistemicEngine::generate_hypotheses(&Client::new(), "", directive, "")
+        let strategies = EpistemicEngine::generate_hypotheses(&Client::new(), "", directive, "", "")
             .await
             .expect("READ_OK directive should produce a deterministic strategy");
 
@@ -2281,7 +2279,7 @@ MANDATORY NODE SUCCESS CRITERIA:
 READ_OK:crates/runtime_core/src/router.rs
 READ_FUNCTION_OK:crates/runtime_core/src/router.rs:route"#;
 
-        let strategies = EpistemicEngine::generate_hypotheses(&Client::new(), "", directive, "")
+        let strategies = EpistemicEngine::generate_hypotheses(&Client::new(), "", directive, "", "")
             .await
             .expect("compound read directive should produce a deterministic strategy");
 
@@ -2295,7 +2293,7 @@ READ_FUNCTION_OK:crates/runtime_core/src/router.rs:route"#;
     async fn explicit_search_memory_directive_is_authoritative() {
         let directive = "Use the SearchMemory tool to recall prior memory specifically about host observations involving uptime, filesystem or disk capacity, available memory/RAM, and load average.";
 
-        let strategies = EpistemicEngine::generate_hypotheses(&Client::new(), "", directive, "")
+        let strategies = EpistemicEngine::generate_hypotheses(&Client::new(), "", directive, "", "")
             .await
             .expect("explicit SearchMemory directive should produce a deterministic strategy");
 
@@ -2314,7 +2312,7 @@ SEARCH_MEMORY_OK:compiler_critic_prior_lessons
 
 NODE COMPLETION RULE: Every mandatory criterion must be physically evidenced."#;
 
-        let strategies = EpistemicEngine::generate_hypotheses(&Client::new(), "", directive, "")
+        let strategies = EpistemicEngine::generate_hypotheses(&Client::new(), "", directive, "", "")
             .await
             .expect("compound READ + MEMORY mission should produce strategies");
 
@@ -2521,7 +2519,7 @@ SEARCH_CODE_OK:compiler_critic
 
 NODE COMPLETION RULE: Every mandatory criterion must be physically evidenced."#;
 
-        let strategies = EpistemicEngine::generate_hypotheses(&Client::new(), "", directive, "")
+        let strategies = EpistemicEngine::generate_hypotheses(&Client::new(), "", directive, "", "")
             .await
             .expect("compound READ + SEARCH_CODE mission should produce strategies");
 
