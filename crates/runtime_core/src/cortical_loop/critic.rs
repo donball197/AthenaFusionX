@@ -205,7 +205,7 @@ impl CorticalLoop {
         let mut actions = match self.filter_anti_loop(session, actions) {
             AntiLoopOutcome::Proceed(acts) => acts,
             AntiLoopOutcome::NeedsStrategize => return Ok(CortexState::Strategize),
-            AntiLoopOutcome::StuckNodeFailed { belief, evidence } => {
+            AntiLoopOutcome::StuckNodeFailed { belief, .. } => {
                 return Ok(CortexState::Fail { belief });
             }
         };
@@ -1911,7 +1911,7 @@ fn critic_self_consistency_guard(proposed_replace: &str, previous_veto_reasoning
         return false;
     }
     // The proposal must contain an assertion fix matching the prescription
-    
+
     proposed_replace.contains("assert")
         && (proposed_replace.contains("== 3")
             || proposed_replace.contains("== 2")

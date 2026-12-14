@@ -514,10 +514,8 @@ impl CorticalLoop {
                         &session.contract.conditions,
                     );
 
-                let term_gate = crate::cortical::terminal_gate::TerminalGate::evaluate(
-                    session,
-                    current_belief,
-                );
+                let term_gate =
+                    crate::cortical::terminal_gate::TerminalGate::evaluate(session, current_belief);
 
                 if is_halt_action
                     && deterministic_contract_satisfied

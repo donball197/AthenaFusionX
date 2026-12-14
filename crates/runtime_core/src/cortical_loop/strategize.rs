@@ -136,9 +136,7 @@ impl CorticalLoop {
                         .to_string(),
                 );
                 let best_belief = session.graph.best_hypothesis_belief();
-                return Ok(CortexState::Fail {
-                    belief: best_belief,
-                });
+                return Ok(CortexState::Fail { belief: best_belief });
             }
         };
 
@@ -2426,9 +2424,7 @@ impl CorticalLoop {
                     "[PARSE_LOOP] identical proposal rejected {} times; failing node",
                     repeats + 1
                 );
-                return Ok(CortexState::Fail {
-                    belief: current_belief,
-                });
+                return Ok(CortexState::Fail { belief: current_belief });
             }
             {
                 let mut pruned = String::with_capacity(session.local_evidence.len());
@@ -2468,9 +2464,7 @@ impl CorticalLoop {
 
             let mut belief_after = current_belief;
             if consecutive_parse_faults(&session.local_evidence) >= 5 {
-                return Ok(CortexState::Fail {
-                    belief: current_belief,
-                });
+                return Ok(CortexState::Fail { belief: current_belief });
             }
             if let Some(h_id) = session.best_hypothesis_id {
                 let live_count = session.graph.live_hypothesis_count();
@@ -2547,9 +2541,7 @@ impl CorticalLoop {
                         .unwrap_or(false);
                 if big_existing && cleaned.contains("[WRITE_CONFORMANCE_FAILED]") {
                     if cleaned.matches("[WRITE_REJECTED_EXISTING]").count() >= 4 {
-                        return Ok(CortexState::Fail {
-                            belief: current_belief,
-                        });
+                        return Ok(CortexState::Fail { belief: current_belief });
                     }
                     session.local_evidence.push_str(&format!(
                         "[WRITE_REJECTED_EXISTING] `{}` exists and failed conformance; full rewrites are disabled. Emit `diff_patch` or `replace_lines` for the failing lines only.\n",
@@ -2770,9 +2762,7 @@ impl CorticalLoop {
                         "\n[WRITE_TRUNCATION_TERMINAL] Refused incomplete deliverable '{}' after {} rejections. No WRITE_OK or completion claim is authorized.\n",
                         path, prior
                     ));
-                        return Ok(CortexState::Fail {
-                        belief: current_belief,
-                    });
+                        return Ok(CortexState::Fail { belief: current_belief });
                     }
                 }
             } else if path.ends_with(".py")
@@ -2921,9 +2911,7 @@ impl CorticalLoop {
             let snippet: String = raw_proposal.chars().take(500).collect();
             let repeats = session.local_evidence.matches(snippet.as_str()).count();
             if repeats >= 2 {
-                return Ok(CortexState::Fail {
-                    belief: current_belief,
-                });
+                return Ok(CortexState::Fail { belief: current_belief });
             }
             session.local_evidence.push_str(&msg);
             if let Some(h_id) = session.best_hypothesis_id {
@@ -4111,14 +4099,6 @@ pub(super) async fn run_delegated_python_test_check_with_lf(
 
 pub(super) async fn run_delegated_python_test_check_raw(path: &str) -> Option<Result<(), String>> {
     run_delegated_python_test_check_with_lf(path, false).await
-}
-
-#[allow(dead_code)] // no caller currently; kept for delegated pytest checks
-pub(super) async fn run_delegated_python_test_check(path: &str) -> Option<Result<(), String>> {
-    match run_delegated_python_test_check_raw(path).await {
-        Some(Err(raw)) => Some(Err(condense_pytest_output(&raw, 6000))),
-        other => other,
-    }
 }
 
 pub(crate) fn ast_test_repair_enabled() -> bool {
@@ -6949,14 +6929,10 @@ fn normalized_py_test_signature(block: &str) -> String {
         if t.is_empty() || t.starts_with('#') {
             continue;
         }
-        if !seen_def
-            && (t.starts_with("def ") || t.starts_with("async def "))
-        {
+        if !seen_def && (t.starts_with("def ") || t.starts_with("async def ")) {
             seen_def = true;
             in_def = true;
-            let after = t
-                .trim_start_matches("async ")
-                .trim_start_matches("def ");
+            let after = t.trim_start_matches("async ").trim_start_matches("def ");
             if let Some(p) = after.find('(') {
                 tokens.push(format!("def {}", &after[p..]));
             } else {
@@ -6984,10 +6960,26 @@ fn test_clone_base_stem(name: &str) -> &str {
         return name;
     }
     const CLONE_SUFFIXES: &[&str] = &[
-        "_fixed", "_fix", "_recheck", "_retry", "_verified",
-        "_verify", "_updated", "_math_check", "_check", "_logic",
-        "_extended", "_extra", "_duplicate", "_dup", "_copy",
-        "_alt", "_new", "_v2", "_v3", "_v4",
+        "_fixed",
+        "_fix",
+        "_recheck",
+        "_retry",
+        "_verified",
+        "_verify",
+        "_updated",
+        "_math_check",
+        "_check",
+        "_logic",
+        "_extended",
+        "_extra",
+        "_duplicate",
+        "_dup",
+        "_copy",
+        "_alt",
+        "_new",
+        "_v2",
+        "_v3",
+        "_v4",
     ];
     let mut cur = name;
     loop {
@@ -7003,9 +6995,7 @@ fn test_clone_base_stem(name: &str) -> &str {
         }
         if !stripped {
             if let Some(head) = cur.strip_suffix("_errors") {
-                if head.ends_with("_validation")
-                    || head.ends_with("_invalid")
-                {
+                if head.ends_with("_validation") || head.ends_with("_invalid") {
                     cur = head;
                     stripped = true;
                 }
@@ -7070,9 +7060,7 @@ fn merge_preserving_passing_tests(path: &str, new_code: &str) -> String {
         .collect();
     let mut result = new_code.to_string();
     for (name, body) in &disk_fns {
-        if !new_fns.contains_key(name)
-            && (name.starts_with("test_") || name.starts_with("_ref_"))
-        {
+        if !new_fns.contains_key(name) && (name.starts_with("test_") || name.starts_with("_ref_")) {
             if name.starts_with("test_") {
                 let sig = normalized_py_test_signature(body);
                 if !sig.is_empty() && new_sigs.contains(&sig) {
@@ -7288,14 +7276,11 @@ fn merge_python_delta_batch(base: &str, delta: &str) -> String {
     }
     let mut result = out_lines.join("\n");
     let base_blocks = extract_py_top_blocks(base);
-    let mut seen_names: BTreeSet<String> =
-        base_blocks.iter().map(|(n, _)| n.clone()).collect();
+    let mut seen_names: BTreeSet<String> = base_blocks.iter().map(|(n, _)| n.clone()).collect();
     let mut seen_stems: BTreeSet<String> = base_blocks
         .iter()
         .filter(|(n, _)| n.starts_with("test_"))
-        .flat_map(|(n, _)| {
-            [n.clone(), test_clone_base_stem(n).to_string()]
-        })
+        .flat_map(|(n, _)| [n.clone(), test_clone_base_stem(n).to_string()])
         .collect();
     let mut seen_sigs: BTreeSet<String> = base_blocks
         .iter()

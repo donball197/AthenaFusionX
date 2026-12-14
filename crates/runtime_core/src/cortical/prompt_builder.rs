@@ -244,10 +244,7 @@ fn extract_observed_actual_constraints(failures: &[String]) -> Vec<String> {
                         ),
                         r
                     ));
-                
-                } else if r.starts_with("+  where ")
-                    || r.starts_with("+ where ")
-                {
+                } else if r.starts_with("+  where ") || r.starts_with("+ where ") {
                     let s: String = r.chars().take(180).collect();
                     push(format!("Observed expression value: `{}`", s));
                 } else if r.starts_with("Mismatched elements:")

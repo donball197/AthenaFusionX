@@ -1,8 +1,6 @@
 use crate::json_parser::sanitize_json_escapes;
 use crate::provider::{resolve_provider, AuthStyle};
-use crate::tools::schema::{
-    all_tool_declarations, extract_tool_calls_from_response,
-};
+use crate::tools::schema::{all_tool_declarations, extract_tool_calls_from_response};
 use anyhow::{anyhow, Result};
 use nexus_strategy_algorithms::{DirectiveInputs, DirectiveStrategyCompiler};
 use reqwest::Client;
@@ -463,30 +461,29 @@ impl EpistemicEngine {
                             break;
                         }
                     }
-                    "nvidia" | "nexus" | "bob"
-                        if body.get("error").is_some() => {
+                    "nvidia" | "nexus" | "bob" if body.get("error").is_some() => {
+                        eprintln!(
+                            "[MODEL TRACE] <- err model={} provider={} status={} body={:?}",
+                            model_endpoint,
+                            resolved.provider_name,
+                            status,
+                            body.get("error")
+                        );
+                        last_err = anyhow!("NVIDIA/Nexus API Error: {:?}", body);
+                        if !strip_reasoning_params
+                            && resolved.provider_name == "nvidia"
+                            && (status == reqwest::StatusCode::BAD_REQUEST
+                                || status.as_u16() == 422)
+                        {
                             eprintln!(
-                                "[MODEL TRACE] <- err model={} provider={} status={} body={:?}",
-                                model_endpoint,
-                                resolved.provider_name,
-                                status,
-                                body.get("error")
-                            );
-                            last_err = anyhow!("NVIDIA/Nexus API Error: {:?}", body);
-                            if !strip_reasoning_params
-                                && resolved.provider_name == "nvidia"
-                                && (status == reqwest::StatusCode::BAD_REQUEST
-                                    || status.as_u16() == 422)
-                            {
-                                eprintln!(
                                     "[MODEL TRACE] stripping reasoning_effort/chat_template_kwargs after {} on {}",
                                     status, model_endpoint
                                 );
-                                strip_reasoning_params = true;
-                                continue;
-                            }
-                            break;
+                            strip_reasoning_params = true;
+                            continue;
                         }
+                        break;
+                    }
                     _ => {}
                 }
 
@@ -2509,8 +2506,7 @@ fn strip_empty_tools(payload: &Value) -> Option<Value> {
         .pointer("/tools/0/functionDeclarations")
         .and_then(|v| v.as_array())
         .is_some_and(|a| a.is_empty());
-    let empty_tools =
-        payload.get("tools").and_then(|v| v.as_array()).is_some_and(|a| a.is_empty());
+    let empty_tools = payload.get("tools").and_then(|v| v.as_array()).is_some_and(|a| a.is_empty());
     if !(empty_decls || empty_tools) {
         return None;
     }

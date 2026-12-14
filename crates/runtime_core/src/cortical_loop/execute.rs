@@ -1137,9 +1137,7 @@ impl CorticalLoop {
                     session.local_evidence.push_str(
                         "[WRITE_CONFORMANCE_TERMINAL] Could not produce a conforming file after sustained non-progress attempts. No WRITE_OK or completion claim is authorized.\n",
                     );
-                    return Ok(CortexState::Fail {
-                        belief: 0.0,
-                    });
+                    return Ok(CortexState::Fail { belief: 0.0 });
                 }
                 return Ok(CortexState::Strategize);
             }
@@ -1668,10 +1666,8 @@ fn extract_enclosing_failing_tests(content: &str, details: &str, path: &str) -> 
         }) {
             if seen_defs.insert(def_idx) {
                 let end_idx = find_python_def_block(&lines, def_idx);
-                let hit = hit_lines_for_file
-                    .iter()
-                    .copied()
-                    .find(|&ln| ln > def_idx && ln <= end_idx);
+                let hit =
+                    hit_lines_for_file.iter().copied().find(|&ln| ln > def_idx && ln <= end_idx);
                 def_blocks.push((def_idx, end_idx, hit));
             }
         }

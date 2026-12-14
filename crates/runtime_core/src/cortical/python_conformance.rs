@@ -1061,10 +1061,7 @@ pub(crate) fn python_test_coverage_defects(
         let trim_code = code_line.trim();
         if in_import {
             if !import_is_std {
-                push_import_names(
-                    &trim_code.replace(['(', ')'], ""),
-                    &mut imported_project_syms,
-                );
+                push_import_names(&trim_code.replace(['(', ')'], ""), &mut imported_project_syms);
             }
             if trim_code.contains(')') {
                 in_import = false;
