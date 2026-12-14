@@ -2025,12 +2025,11 @@ OUTPUT ONLY VALID JSON matching this schema:
             _ => crate::model_config::get_heavy_models(),
         };
         eprintln!("[VERIFIER] model cascade: {:?}", models);
-        let mut text = String::new();
         let mut stripped = String::new();
         let attempt_slices = Self::verifier_attempt_slices(&models);
         let total_attempts = attempt_slices.len().max(1);
         for (attempt_idx, slice) in attempt_slices.into_iter().enumerate() {
-            text = Self::safe_api_call(client, api_key, slice, &payload).await?;
+            let text = Self::safe_api_call(client, api_key, slice, &payload).await?;
             stripped = Self::strip_thought_tags(&text);
             if serde_json::from_str::<serde_json::Value>(extract_json_block(
                 &sanitize_json_escapes(&stripped),

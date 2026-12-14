@@ -3,7 +3,6 @@ pub(crate) struct MissionScopes<'a> {
     pub(crate) objective: &'a str,
     pub(crate) criteria: &'a str,
     pub(crate) root_directive: &'a str,
-    pub(crate) lineage: &'a str,
 }
 
 impl<'a> MissionScopes<'a> {
@@ -39,7 +38,7 @@ impl<'a> MissionScopes<'a> {
         let lineage_start = raw.find(LINEAGE_HEADER);
 
         if criteria_start.is_none() && root_start.is_none() {
-            return Self { objective: raw, criteria: raw, root_directive: "", lineage: "" };
+            return Self { objective: raw, criteria: raw, root_directive: "" };
         }
 
         let objective_end = criteria_start.or(root_start).unwrap_or(raw.len());
@@ -59,12 +58,7 @@ impl<'a> MissionScopes<'a> {
             (Some(rs), _) => &raw[rs + ROOT_HEADER.len()..],
             _ => "",
         };
-        let lineage = match lineage_start {
-            Some(ls) => &raw[ls + LINEAGE_HEADER.len()..],
-            None => "",
-        };
-
-        Self { objective, criteria, root_directive, lineage }
+        Self { objective, criteria, root_directive }
     }
 
     pub(crate) fn has_criteria_header(&self) -> bool {

@@ -85,11 +85,6 @@ enum CortexState {
     },
     Fail {
         belief: f32,
-        /// Diagnostic-only. The active propagation path returns
-        /// `session.local_evidence` instead of this field (see the
-        /// `CortexState::Fail` arm in `ignite_with_evidence`), so it is
-        /// retained for constructors but never read.
-        evidence: String,
     },
 }
 

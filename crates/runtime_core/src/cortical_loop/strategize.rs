@@ -138,7 +138,6 @@ impl CorticalLoop {
                 let best_belief = session.graph.best_hypothesis_belief();
                 return Ok(CortexState::Fail {
                     belief: best_belief,
-                    evidence: "No viable hypotheses left.".to_string(),
                 });
             }
         };
@@ -2429,10 +2428,6 @@ impl CorticalLoop {
                 );
                 return Ok(CortexState::Fail {
                     belief: current_belief,
-                    evidence: format!(
-                        "[PARSE_LOOP_TERMINAL] Identical unparseable proposal repeated {} times.",
-                        repeats + 1
-                    ),
                 });
             }
             {
@@ -2475,7 +2470,6 @@ impl CorticalLoop {
             if consecutive_parse_faults(&session.local_evidence) >= 5 {
                 return Ok(CortexState::Fail {
                     belief: current_belief,
-                    evidence: "[PARSE_LOOP_TERMINAL] Repeated unparseable proposals (5+ consecutive faults).".to_string(),
                 });
             }
             if let Some(h_id) = session.best_hypothesis_id {
@@ -2555,7 +2549,6 @@ impl CorticalLoop {
                     if cleaned.matches("[WRITE_REJECTED_EXISTING]").count() >= 4 {
                         return Ok(CortexState::Fail {
                             belief: current_belief,
-                            evidence: "[WRITE_REJECTED_EXISTING_TERMINAL] Strategist kept proposing a full rewrite.".to_string(),
                         });
                     }
                     session.local_evidence.push_str(&format!(
@@ -2779,10 +2772,6 @@ impl CorticalLoop {
                     ));
                         return Ok(CortexState::Fail {
                         belief: current_belief,
-                        evidence: format!(
-                            "[WRITE_TRUNCATION_TERMINAL] Deliverable `{}` could not be produced complete in {} attempts ({} bytes).",
-                            path, prior, content.len()
-                        ),
                     });
                     }
                 }
@@ -2934,10 +2923,6 @@ impl CorticalLoop {
             if repeats >= 2 {
                 return Ok(CortexState::Fail {
                     belief: current_belief,
-                    evidence: format!(
-                        "[PARSE_LOOP_TERMINAL] Repeated empty-query search_code {} times.",
-                        repeats + 1
-                    ),
                 });
             }
             session.local_evidence.push_str(&msg);

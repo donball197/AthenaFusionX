@@ -206,7 +206,7 @@ impl CorticalLoop {
             AntiLoopOutcome::Proceed(acts) => acts,
             AntiLoopOutcome::NeedsStrategize => return Ok(CortexState::Strategize),
             AntiLoopOutcome::StuckNodeFailed { belief, evidence } => {
-                return Ok(CortexState::Fail { belief, evidence });
+                return Ok(CortexState::Fail { belief });
             }
         };
 

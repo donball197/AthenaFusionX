@@ -1139,7 +1139,6 @@ impl CorticalLoop {
                     );
                     return Ok(CortexState::Fail {
                         belief: 0.0,
-                        evidence: "[WRITE_CONFORMANCE_TERMINAL]".to_string(),
                     });
                 }
                 return Ok(CortexState::Strategize);
