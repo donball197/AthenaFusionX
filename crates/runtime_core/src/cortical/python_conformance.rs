@@ -198,8 +198,7 @@ pub(crate) fn python_deliverable_stub_defects(path: &str, content: &str) -> Vec<
                         continue;
                     }
                     for delim in ["\x22\x22\x22", "'''"] {
-                        if b_trim.starts_with(delim) {
-                            let rest = &b_trim[delim.len()..];
+                        if let Some(rest) = b_trim.strip_prefix(delim) {
                             if !rest.contains(delim) {
                                 in_docstring = Some(delim);
                             }
@@ -262,7 +261,6 @@ pub(crate) fn python_deliverable_stub_defects(path: &str, content: &str) -> Vec<
 ///   * `under|at most N lines`      -> line cap (all lines counted)
 ///
 /// Returns human-readable defects; empty means conformant.
-
 pub(crate) fn python_test_tautology_defects(path: &str, content: &str) -> Vec<String> {
     let mut defects = Vec::new();
     if !is_python_test_file(path) {
@@ -526,7 +524,7 @@ pub(crate) fn python_conformance_defects(
                     && after[ext.len()..]
                         .chars()
                         .next()
-                        .map_or(true, |c| !c.is_ascii_alphanumeric() && c != '_')
+                        .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
             });
             let preceded_by_slash = start > 0 && bytes[start - 1] == b'/';
             let followed_by_slash = end < bytes.len() && bytes[end] == b'/';
@@ -838,7 +836,7 @@ fn cov_explicit_test_floor(req_lower: &str) -> usize {
             (t.parse::<usize>().ok(), 0usize, false)
         };
         let Some(n) = num_opt else { continue };
-        if n < 2 || n > 500 {
+        if !(2..=500).contains(&n) {
             continue;
         }
         let mut found_test = false;
@@ -1064,7 +1062,7 @@ pub(crate) fn python_test_coverage_defects(
         if in_import {
             if !import_is_std {
                 push_import_names(
-                    &trim_code.replace('(', "").replace(')', ""),
+                    &trim_code.replace(['(', ')'], ""),
                     &mut imported_project_syms,
                 );
             }
@@ -1081,7 +1079,7 @@ pub(crate) fn python_test_coverage_defects(
             import_is_std = cov_is_std_or_framework_mod(mod_root);
             if let Some((_, rhs)) = rest.split_once(" import ") {
                 if !import_is_std {
-                    let clean = rhs.replace('(', "").replace(')', "");
+                    let clean = rhs.replace(['(', ')'], "");
                     push_import_names(&clean, &mut imported_project_syms);
                 }
                 if rhs.contains('(') && !rhs.contains(')') {
@@ -1150,7 +1148,7 @@ pub(crate) fn python_test_coverage_defects(
                 if [".py", ".rs", ".md", ".ts", ".js"].iter().any(|e| chunk.contains(e)) {
                     continue;
                 }
-                for part in chunk.split(|c: char| c == '/' || c == ',') {
+                for part in chunk.split(['/', ',']) {
                     let tok = part.trim_matches(|c: char| {
                         matches!(c, '`' | ':' | ',' | ';' | '"' | '\'' | '*')
                     });
@@ -1179,7 +1177,7 @@ pub(crate) fn python_test_coverage_defects(
         } else if t.contains(',') && !t.starts_with('#') {
             let mut lc: Vec<String> = Vec::new();
             let mut ls: Vec<String> = Vec::new();
-            for part in t.split(|c: char| matches!(c, ',' | ';')) {
+            for part in t.split([',', ';']) {
                 for chunk in part.split_whitespace() {
                     if [".py", ".rs", ".md", ".ts", ".js"].iter().any(|e| chunk.contains(e))
                         || chunk.contains('/')

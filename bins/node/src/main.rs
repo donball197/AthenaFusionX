@@ -178,10 +178,8 @@ async fn execute_physical(Json(action): Json<AgentAction>) -> impl IntoResponse 
     // ⚡ FIX: ToolExecutor was deleted during the Executor Unification pass.
     // As `nexus_node` acts as a remote satellite without a true Memory Palace
     // or VmoState right now, we spin up a localized RoboticExecutor instance.
-    let (tx, _) = tokio::sync::broadcast::channel(1);
     let mut executor = nexus_runtime_core::executor::RoboticExecutor::new(
         String::new(), // Edge nodes don't need the API key
-        tx,
     );
 
     // Mock up the substrate dependencies for the edge node

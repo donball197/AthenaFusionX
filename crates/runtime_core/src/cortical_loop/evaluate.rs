@@ -515,7 +515,7 @@ impl CorticalLoop {
                     );
 
                 let term_gate = crate::cortical::terminal_gate::TerminalGate::evaluate(
-                    &session,
+                    session,
                     current_belief,
                 );
 

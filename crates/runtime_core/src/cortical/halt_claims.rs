@@ -275,104 +275,6 @@ mod unsupported_absence_tests {
     }
 }
 
-/// Check a report `write_file` payload's backticked symbol claims against
-/// gathered physical evidence (READ_OK / READ_CHUNK_OK / SEARCH_*_OK / CMD_OK).
-/// When `allow_objective_corpus` is true (zero-recon synthesis tasks with no
-/// read/search/command criteria), symbols named directly in `objective` are
-/// also permitted; fabricated symbols absent from both are still rejected.
-/// Count distinct source symbols in `text` that are verified (present) in
-/// `corpus`. Extracts both backticked names and plain-text code-like
-/// identifiers (snake_case, CamelCase, module::path). Framework markers
-/// and CLI tool names are excluded via `is_grounding_skip_token`.
-///
-/// The halt pre-gate previously counted only backticked names, so a
-/// well-reasoned halt that named `validate_success_contracts` and
-/// `TaskGraph` without backticks was rejected as "0 verified symbols".
-/// Standalone count for callers that need just the number. The inline
-/// extraction in `report_defects` is the primary fix; this helper is used
-/// by integration tests and future callers.
-pub fn count_verified_symbols(text: &str, corpus: &str) -> usize {
-    use std::collections::HashSet;
-    let mut verified: HashSet<String> = HashSet::new();
-
-    // 1. Backticked names (existing extraction behaviour)
-    let mut segments = text.split('`');
-    while let Some(_before) = segments.next() {
-        if let Some(name) = segments.next() {
-            let name = name.trim();
-            if name.len() >= 3 && !is_grounding_skip_token(name) && corpus.contains(name) {
-                verified.insert(name.to_string());
-            }
-        }
-    }
-
-    // 2. Plain-text code-like identifiers
-    for token in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':')) {
-        let t = token.trim_matches(':');
-        if t.len() >= 4
-            && is_code_identifier(t)
-            && !is_grounding_skip_token(t)
-            && symbol_in_corpus(corpus, t)
-        {
-            verified.insert(t.to_string());
-        }
-    }
-
-    verified.len()
-}
-
-/// True for snake_case (contains `_`), `module::path`, or CamelCase
-/// (2+ uppercase, 1+ lowercase). Filters out ordinary English words.
-fn is_code_identifier(s: &str) -> bool {
-    if s.contains('_') && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        return true;
-    }
-    if s.contains("::") {
-        return true;
-    }
-    let upper = s.chars().filter(|c| c.is_ascii_uppercase()).count();
-    let lower = s.chars().filter(|c| c.is_ascii_lowercase()).count();
-    upper >= 2 && lower >= 1 && s.chars().all(|c| c.is_ascii_alphanumeric())
-}
-
-/// Check corpus for the full name; for `Type::method` also accept the
-/// type portion alone (the method may not appear verbatim in evidence).
-fn symbol_in_corpus(corpus: &str, name: &str) -> bool {
-    if corpus.contains(name) {
-        return true;
-    }
-    if let Some(first) = name.split("::").next() {
-        return first != name && corpus.contains(first);
-    }
-    false
-}
-
-#[cfg(test)]
-mod count_verified_symbols_tests {
-    use super::count_verified_symbols;
-
-    #[test]
-    fn accepts_plain_text_identifiers() {
-        let corpus = "pub fn validate_success_contracts() {}\npub struct TaskGraph {}\n";
-        let text = "ROOT_CAUSE: The `validate_success_contracts` function in TaskGraph nodes.";
-        assert!(count_verified_symbols(text, corpus) >= 2);
-    }
-
-    #[test]
-    fn excludes_framework_markers() {
-        let corpus = "[WRITE_OK] file.md\n[CMD_OK] Command: echo\n";
-        let text = "Evidence includes WRITE_OK and CMD_OK markers.";
-        assert_eq!(count_verified_symbols(text, corpus), 0);
-    }
-
-    #[test]
-    fn counts_module_paths_via_type_name() {
-        let corpus = "pub struct SubgoalCompletionEngine {}\npub fn evaluate() {}\n";
-        let text = "The SubgoalCompletionEngine::evaluate function checks completion.";
-        assert!(count_verified_symbols(text, corpus) >= 1);
-    }
-}
-
 fn bounded_edit_distance(a: &[u8], b: &[u8], max_d: usize) -> Option<usize> {
     if a.len().abs_diff(b.len()) > max_d {
         return None;
@@ -975,27 +877,6 @@ fn words_at(hay: &str, needle: &str) -> Vec<usize> {
         })
         .map(|(i, _)| i)
         .collect()
-}
-
-fn range_after(window: &str) -> Option<(usize, usize)> {
-    let i = window.find("ines ")? + "ines ".len();
-    let rest = window[i..].trim_start_matches(|c: char| !c.is_ascii_digit());
-    let a: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    if a.is_empty() {
-        return None;
-    }
-    let mut r = &rest[a.len()..];
-    for sep in ["-", "\u{2013}", "\u{2014}", " to ", " - "].iter() {
-        if let Some(x) = r.strip_prefix(*sep) {
-            r = x;
-            break;
-        }
-    }
-    let b: String = r.chars().take_while(|c| c.is_ascii_digit()).collect();
-    if b.is_empty() {
-        return None;
-    }
-    Some((a.parse().ok()?, b.parse().ok()?))
 }
 
 fn all_ranges(s: &str) -> Vec<(usize, usize)> {

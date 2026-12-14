@@ -169,18 +169,15 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Default)]
 pub enum CognitivePhase {
+    #[default]
     Recon,
     DeliverableWrite,
     SurgicalRepair,
     SynthesisHalt,
 }
 
-impl Default for CognitivePhase {
-    fn default() -> Self {
-        CognitivePhase::Recon
-    }
-}
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct EvidenceLog {

@@ -211,7 +211,6 @@ pub enum FsmState {
 pub struct RoboticExecutor {
     pub current_state: FsmState,
     pub api_key: String,
-    tx: tokio::sync::broadcast::Sender<String>,
     pub action_cache: Arc<tokio::sync::Mutex<crate::memory_cortex::ActionCache>>,
     /// Episode provenance attached to every memory write this
     /// executor performs. Defaults to all-None ("episode
@@ -590,11 +589,10 @@ pub(crate) fn validate_search_query(query: &str) -> anyhow::Result<()> {
 }
 
 impl RoboticExecutor {
-    pub fn new(api_key: String, tx: tokio::sync::broadcast::Sender<String>) -> Self {
+    pub fn new(api_key: String) -> Self {
         Self {
             current_state: FsmState::Idle,
             api_key,
-            tx,
             action_cache: Arc::new(tokio::sync::Mutex::new(
                 crate::memory_cortex::ActionCache::new(),
             )),
@@ -1278,7 +1276,7 @@ impl RoboticExecutor {
                         let mut best_match: Option<(usize, usize)> = None;
                         for (i, src_line) in source_lines.iter().enumerate() {
                             let src_trimmed = src_line.trim();
-                            if search_lines.iter().any(|s| *s == src_trimmed) {
+                            if search_lines.contains(&src_trimmed) {
                                 let win_end = (i + win_len + 4).min(source_lines.len());
                                 let score = source_lines[i..win_end]
                                     .iter()

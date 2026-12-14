@@ -170,7 +170,7 @@ impl AthenaSovereignCore {
                 continue;
             }
 
-            let mut executor = RoboticExecutor::new(self.api_key.clone(), self.tx.clone());
+            let mut executor = RoboticExecutor::new(self.api_key.clone());
             let mut turn_evidence = String::new();
             let mut rust_mutated = false;
 

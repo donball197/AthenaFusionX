@@ -3,6 +3,36 @@
 use super::*;
 
 impl CorticalLoop {
+    fn critic_self_consistent_approval<P: serde::Serialize>(
+        &self,
+        session: &mut crate::cognition::epistemic_session::EpistemicSession,
+        proposal: &P,
+    ) -> bool {
+        // Self-consistency check: if the critic prescribed this exact
+        // fix in its previous veto, approve instead of rejecting
+        let proposal_json = serde_json::to_string(proposal).unwrap_or_default();
+        let last_veto = session.local_evidence
+            .lines()
+            .rev()
+            .find_map(|l| {
+                let t = l.trim_start();
+                t.strip_prefix("[CRITIC_VETO] ")
+                    .map(|s| s.trim_end_matches(" [CRITIC_VETO_ACTION] The rejected proposal MUST NOT be repeated. Select a materially different, mission-compliant action.").to_string())
+            })
+            .unwrap_or_default();
+        let guard_passes = critic_self_consistency_guard(&proposal_json, &last_veto);
+        if guard_passes {
+            self.log(
+                "\x1b[1;36m>> [CRITIC SELF-CONSISTENCY] Proposal matches critic's own prescribed fix; auto-approving.\x1b[0m"
+                    .to_string(),
+            );
+            session.local_evidence.push_str(
+                "[CRITIC_SELF_CONSISTENT] Proposal applies the fix the critic itself prescribed; veto suppressed.\n",
+            );
+        }
+        guard_passes
+    }
+
     pub(super) async fn handle_critic(
         &mut self,
         turn: u32,
@@ -564,8 +594,8 @@ impl CorticalLoop {
         }
 
         if actions.len() == 1 && matches!(actions.first(), Some(AgentAction::Halt { .. })) {
-            let tg = crate::cortical::terminal_gate::TerminalGate::evaluate(&session, 1.0);
-            if let Some(msg) = tg.should_bypass_halt_critic(&session) {
+            let tg = crate::cortical::terminal_gate::TerminalGate::evaluate(session, 1.0);
+            if let Some(msg) = tg.should_bypass_halt_critic(session) {
                 self.log(msg.to_string());
                 session.last_critic_rejected_actions = None;
                 return Ok(CortexState::Execute { actions, proposal, belief });
@@ -749,7 +779,7 @@ impl CorticalLoop {
                 match (gap, session.coverage.current_path()) {
                     (Some((gap_s, _)), Some(cur)) => {
                         crate::evidence_paths::paths_equivalent(path, cur)
-                            && (*start_line as usize) == (gap_s as usize)
+                            && *start_line == (gap_s as usize)
                     }
                     _ => false,
                 }
@@ -1789,40 +1819,14 @@ impl CorticalLoop {
                     );
                     session.last_critic_rejected_actions = None;
                     Ok(CortexState::Execute { actions, proposal, belief })
-                } else if critic.approved
+                } else if (critic.approved
                     && critic.confidence_modifier > -0.25
                     && !(action_is_write
                         && critic.confidence_modifier < 0.0
                         && (critic_text.contains("incomplete")
-                            || critic_text.contains("only writes")))
+                            || critic_text.contains("only writes"))))
+                    || self.critic_self_consistent_approval(session, &proposal)
                 {
-                    session.last_critic_rejected_actions = None;
-                    Ok(CortexState::Execute { actions, proposal, belief })
-                } else if {
-                    // Self-consistency check: if the critic prescribed this exact
-                    // fix in its previous veto, approve instead of rejecting
-                    let proposal_json = serde_json::to_string(&proposal).unwrap_or_default();
-                    let last_veto = session.local_evidence
-                        .lines()
-                        .rev()
-                        .find_map(|l| {
-                            let t = l.trim_start();
-                            t.strip_prefix("[CRITIC_VETO] ")
-                                .map(|s| s.trim_end_matches(" [CRITIC_VETO_ACTION] The rejected proposal MUST NOT be repeated. Select a materially different, mission-compliant action.").to_string())
-                        })
-                        .unwrap_or_default();
-                    let guard_passes = critic_self_consistency_guard(&proposal_json, &last_veto);
-                    if guard_passes {
-                        self.log(
-                            "\x1b[1;36m>> [CRITIC SELF-CONSISTENCY] Proposal matches critic's own prescribed fix; auto-approving.\x1b[0m"
-                                .to_string(),
-                        );
-                        session.local_evidence.push_str(
-                            "[CRITIC_SELF_CONSISTENT] Proposal applies the fix the critic itself prescribed; veto suppressed.\n",
-                        );
-                    }
-                    guard_passes
-                } {
                     session.last_critic_rejected_actions = None;
                     Ok(CortexState::Execute { actions, proposal, belief })
                 } else {
@@ -1907,12 +1911,12 @@ fn critic_self_consistency_guard(proposed_replace: &str, previous_veto_reasoning
         return false;
     }
     // The proposal must contain an assertion fix matching the prescription
-    let has_assertion_fix = proposed_replace.contains("assert")
+    
+    proposed_replace.contains("assert")
         && (proposed_replace.contains("== 3")
             || proposed_replace.contains("== 2")
             || proposed_replace.contains("== 1")
-            || proposed_replace.contains("prompt_length"));
-    has_assertion_fix
+            || proposed_replace.contains("prompt_length"))
 }
 
 fn sanitize_ungrounded_citation_veto(verdict: &str, evidence: &str) -> String {
@@ -2659,10 +2663,10 @@ mod critic_condense_tests {
 fn strip_report_terminators(mut s: &str) -> &str {
     loop {
         let t = s.trim_end();
-        let unwrapped = t.trim_end_matches(|c| matches!(c, '*' | '_' | '`'));
+        let unwrapped = t.trim_end_matches(['*', '_', '`']);
         let next = ["END OF REPORT", "ANALYSIS_OK"].iter().find_map(|m| {
             let rest = unwrapped.strip_suffix(m)?;
-            let mut cleaned = rest.trim_end_matches(|c| matches!(c, '*' | '_' | '`')).trim_end();
+            let mut cleaned = rest.trim_end_matches(['*', '_', '`']).trim_end();
             while let Some((head, tail_line)) = cleaned.rsplit_once('\n') {
                 if matches!(
                     tail_line.trim(),

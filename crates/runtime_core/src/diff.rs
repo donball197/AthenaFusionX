@@ -18,7 +18,7 @@ fn adjust_replace_indent(source_slice: &[&str], search_slice: &[&str], replace: 
     let srch_indent =
         search_slice.iter().find(|l| !l.trim().is_empty()).map(|l| leading_ws(l)).unwrap_or("");
     let repl_indent =
-        replace.lines().find(|l| !l.trim().is_empty()).map(|l| leading_ws(l)).unwrap_or("");
+        replace.lines().find(|l| !l.trim().is_empty()).map(leading_ws).unwrap_or("");
     if src_indent == srch_indent || repl_indent != srch_indent {
         return replace.to_string();
     }

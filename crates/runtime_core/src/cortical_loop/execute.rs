@@ -19,7 +19,7 @@ impl CorticalLoop {
             task_id: self.episode.task_id.clone(),
             mission_id: self.episode.mission_id.clone(),
         };
-        let mut executor = RoboticExecutor::new(self.api_key.clone(), self.tx.clone());
+        let mut executor = RoboticExecutor::new(self.api_key.clone());
         executor.episode = session_episode;
         let mut latest_evidence = String::new();
         let mut turn_typed_evidence: Vec<crate::evidence_adapter::TypedEvidenceRecord> = Vec::new();
@@ -1586,18 +1586,18 @@ fn format_range_with_header_and_hit(
     let start = python_decorator_start(lines, def_idx);
     let span = end_idx.saturating_sub(start);
     if span <= 48 {
-        for idx in start..end_idx {
+        for (idx, line) in lines.iter().enumerate().take(end_idx).skip(start) {
             let mark = if hit_line_1based == Some(idx + 1) { ">" } else { " " };
-            out.push((idx + 1, format!("{}{:4} | {}", mark, idx + 1, lines[idx])));
+            out.push((idx + 1, format!("{}{:4} | {}", mark, idx + 1, line)));
         }
         return out;
     }
     let hit0 =
         hit_line_1based.and_then(|ln| ln.checked_sub(1)).filter(|&i| i >= start && i < end_idx);
     let head_end = (def_idx + 14).min(end_idx);
-    for idx in start..head_end {
+    for (idx, line) in lines.iter().enumerate().take(head_end).skip(start) {
         let mark = if hit_line_1based == Some(idx + 1) { ">" } else { " " };
-        out.push((idx + 1, format!("{}{:4} | {}", mark, idx + 1, lines[idx])));
+        out.push((idx + 1, format!("{}{:4} | {}", mark, idx + 1, line)));
     }
     if let Some(h0) = hit0 {
         if h0 >= head_end {
@@ -1606,9 +1606,9 @@ fn format_range_with_header_and_hit(
             if tail_start > head_end {
                 out.push((0, "  ... | (omitted setup lines)".to_string()));
             }
-            for idx in tail_start..tail_end {
+            for (idx, line) in lines.iter().enumerate().take(tail_end).skip(tail_start) {
                 let mark = if idx == h0 { ">" } else { " " };
-                out.push((idx + 1, format!("{}{:4} | {}", mark, idx + 1, lines[idx])));
+                out.push((idx + 1, format!("{}{:4} | {}", mark, idx + 1, line)));
             }
         }
     }
@@ -1672,7 +1672,7 @@ fn extract_enclosing_failing_tests(content: &str, details: &str, path: &str) -> 
                 let hit = hit_lines_for_file
                     .iter()
                     .copied()
-                    .find(|&ln| ln >= def_idx + 1 && ln <= end_idx);
+                    .find(|&ln| ln > def_idx && ln <= end_idx);
                 def_blocks.push((def_idx, end_idx, hit));
             }
         }
@@ -1901,8 +1901,8 @@ fn extract_python_defs_by_name(
         };
         let start = python_decorator_start(&lines, def_idx);
         let end_idx = find_python_def_block(&lines, def_idx).min(start + 28);
-        for idx in start..end_idx {
-            out.push(format!("  {:4} | {}", idx + 1, lines[idx]));
+        for (idx, line) in lines.iter().enumerate().take(end_idx).skip(start) {
+            out.push(format!("  {:4} | {}", idx + 1, line));
             used += 1;
         }
     }
@@ -2038,7 +2038,6 @@ fn enrich_conformance_slice_with_context(
         let all_lines: Vec<&str> = disk_content.lines().collect();
         for (idx, line) in all_lines.iter().take(45).enumerate() {
             let trimmed = line.trim_start();
-            if idx == line.len().saturating_sub(line.trim_start().len()) {}
             if !line.starts_with(' ')
                 && !line.starts_with('\t')
                 && (trimmed.starts_with("def ")

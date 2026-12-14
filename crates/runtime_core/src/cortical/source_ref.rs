@@ -392,7 +392,8 @@ fn resolve_token(
             }
             // Rust crate shortcut: `runtime_core::cortical::path_grounding` -> `crates/runtime_core/src/cortical/path_grounding.rs`
             let crate_src_cand = format!("crates/{}/src/{}", segs[0], segs[1..].join("/"));
-            for ext in ["rs"] {
+            {
+                let ext = "rs";
                 let c = format!("{}.{}", crate_src_cand, ext);
                 if is_safe_workspace_file(workspace, &c) {
                     return Some(c);

@@ -2985,7 +2985,7 @@ impl CorticalLoop {
         // false, active_strategy == h_content and behavior is unchanged.
         let locked_patch_path = active_strategy
             .strip_prefix("patch_function:")
-            .and_then(|r| r.splitn(2, ':').next())
+            .and_then(|r| r.split(':').next())
             .map(str::trim)
             .filter(|p| !p.is_empty());
         let batch_failing_syms = locked_patch_path
@@ -3233,7 +3233,7 @@ impl CorticalLoop {
                 )
                 && active_strategy
                     .strip_prefix("patch_function:")
-                    .and_then(|r| r.splitn(2, ':').next())
+                    .and_then(|r| r.split(':').next())
                     .map(str::trim)
                     .is_some_and(|ep| {
                         crate::cortical::strategy_match::action_matches_strategy(
@@ -3243,7 +3243,7 @@ impl CorticalLoop {
                     });
             let external_module_inspect_ok = active_strategy
                 .strip_prefix("patch_function:")
-                .and_then(|r| r.splitn(2, ':').next())
+                .and_then(|r| r.split(':').next())
                 .map(str::trim)
                 .is_some_and(|locked_path| match first_action {
                     AgentAction::SearchCode { path, .. }
@@ -3350,7 +3350,7 @@ impl CorticalLoop {
                     };
                     let expected_fn = active_strategy
                         .strip_prefix("patch_function:")
-                        .and_then(|r| r.splitn(2, ':').nth(1))
+                        .and_then(|r| r.split_once(':').map(|x| x.1))
                         .map(str::trim)
                         .filter(|s| !s.is_empty());
                     match expected_fn {
@@ -3559,7 +3559,7 @@ impl CorticalLoop {
         };
         let is_py_test = is_python_test_file(path);
         let max_attempts = if is_py_test { 6usize } else { 3usize };
-        let mut target_min_tests = extract_min_test_target(&first_defects);
+        let mut target_min_tests = extract_min_test_target(first_defects);
         let mission_scope = mission.split("\nLINEAGE CONTEXT:").next().unwrap_or(mission);
         let mut best_py: Option<String> = None;
         let mut best_py_count: usize = 0;
@@ -4264,6 +4264,8 @@ fn collect_failing_python_repair_symbols(
     Some(candidates.into_iter().filter(|c| !stalled.contains(c)).collect())
 }
 
+type GapTarget = (String, String, Option<(u32, u32)>);
+
 fn unread_source_ref_for_write(
     read_only: bool,
     objective: &str,
@@ -4272,7 +4274,7 @@ fn unread_source_ref_for_write(
     coverage_current: Option<&str>,
     open_gap: Option<(u32, u32)>,
     dpath: &str,
-) -> Option<(String, String, Option<(u32, u32)>)> {
+) -> Option<GapTarget> {
     if read_only
         || crate::evidence_markers::has_mutation_marker(local_evidence)
         || unresolved_pytest_conformance_failure(local_evidence)
@@ -4666,10 +4668,6 @@ pub(crate) fn stalled_python_repair_symbols(
 
     stalled.extend(persistent_stalled);
     stalled
-}
-
-pub(crate) fn first_failing_python_test(evidence: &str) -> Option<String> {
-    next_failing_python_repair_symbol(evidence, None)
 }
 
 #[cfg(test)]
@@ -5715,7 +5713,7 @@ mod leaked_call_tests {
         assert!(!super::should_recover_leaked_execute_command(
             true,
             "read_file:src/mod.rs",
-            &[read_act.clone()],
+            std::slice::from_ref(&read_act),
         ));
         assert!(super::should_recover_leaked_execute_command(
             true,
@@ -5751,14 +5749,7 @@ fn strip_lineage_blocks(evidence: &str) -> String {
 
 /// Deterministic, pre-gate-safe halt report synthesised from the evidence ledger.
 /// Guarantees:
-/// - >= 3 verified backticked symbols that appear as whole words in the corpus
-/// - even backtick count, clean terminator (`END OF REPORT`)
-/// - length soft-capped ~4 KB so the substrate 8 KB tool-call ceiling is never hit
-/// - low 48-byte-window repetition so has_lexical_substance passes
-
-/// Deterministic, pre-gate-safe halt report synthesised from the evidence ledger.
-/// Guarantees:
-/// - >= 3 verified backticked symbols that appear as whole words in the corpus
+/// - at least 3 verified backticked symbols that appear as whole words in the corpus
 ///   (when source-level evidence is present)
 /// - even backtick count, clean terminator `END OF REPORT` (no trailing newline)
 /// - length soft-capped ~4 KB so the substrate 8 KB tool-call ceiling is never hit
@@ -5958,7 +5949,7 @@ No claims are made about unread ranges or files outside the acquired corpus.\n",
     }
 
     // ---- 6. Hard guarantees for pre-gate truncation checks
-    if out.matches('`').count() % 2 != 0 {
+    if !out.matches('`').count().is_multiple_of(2) {
         out.push('`');
     }
     let tail = out.trim_end();
@@ -7207,7 +7198,7 @@ fn extract_py_top_blocks(src: &str) -> Vec<(String, String)> {
                 .trim_start_matches("async ")
                 .trim_start_matches("def ")
                 .trim_start_matches("class ")
-                .split(|c: char| c == '(' || c == ':')
+                .split(['(', ':'])
                 .next()
                 .unwrap_or("")
                 .trim()

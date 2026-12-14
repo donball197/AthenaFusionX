@@ -1,7 +1,7 @@
 use crate::json_parser::sanitize_json_escapes;
 use crate::provider::{resolve_provider, AuthStyle};
 use crate::tools::schema::{
-    all_tool_declarations, extract_tool_call_from_response, extract_tool_calls_from_response,
+    all_tool_declarations, extract_tool_calls_from_response,
 };
 use anyhow::{anyhow, Result};
 use nexus_strategy_algorithms::{DirectiveInputs, DirectiveStrategyCompiler};
@@ -41,7 +41,7 @@ fn find_json_start(text: &str) -> Option<usize> {
     None
 }
 
-fn extract_json_block<'a>(raw: &'a str) -> &'a str {
+fn extract_json_block(raw: &str) -> &str {
     let text = raw.trim();
     if let Some(s) = find_json_start(text) {
         let is_array = text[s..].starts_with('[');
@@ -96,7 +96,7 @@ impl EpistemicEngine {
 
     pub async fn safe_api_call(
         client: &Client,
-        api_key: &str,
+        _api_key: &str,
         models: &[String],
         payload: &Value,
     ) -> Result<String> {
@@ -203,7 +203,7 @@ impl EpistemicEngine {
                         }
                         (u, p)
                     }
-                    "nvidia" | "nexus" | "bob" | _ => {
+                    "nvidia" | "nexus" | "bob" => {
                         let text = payload
                             .pointer("/contents/0/parts/0/text")
                             .and_then(|v| v.as_str())
@@ -463,8 +463,8 @@ impl EpistemicEngine {
                             break;
                         }
                     }
-                    "nvidia" | "nexus" | "bob" | _ => {
-                        if body.get("error").is_some() {
+                    "nvidia" | "nexus" | "bob"
+                        if body.get("error").is_some() => {
                             eprintln!(
                                 "[MODEL TRACE] <- err model={} provider={} status={} body={:?}",
                                 model_endpoint,
@@ -487,7 +487,6 @@ impl EpistemicEngine {
                             }
                             break;
                         }
-                    }
                     _ => {}
                 }
 
@@ -530,7 +529,7 @@ impl EpistemicEngine {
                             }
                         }
                     }
-                    "nvidia" | "nexus" | "bob" | _ => {
+                    "nvidia" | "nexus" | "bob" => {
                         if let Some(content) =
                             body.pointer("/choices/0/message/content").and_then(|v| v.as_str())
                         {
@@ -676,7 +675,6 @@ impl EpistemicEngine {
     /// marker, never silently, because the critic may run on a small-context
     /// tier. The strategist keeps its own strict 2500-char edge budget on
     /// purpose (4K-context persona); only judgment layers pin reads.
-
     fn overload_state(
     ) -> &'static std::sync::Mutex<std::collections::HashMap<String, (u32, std::time::Instant)>>
     {
@@ -1252,81 +1250,6 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
         } else {
             Ok(vec![format!("Execute directive: {}", problem)])
         }
-    }
-
-    /// Extract an imperative `(path, function_name)` patch target.
-    ///
-    /// This is intentionally narrow: it requires a patch directive plus a
-    /// source path and function identifier. It exists to distinguish the
-    /// mutation phase of compound missions from a later verification command.
-    fn extract_patch_target(problem: &str, problem_lower: &str) -> Option<(String, String)> {
-        let has_patch_verb = problem_lower.contains("patch_function")
-            || problem_lower.contains("patch `")
-            || problem_lower.contains("patch the")
-            || problem_lower.contains("patch function");
-
-        if !has_patch_verb {
-            return None;
-        }
-
-        let path = problem
-            .split_whitespace()
-            .map(|tok| {
-                tok.trim_matches(|c: char| {
-                    !c.is_alphanumeric() && c != '/' && c != '.' && c != '_' && c != '-'
-                })
-            })
-            .find(|tok| {
-                tok.contains('/')
-                    && (tok.ends_with(".rs")
-                        || tok.ends_with(".py")
-                        || tok.ends_with(".js")
-                        || tok.ends_with(".ts")
-                        || tok.ends_with(".php"))
-            })?;
-
-        // Prefer the identifier explicitly following the word "function".
-        let words: Vec<&str> = problem.split_whitespace().collect();
-
-        for (i, word) in words.iter().enumerate() {
-            let normalized =
-                word.trim_matches(|c: char| !c.is_alphanumeric() && c != '_').to_lowercase();
-
-            if normalized == "function" && i + 1 < words.len() {
-                let candidate =
-                    words[i + 1].trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
-
-                if !candidate.is_empty()
-                    && candidate.chars().all(|c| c.is_alphanumeric() || c == '_')
-                {
-                    return Some((path.to_string(), candidate.to_string()));
-                }
-            }
-        }
-
-        // Fallback for compact directives such as:
-        // "patch add in apps/math_utils/src/lib.rs"
-        for (i, word) in words.iter().enumerate() {
-            let normalized =
-                word.trim_matches(|c: char| !c.is_alphanumeric() && c != '_').to_lowercase();
-
-            if normalized == "patch" && i + 1 < words.len() {
-                let candidate =
-                    words[i + 1].trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
-
-                if !candidate.is_empty()
-                    && candidate.chars().all(|c| c.is_alphanumeric() || c == '_')
-                    && candidate != "the"
-                    && candidate != "function"
-                    && candidate != "so"
-                    && candidate != "to"
-                {
-                    return Some((path.to_string(), candidate.to_string()));
-                }
-            }
-        }
-
-        None
     }
 
     pub async fn propose_action(
@@ -2586,9 +2509,9 @@ fn strip_empty_tools(payload: &Value) -> Option<Value> {
     let empty_decls = payload
         .pointer("/tools/0/functionDeclarations")
         .and_then(|v| v.as_array())
-        .map_or(false, |a| a.is_empty());
+        .is_some_and(|a| a.is_empty());
     let empty_tools =
-        payload.get("tools").and_then(|v| v.as_array()).map_or(false, |a| a.is_empty());
+        payload.get("tools").and_then(|v| v.as_array()).is_some_and(|a| a.is_empty());
     if !(empty_decls || empty_tools) {
         return None;
     }

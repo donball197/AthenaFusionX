@@ -271,7 +271,7 @@ fn collect_source_files(root: &Path, out: &mut Vec<PathBuf>, max_files: usize) {
         }
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if meta.is_dir() {
-            if SKIP_DIRS.iter().any(|s| *s == name) {
+            if SKIP_DIRS.contains(&name) {
                 continue;
             }
             collect_source_files(&path, out, max_files);
