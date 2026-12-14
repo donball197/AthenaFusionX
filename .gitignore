@@ -129,3 +129,4 @@ glm-5.3-flash-from-scratch/
 nexus_heal_sandbox_*
 /tmp/nexus_heal_sandbox_*
 .nexus/holds/
+.athena/episodes.jsonl

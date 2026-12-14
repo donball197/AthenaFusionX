@@ -418,6 +418,14 @@ fn is_ignored(path: &Path) -> bool {
 
 pub struct PolyglotScanner;
 
+#[derive(Clone, Copy)]
+struct SinkQuery<'a> {
+    lang: SupportedLanguage,
+    query: &'a Query,
+    rule_id: &'a str,
+    severity: &'a str,
+}
+
 impl PolyglotScanner {
     pub fn load_rules<P: AsRef<Path>>(rules_dir: P) -> Vec<SecurityRule> {
         let mut rules = Vec::new();
@@ -606,10 +614,12 @@ impl PolyglotScanner {
                         path,
                         content,
                         &tree,
-                        *file_lang,
-                        active_query,
-                        &rule.id,
-                        &rule.severity,
+                        SinkQuery {
+                            lang: *file_lang,
+                            query: active_query,
+                            rule_id: &rule.id,
+                            severity: &rule.severity,
+                        },
                         Some(&call_graph),
                     ) {
                         findings.append(&mut discovered);
@@ -648,7 +658,16 @@ impl PolyglotScanner {
                 continue;
             };
             if let Ok(mut discovered) =
-                Self::parse_security(path, source, file_lang, &query, &rule.id, &rule.severity)
+                Self::parse_security(
+                    path,
+                    source,
+                    SinkQuery {
+                        lang: file_lang,
+                        query: &query,
+                        rule_id: &rule.id,
+                        severity: &rule.severity,
+                    },
+                )
             {
                 findings.append(&mut discovered);
             }
@@ -673,32 +692,25 @@ impl PolyglotScanner {
     fn parse_security(
         path: &Path,
         source: &str,
-        lang: SupportedLanguage,
-        query: &Query,
-        rule_id: &str,
-        severity: &str,
+        rule: SinkQuery<'_>,
     ) -> Result<Vec<SecurityFinding>> {
         let mut parser = Parser::new();
-        let ts_lang = lang.tree_sitter_language_for_path(path);
+        let ts_lang = rule.lang.tree_sitter_language_for_path(path);
         parser.set_language(&ts_lang)?;
         let tree = parser
             .parse(source, None)
             .ok_or_else(|| anyhow!("Tree-sitter parse failure for {:?}", path))?;
-        Self::parse_security_with_callgraph(
-            path, source, &tree, lang, query, rule_id, severity, None,
-        )
+        Self::parse_security_with_callgraph(path, source, &tree, rule, None)
     }
 
     fn parse_security_with_callgraph(
         path: &Path,
         source: &str,
         tree: &tree_sitter::Tree,
-        lang: SupportedLanguage,
-        query: &Query,
-        rule_id: &str,
-        severity: &str,
+        rule: SinkQuery<'_>,
         call_graph: Option<&CallGraphIndex>,
     ) -> Result<Vec<SecurityFinding>> {
+        let SinkQuery { lang, query, rule_id, severity } = rule;
         let mut cursor = QueryCursor::new();
         let matches = cursor.matches(query, tree.root_node(), source.as_bytes());
 
