@@ -201,7 +201,7 @@ impl EpistemicEngine {
                         }
                         (u, p)
                     }
-                    "nvidia" | "nexus" | "bob" => {
+                    "nvidia" | "nexus" | "reflection" => {
                         let text = payload
                             .pointer("/contents/0/parts/0/text")
                             .and_then(|v| v.as_str())
@@ -526,7 +526,7 @@ impl EpistemicEngine {
                             }
                         }
                     }
-                    "nvidia" | "nexus" | "bob" => {
+                    "nvidia" | "nexus" | "reflection" => {
                         if let Some(content) =
                             body.pointer("/choices/0/message/content").and_then(|v| v.as_str())
                         {

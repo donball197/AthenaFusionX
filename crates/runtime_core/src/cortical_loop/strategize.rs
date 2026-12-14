@@ -4097,10 +4097,6 @@ pub(super) async fn run_delegated_python_test_check_with_lf(
     Some(Err(combined))
 }
 
-pub(super) async fn run_delegated_python_test_check_raw(path: &str) -> Option<Result<(), String>> {
-    run_delegated_python_test_check_with_lf(path, false).await
-}
-
 pub(crate) fn ast_test_repair_enabled() -> bool {
     !std::env::var("NEXUS_AST_TEST_REPAIR")
         .ok()
