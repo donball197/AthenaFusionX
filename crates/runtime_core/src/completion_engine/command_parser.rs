@@ -143,8 +143,7 @@ pub(crate) fn extract_required_command(objective: &str) -> Option<String> {
 
                 if KNOWN_BINARIES.iter().any(|binary| first_word.eq_ignore_ascii_case(binary)) {
                     let raw_command = truncate_at_unquoted_stopper(line, STOPPERS);
-                    let clause_before_period =
-                        line.split(". ").next().unwrap_or(line);
+                    let clause_before_period = line.split(". ").next().unwrap_or(line);
                     let is_prose_colon_intro = matches!(verb, "execute " | "run ")
                         && has_unquoted_prose_colon_cmd(clause_before_period);
 

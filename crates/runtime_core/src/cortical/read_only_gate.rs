@@ -149,11 +149,7 @@ fn is_safe_pytest_invocation(first: &str, args: &[String]) -> bool {
 
     let pytest_args = if is_pytest_bin {
         args
-    } else if is_python_bin
-        && args.len() >= 2
-        && args[0] == "-m"
-        && args[1] == "pytest"
-    {
+    } else if is_python_bin && args.len() >= 2 && args[0] == "-m" && args[1] == "pytest" {
         &args[2..]
     } else {
         return false;
@@ -700,15 +696,30 @@ mod semicolon_chain_tests {
 /// ("No edits.", "Do not modify"). Missions that declare mutation criteria
 /// (WRITE_OK: etc.) are never read-only. "No edits to X" is a scoped carve-out,
 /// not a read-only declaration, so negations followed by a scope word are ignored.
-const CARVE_OUTS: &[&str] = &[
-    "other than", "except", "besides", "aside from", "apart from",
-    "save for", "outside",
-];
+const CARVE_OUTS: &[&str] =
+    &["other than", "except", "besides", "aside from", "apart from", "save for", "outside"];
 
 const SCOPE_WORDS: &[&str] = &[
-    "to", "in", "on", "outside", "beyond", "except", "besides", "within",
-    "for", "of", "source", "src", "config", "cargo", "existing", "tracked",
-    "crate", "crates", "other", "unrelated",
+    "to",
+    "in",
+    "on",
+    "outside",
+    "beyond",
+    "except",
+    "besides",
+    "within",
+    "for",
+    "of",
+    "source",
+    "src",
+    "config",
+    "cargo",
+    "existing",
+    "tracked",
+    "crate",
+    "crates",
+    "other",
+    "unrelated",
 ];
 
 fn contains_whole_phrase(text: &str, phrase: &str) -> bool {
@@ -852,9 +863,7 @@ mod mission_read_only_tests {
         assert!(!ro(
             "Create tests/sample_unit.py. Do not modify any file other than tests/sample_unit.py."
         ));
-        assert!(!ro(
-            "Do not modify any existing files except src/foo.rs."
-        ));
+        assert!(!ro("Do not modify any existing files except src/foo.rs."));
     }
 
     #[test]

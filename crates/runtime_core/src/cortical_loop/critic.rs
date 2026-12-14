@@ -91,6 +91,15 @@ impl CorticalLoop {
                                 session.coverage.current_path(),
                                 has_open_gap,
                             );
+                            if !is_patch_edit
+                                && (!std::path::Path::new(path).is_file()
+                                    || crate::cortical::python_conformance::is_python_test_file(
+                                        path,
+                                    ))
+                            {
+                                missing_reads
+                                    .retain(|m| !super::strategize::is_deliverable_alias(m, path));
+                            }
                         }
                         let existing_needs_read = std::path::Path::new(path).is_file()
                             && (is_patch_edit
@@ -114,7 +123,7 @@ impl CorticalLoop {
 
             if let Some(t) = gated_target.as_deref() {
                 if crate::cortical::source_ref::source_read_satisfied(&session.local_evidence, t) {
-                    missing_reads.retain(|m| !crate::evidence_paths::paths_equivalent(m, t));
+                    missing_reads.retain(|m| !super::strategize::is_deliverable_alias(m, t));
                 }
             }
             if let (Some(target_path), true) = (gated_target, !missing_reads.is_empty()) {
@@ -163,7 +172,7 @@ impl CorticalLoop {
         if let Some(note) = substituted {
             self.log(format!("\x1b[1;36m{}\x1b[0m", note));
         }
-        let actions = match self.filter_anti_loop(session, actions) {
+        let mut actions = match self.filter_anti_loop(session, actions) {
             AntiLoopOutcome::Proceed(acts) => acts,
             AntiLoopOutcome::NeedsStrategize => return Ok(CortexState::Strategize),
             AntiLoopOutcome::StuckNodeFailed { belief, evidence } => {
@@ -435,10 +444,11 @@ impl CorticalLoop {
         // vetoes it releases, so a report about a not-yet-created path cannot loop.
         if let Some(AgentAction::WriteFile { path, content, .. }) = actions.first() {
             if crate::cortical::halt_claims::is_report_artifact(path) {
-                let missing = crate::cortical::path_grounding::ungrounded_paths_on_disk_with_evidence(
-                    content,
-                    &session.local_evidence,
-                );
+                let missing =
+                    crate::cortical::path_grounding::ungrounded_paths_on_disk_with_evidence(
+                        content,
+                        &session.local_evidence,
+                    );
                 if !missing.is_empty() {
                     let prior = session
                         .local_evidence
@@ -536,9 +546,7 @@ impl CorticalLoop {
                 | Some(AgentAction::ReadFileChunk { path, .. }) => {
                     let p = path.trim();
                     std::path::Path::new(p).is_file()
-                        && !has_physical_read_in_own_evidence(
-                            &session.local_evidence, p,
-                        )
+                        && !has_physical_read_in_own_evidence(&session.local_evidence, p)
                 }
                 _ => false,
             };
@@ -555,9 +563,7 @@ impl CorticalLoop {
             }
         }
 
-        if actions.len() == 1
-            && matches!(actions.first(), Some(AgentAction::Halt { .. }))
-        {
+        if actions.len() == 1 && matches!(actions.first(), Some(AgentAction::Halt { .. })) {
             let tg = crate::cortical::terminal_gate::TerminalGate::evaluate(&session, 1.0);
             if let Some(msg) = tg.should_bypass_halt_critic(&session) {
                 self.log(msg.to_string());
@@ -942,25 +948,133 @@ impl CorticalLoop {
         // will use. This is validation only: nothing is written here.
         let mut patch_mutation_verified = false;
         let mut idempotent_targets: Vec<(String, String)> = Vec::new();
+        let mut comment_only_diffs: Vec<String> = Vec::new();
+        let mut drop_indices: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+        let mut dropped_labels: Vec<String> = Vec::new();
+        let mut quality_vetoes: Vec<String> = Vec::new();
+        let conf_unresolved =
+            super::strategize::unresolved_pytest_conformance_failure(&session.local_evidence);
 
-        for action in &actions {
+        for (action_idx, action) in actions.iter().enumerate() {
+            if let AgentAction::PatchFunction {
+                _thought_process: None,
+                path,
+                function_name,
+                new_body,
+                ..
+            } = action
+            {
+                let td = crate::cortical::python_conformance::python_test_tautology_defects(
+                    path, new_body,
+                );
+                if !td.is_empty() {
+                    quality_vetoes.push(format!("{}:{} ({})", path, function_name, td.join("; ")));
+                } else if conf_unresolved
+                    && crate::cortical::python_conformance::is_python_test_file(path)
+                {
+                    if let Ok(orig) = tokio::fs::read_to_string(path).await {
+                        let old_body = extract_py_fn_for_critic(&orig, function_name.trim());
+                        if old_body.contains(".shape ==")
+                            && !new_body.contains(".shape ==")
+                            && (new_body.contains(".shape[") || new_body.contains(".ndim"))
+                        {
+                            quality_vetoes.push(format!(
+                                "{}:{} removed `.shape ==` for weaker `.shape[...]`/`.ndim`",
+                                path, function_name
+                            ));
+                        }
+                    }
+                }
+            } else if let AgentAction::DiffPatch {
+                _thought_process: None,
+                path,
+                search,
+                replace,
+                ..
+            } = action
+            {
+                let td = crate::cortical::python_conformance::python_test_tautology_defects(
+                    path, replace,
+                );
+                if !td.is_empty() {
+                    quality_vetoes.push(format!("{} ({})", path, td.join("; ")));
+                } else if conf_unresolved
+                    && crate::cortical::python_conformance::is_python_test_file(path)
+                    && search.contains(".shape ==")
+                    && !replace.contains(".shape ==")
+                    && (replace.contains(".shape[") || replace.contains(".ndim"))
+                {
+                    quality_vetoes
+                        .push(format!("{} removed `.shape ==` for weaker `.shape[...]`", path));
+                }
+            }
+            if conf_unresolved {
+                if let AgentAction::DiffPatch {
+                    _thought_process: None,
+                    path,
+                    search,
+                    replace,
+                    ..
+                } = action
+                {
+                    if let Ok(orig) = tokio::fs::read_to_string(path).await {
+                        let s2 = crate::diff::strip_view_prefixes(search);
+                        let r2 = crate::diff::strip_view_prefixes(replace);
+                        let patched = crate::diff::DiffEngine::apply(&orig, search, replace)
+                            .or_else(|e| {
+                                if s2 != *search || r2 != *replace {
+                                    crate::diff::DiffEngine::apply(&orig, &s2, &r2)
+                                } else {
+                                    Err(e)
+                                }
+                            });
+                        if let Ok(p) = patched {
+                            if crate::cortical::patch_classification::normalized_code_eq(&orig, &p)
+                            {
+                                comment_only_diffs.push(path.clone());
+                                drop_indices.insert(action_idx);
+                                dropped_labels.push(format!("DiffPatch:{}", path));
+                            } else {
+                                patch_mutation_verified = true;
+                            }
+                        }
+                    }
+                }
+            }
             match classify_patch_action(action).await {
                 Ok(PatchClass::Mutation { path, function_name }) => {
-                    patch_mutation_verified = true;
-                    self.log(format!(
-                        "[PATCH_MUTATION_VERIFIED] {}:{} produces a real source mutation.",
-                        path, function_name
-                    ));
-                    session.local_evidence.push_str(&format!(
-                        "[PATCH_MUTATION_VERIFIED] {}:{}\n",
-                        path, function_name
-                    ));
+                    if conf_unresolved
+                        && crate::cortical::patch_classification::
+                            patch_action_changes_only_comments(action).await
+                    {
+                        self.log(format!(
+                            "[PATCH_COMMENT_ONLY_NOOP] {}:{} changed only comments.",
+                            path, function_name
+                        ));
+                        drop_indices.insert(action_idx);
+                        dropped_labels.push(format!("{}:{}", path, function_name));
+                        idempotent_targets.push((path, function_name));
+                    } else {
+                        patch_mutation_verified = true;
+                        self.log(format!(
+                            "[PATCH_MUTATION_VERIFIED] {}:{} produces a real source mutation.",
+                            path, function_name
+                        ));
+                        session.local_evidence.push_str(&format!(
+                            "[PATCH_MUTATION_VERIFIED] {}:{}\n",
+                            path, function_name
+                        ));
+                    }
                 }
                 Ok(PatchClass::Idempotent { path, function_name }) => {
                     self.log(format!(
                         "[PATCH_IDEMPOTENT_OK] {}:{} requested function body is already satisfied.",
                         path, function_name
                     ));
+                    if conf_unresolved {
+                        drop_indices.insert(action_idx);
+                        dropped_labels.push(format!("{}:{}", path, function_name));
+                    }
                     idempotent_targets.push((path, function_name));
                     // REGRESSION FIX (idempotent-in-compound-mission):
                     // Do NOT push [PATCH_IDEMPOTENT_OK] into session evidence
@@ -986,10 +1100,34 @@ impl CorticalLoop {
             }
         }
 
-        if !idempotent_targets.is_empty()
-            && !patch_mutation_verified
-            && super::strategize::unresolved_pytest_conformance_failure(&session.local_evidence)
-        {
+        if !quality_vetoes.is_empty() {
+            let joined = quality_vetoes.join("; ");
+            self.log(format!("\x1b[1;33m>> [CRITIC TEST QUALITY VETO]\x1b[0m {}", joined));
+            session.local_evidence.push_str(&format!(
+                "[CRITIC_VETO] Rejected tautological or weakened test patch: {}. Fix the actual setup/expected value cleanly without `or True`, `assert True`, or dropping `.shape ==` checks.\n",
+                joined
+            ));
+            session.last_critic_rejected_actions = Some(current_action_keys);
+            session.last_critic_rejected_at_evidence_len = Some(session.local_evidence.len());
+            return Ok(CortexState::Strategize);
+        }
+
+        if !comment_only_diffs.is_empty() && !patch_mutation_verified && conf_unresolved {
+            let joined = comment_only_diffs.join(", ");
+            self.log(format!(
+                "\x1b[1;33m>> [CRITIC NO-OP VETO]\x1b[0m DiffPatch on `{}` changed only comments/whitespace.",
+                joined
+            ));
+            session.local_evidence.push_str(&format!(
+                "[CRITIC_VETO] DiffPatch on `{}` only changed comments or whitespace while pytest is still failing. Modify actual assertions or setup code.\n",
+                joined
+            ));
+            session.last_critic_rejected_actions = Some(current_action_keys);
+            session.last_critic_rejected_at_evidence_len = Some(session.local_evidence.len());
+            return Ok(CortexState::Strategize);
+        }
+
+        if !idempotent_targets.is_empty() && !patch_mutation_verified && conf_unresolved {
             for (p, fn_name) in &idempotent_targets {
                 let stalled_tag = format!("[AST_TARGET_STALLED]:{}:{}", p, fn_name);
                 let since_edit = session
@@ -1027,6 +1165,26 @@ impl CorticalLoop {
         // deterministic answer (task 2: six parallel criteria
         // flattened into one node; each 1-of-6 search was approved
         // or vetoed at the LLM's whim).
+        if patch_mutation_verified && !drop_indices.is_empty() {
+            let before = actions.len();
+            let mut keep_idx = 0usize;
+            actions.retain(|_| {
+                let keep = !drop_indices.contains(&keep_idx);
+                keep_idx += 1;
+                keep
+            });
+            self.log(format!(
+                "\x1b[1;36m>> [CRITIC BATCH FILTER]\x1b[0m Dropped {}                 comment-only/no-op action(s) from batch ({} -> {}).",
+                before - actions.len(),
+                before,
+                actions.len()
+            ));
+            session.local_evidence.push_str(&format!(
+                "[CRITIC_BATCH_FILTERED] Skipped no-op edit(s): {}. Remaining real fixes applied.\n",
+                dropped_labels.join(", ")
+            ));
+        }
+
         if crate::contract_status::proposal_advances_contract(
             &actions,
             &session.contract,
@@ -1423,21 +1581,8 @@ impl CorticalLoop {
                 // LLM claim that the patch is merely a no-op. Keep every
                 // other critic veto intact.
                 let critic_text = critic.critique.to_ascii_lowercase();
-                let action_is_halt =
-                    actions.iter().any(|a| matches!(a, AgentAction::Halt { .. }));
-                let critic_unresolved_prose = [
-                    "must verify",
-                    "need to verify",
-                    "needs verification",
-                    "not verified",
-                    "unverified",
-                    "cannot confirm",
-                    "unable to verify",
-                    "have not verified",
-                    "haven't verified",
-                ]
-                .iter()
-                .any(|p| critic_text.contains(p));
+                let action_is_halt = actions.iter().any(|a| matches!(a, AgentAction::Halt { .. }));
+                let critic_unresolved_prose = critic_prose_signals_unverified(&critic_text);
                 if action_is_halt
                     && (!critic.approved
                         || critic.confidence_modifier < 0.0
@@ -2586,5 +2731,74 @@ mod terminator_tests {
 
         let ev_conf = "[WRITE_OK] glm/tests/test_vision_unit.py\n[WRITE_CONFORMANCE_FAILED] The file `glm/tests/test_vision_unit.py`: syntax error\n";
         assert!(super::post_failure_code_repair_pending(ev_conf, "glm/tests/test_vision_unit.py"));
+    }
+}
+
+fn extract_py_fn_for_critic(src: &str, fn_name: &str) -> String {
+    let lines: Vec<&str> = src.lines().collect();
+    let p_sync = format!("def {}(", fn_name);
+    let p_async = format!("async def {}(", fn_name);
+    let Some(start) = lines.iter().position(|l| {
+        let tr = l.trim_start();
+        tr.starts_with(&p_sync) || tr.starts_with(&p_async)
+    }) else {
+        return String::new();
+    };
+    let indent = lines[start].len() - lines[start].trim_start().len();
+    let mut end = start + 1;
+    while end < lines.len() {
+        let tr = lines[end].trim_start();
+        if !tr.is_empty() && !tr.starts_with('#') && (lines[end].len() - tr.len()) <= indent {
+            break;
+        }
+        end += 1;
+    }
+    lines[start..end].join("\n")
+}
+
+pub(crate) fn critic_prose_signals_unverified(critic_text: &str) -> bool {
+    let t = critic_text.to_ascii_lowercase();
+    [
+        "must verify",
+        "need to verify",
+        "needs verification",
+        "not verified",
+        "is unverified",
+        "are unverified",
+        "was unverified",
+        "were unverified",
+        "remains unverified",
+        "remain unverified",
+        "still unverified",
+        "unverified claim",
+        "unverified symbol",
+        "unverified line",
+        "unverified citation",
+        "unverified file",
+        "unverified path",
+        "unverified statement",
+        "unverified assertion",
+        "cannot confirm",
+        "unable to verify",
+        "have not verified",
+        "haven't verified",
+    ]
+    .iter()
+    .any(|p| t.contains(p))
+}
+
+#[cfg(test)]
+mod halt_barrier_prose_tests {
+    use super::critic_prose_signals_unverified;
+
+    #[test]
+    fn allows_positive_summary_naming_unverified_areas() {
+        let ok = concat!(
+            "The proposal is valid. Test coverage assessment, ",
+            "and unverified areas/gaps identified. Ready for halt."
+        );
+        assert!(!critic_prose_signals_unverified(ok));
+        assert!(critic_prose_signals_unverified("Symbol foo_bar is unverified against evidence."));
+        assert!(critic_prose_signals_unverified("Critic must verify line 42 before halt."));
     }
 }

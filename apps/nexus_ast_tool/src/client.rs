@@ -455,9 +455,66 @@ impl ApiClient {
             let ex = "[EXAMPLE INPUT]:\nresult = session.execute(text(f\"SELECT id FROM users WHERE code = '{code}'\")).first()\n[EXAMPLE OUTPUT]:\n<payload>result = session.execute(text(\"SELECT id FROM users WHERE code = :code\"), {\"code\": code}).first()</payload>";
             (rule, ex)
         } else if is_js {
-            let rule = "MANDATORY: Preserve the complete statement/call chain shown in 'Snippet to replace' (keep any chained .then(...).catch(...) calls and surrounding arguments). If fixing SQLi, use parameterized queries (e.g. db.query('SELECT * FROM users WHERE id = $1', [id]) or Sequelize replacements/bind) and NEVER put '?' inside quotes like LIKE '%?%' (write LIKE ? and pass '%' + val + '%' or `%${val}%`). If fixing command injection, use child_process.execFile('cmd', [args]) instead of exec(string). If fixing eval(), replace with JSON.parse(...) or safe parsing (NEVER use Function() or new Function()).";
-            let ex = "[EXAMPLE INPUT]:\ndb.query(`SELECT * FROM users WHERE id = ${id}`);\n[EXAMPLE OUTPUT]:\n<payload>db.query('SELECT * FROM users WHERE id = $1', [id]);</payload>";
-            (rule, ex)
+            let is_seq =
+                code_snippet.contains("sequelize") || context_snippet.contains("sequelize");
+            let is_xss = finding_type.contains("XSS")
+                || code_snippet.contains("bypassSecurityTrust")
+                || code_snippet.contains("DomSanitizer");
+            if is_seq {
+                let rule = concat!(
+                    "MANDATORY: Preserve the complete statement/call chain ",
+                    "(.then(...).catch(...)). For Sequelize, ALWAYS pass ",
+                    "an options object as the 2nd argument to ",
+                    "sequelize.query(sql, { replacements: [...] }) — NEVER ",
+                    "a bare array [...]. Put '%' wildcards inside the ",
+                    "replacements value (e.g. `%${criteria}%`) and use ",
+                    "unquoted '?' in SQL (LIKE ?)."
+                );
+                let ex = concat!(
+                    "[EXAMPLE INPUT]:\n",
+                    "models.sequelize.query(`SELECT * FROM Products ",
+                    "WHERE name LIKE '%${q}%'`)\n",
+                    "[EXAMPLE OUTPUT]:\n",
+                    "<payload>models.sequelize.query('SELECT * FROM ",
+                    "Products WHERE name LIKE ?', ",
+                    "{ replacements: [`%${q}%`] })</payload>"
+                );
+                (rule, ex)
+            } else if is_xss {
+                let rule = concat!(
+                    "MANDATORY: Remove bypassSecurityTrust* and eval()/Function",
+                    " completely. For Angular DomSanitizer, call ",
+                    "this.sanitizer.sanitize(SecurityContext.HTML, value) ",
+                    "(2 args) if SecurityContext is imported in context, or ",
+                    "this.sanitizer.sanitize(1, value) if SecurityContext is ",
+                    "not imported. NEVER invent this.sanitizer.Context."
+                );
+                let ex = concat!(
+                    "[EXAMPLE INPUT]:\n",
+                    "this.html = this.sanitizer.bypassSecurityTrustHtml(",
+                    "userInput)\n",
+                    "[EXAMPLE OUTPUT]:\n",
+                    "<payload>this.html = this.sanitizer.sanitize(1, ",
+                    "userInput) ?? ''</payload>"
+                );
+                (rule, ex)
+            } else {
+                let rule = concat!(
+                    "MANDATORY: Preserve the complete statement/call chain ",
+                    "shown in 'Snippet to replace'. For SQLi, use ",
+                    "parameterized queries and NEVER put '?' inside quotes. ",
+                    "For command injection, use execFile('cmd', [args]). ",
+                    "For eval(), replace with JSON.parse(...)."
+                );
+                let ex = concat!(
+                    "[EXAMPLE INPUT]:\n",
+                    "db.query(`SELECT * FROM users WHERE id = ${id}`);\n",
+                    "[EXAMPLE OUTPUT]:\n",
+                    "<payload>db.query('SELECT * FROM users WHERE ",
+                    "id = $1', [id]);</payload>"
+                );
+                (rule, ex)
+            }
         } else if is_rust {
             let rule = "MANDATORY: For SQL injection, replace the complete query-building + execution lines shown in the snippet with one `sqlx::query(\"...\").bind(...)` call (preserve `.execute(...)` / `.fetch_all(...)` and `.await?` if present). For command injection, use Command::new(...).args(...), never shell execution such as sh -c with an interpolated command string.";
             let ex = "[EXAMPLE INPUT]:\nlet query = format!(\"SELECT * FROM users WHERE id = {}\", id);\nsqlx::query(&query).execute(&pool).await?;\n[EXAMPLE OUTPUT]:\n<payload>sqlx::query(\"SELECT * FROM users WHERE id = ?\").bind(id).execute(&pool).await?;</payload>";
@@ -699,7 +756,6 @@ rows, _ := db.Query("SELECT * FROM users WHERE email = '" + email + "'")
         Ok(model)
     }
 
-    #[allow(dead_code)]
     fn extract_text(response: ureq::Response) -> Result<String> {
         let json: serde_json::Value = response.into_json()?;
         Self::extract_text_from_value(&json)

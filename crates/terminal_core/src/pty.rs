@@ -36,8 +36,8 @@ impl PtySession {
         tx: UnboundedSender<PtyEvent>,
     ) -> Result<Self> {
         let shell_path = resolve_shell(shell);
-        let shell_cstr = CString::new(shell_path.to_string_lossy().as_bytes())
-            .context("invalid shell path")?;
+        let shell_cstr =
+            CString::new(shell_path.to_string_lossy().as_bytes()).context("invalid shell path")?;
 
         let mut arg_cstrings = Vec::with_capacity(args.len() + 1);
         arg_cstrings.push(shell_cstr.clone());
@@ -68,10 +68,7 @@ impl PtySession {
         let (master_fd, slave_cstr) = unsafe {
             let mfd = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
             if mfd < 0 {
-                return Err(anyhow!(
-                    "posix_openpt failed: {}",
-                    io::Error::last_os_error()
-                ));
+                return Err(anyhow!("posix_openpt failed: {}", io::Error::last_os_error()));
             }
             let flags = libc::fcntl(mfd, libc::F_GETFD);
             if flags >= 0 {
@@ -148,11 +145,7 @@ impl PtySession {
             .spawn(move || {
                 let mut buf = [0u8; 8192];
                 while !shutdown_reader.load(Ordering::Relaxed) {
-                    let mut pfd = libc::pollfd {
-                        fd: master_fd,
-                        events: libc::POLLIN,
-                        revents: 0,
-                    };
+                    let mut pfd = libc::pollfd { fd: master_fd, events: libc::POLLIN, revents: 0 };
                     // SAFETY: valid pollfd targeting open master_fd.
                     let ready = unsafe { libc::poll(&mut pfd, 1, 50) };
                     if ready < 0 {
@@ -169,7 +162,11 @@ impl PtySession {
                         loop {
                             // SAFETY: reading into stack slice from valid master_fd.
                             let n = unsafe {
-                                libc::read(master_fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len())
+                                libc::read(
+                                    master_fd,
+                                    buf.as_mut_ptr() as *mut libc::c_void,
+                                    buf.len(),
+                                )
                             };
                             if n > 0 {
                                 if tx
@@ -274,11 +271,8 @@ impl PtySession {
                 let err = io::Error::last_os_error();
                 match err.raw_os_error() {
                     Some(libc::EAGAIN) => {
-                        let mut pfd = libc::pollfd {
-                            fd: self.master_fd,
-                            events: libc::POLLOUT,
-                            revents: 0,
-                        };
+                        let mut pfd =
+                            libc::pollfd { fd: self.master_fd, events: libc::POLLOUT, revents: 0 };
                         unsafe { libc::poll(&mut pfd, 1, 50) };
                     }
                     Some(libc::EINTR) => continue,
@@ -315,12 +309,7 @@ impl Drop for PtySession {
 }
 
 unsafe fn set_winsize(fd: RawFd, rows: u16, cols: u16) {
-    let ws = libc::winsize {
-        ws_row: rows.max(2),
-        ws_col: cols.max(2),
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
+    let ws = libc::winsize { ws_row: rows.max(2), ws_col: cols.max(2), ws_xpixel: 0, ws_ypixel: 0 };
     let _ = libc::ioctl(fd, libc::TIOCSWINSZ as _, &ws);
 }
 
@@ -385,11 +374,7 @@ mod tests {
     #[tokio::test]
     async fn spawns_pty_runs_command_and_captures_output() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let shell = if Path::new("/bin/sh").exists() {
-            "/bin/sh"
-        } else {
-            "sh"
-        };
+        let shell = if Path::new("/bin/sh").exists() { "/bin/sh" } else { "sh" };
         let session = PtySession::spawn(
             1,
             24,

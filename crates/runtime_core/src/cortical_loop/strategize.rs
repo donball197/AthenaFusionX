@@ -67,15 +67,9 @@ impl CorticalLoop {
                         .to_string(),
                 );
                 session.budget.record_call();
-                let sig_conds: Vec<String> = session
-                    .contract
-                    .conditions
-                    .iter()
-                    .map(|c| format!("{:?}", c))
-                    .collect();
-                let contract_sig = crate::episodic::contract_signature(
-                    &sig_conds,
-                );
+                let sig_conds: Vec<String> =
+                    session.contract.conditions.iter().map(|c| format!("{:?}", c)).collect();
+                let contract_sig = crate::episodic::contract_signature(&sig_conds);
                 if let Ok(hyps) = EpistemicEngine::generate_hypotheses_with_signature(
                     &self.client,
                     &self.api_key,
@@ -323,9 +317,7 @@ impl CorticalLoop {
                 .into_iter()
                 .filter(|r| {
                     let exists = std::path::Path::new(r).is_file();
-                    let is_write_target = targets.iter().any(|t| {
-                        t == r || t.ends_with(r.as_str()) || r.ends_with(t.as_str())
-                    });
+                    let is_write_target = targets.iter().any(|t| is_deliverable_alias(r, t));
                     exists && !is_write_target
                 })
                 .collect()
@@ -450,7 +442,10 @@ impl CorticalLoop {
                             || tail.contains("ModuleNotFoundError:")
                             || tail.contains("No module named ")
                     });
+                let prefer_batch = has_multi_name_or_import_fault(&cleaned_ev)
+                    || has_shared_pytest_failure_reason(&cleaned_ev);
                 let s = if ast_test_repair_enabled()
+                    && !prefer_batch
                     && slice_attached
                     && !cleaned_ev.contains(&format!("[AST_UNADDRESSABLE_PIVOTED]:{}", target))
                 {
@@ -508,6 +503,8 @@ impl CorticalLoop {
                 if pytest_failure_unresolved && !read_loop_vetoed_since_edit && !slice_attached {
                     format!("surgical_edit_or_inspect:{}", target)
                 } else if ast_test_repair_enabled()
+                    && !has_multi_name_or_import_fault(&cleaned_ev)
+                    && !has_shared_pytest_failure_reason(&cleaned_ev)
                     && pytest_failure_unresolved
                     && slice_attached
                     && !cleaned_ev.contains(&format!("[AST_UNADDRESSABLE_PIVOTED]:{}", target))
@@ -534,6 +531,16 @@ impl CorticalLoop {
             ));
 
             strategy
+        } else if !unread_source_refs.is_empty()
+            && (recon_ready_for_write || !has_recon_conditions)
+        {
+            let ref_path = &unread_source_refs[0];
+            let s = format!("read_file:{}", ref_path);
+            self.log(format!(
+                "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m Unread referenced source `{}`; forcing `{}` before write.",
+                ref_path, s
+            ));
+            s
         } else if pytest_failure_unresolved
             && unread_source_refs.is_empty()
             && !requires_structured_deliverable_early
@@ -553,7 +560,10 @@ impl CorticalLoop {
                     session.local_evidence[pos..]
                         .contains(&format!("[CONFORMANCE_FILE_SLICE] {}", target))
                 });
+            let prefer_batch = has_multi_name_or_import_fault(&cleaned_ev)
+                || has_shared_pytest_failure_reason(&cleaned_ev);
             let s = if ast_test_repair_enabled()
+                && !prefer_batch
                 && slice_attached
                 && !cleaned_ev.contains(&format!("[AST_UNADDRESSABLE_PIVOTED]:{}", target))
             {
@@ -1126,10 +1136,12 @@ impl CorticalLoop {
                             .count();
                         (fails, recoveries)
                     };
+                    let mostly_passing = has_mostly_passing_episode(&cleaned_ev);
                     let conformance_stalled = target_path.ends_with(".py")
                         && pytest_failure_unresolved
                         && conformance_fails_since_recovery >= 3
-                        && coder_recovery_count_early < 3;
+                        && coder_recovery_count_early < 3
+                        && !mostly_passing;
                     if stuck_forced_reread_target.is_some() {
                         // Keep the forced read_file:<path> active until [READ_OK] lands.
                     } else if conformance_stalled {
@@ -1157,14 +1169,9 @@ impl CorticalLoop {
                             violation_count, vetoes_since_progress, target_path
                         ));
                     } else {
-                        let multi_name_or_import_fault = cleaned_ev
-                            .rfind("[WRITE_CONFORMANCE_FAILED]")
-                            .is_some_and(|pos| {
-                                let tail = &cleaned_ev[pos..];
-                                tail.matches("E   NameError: name '").count() >= 2
-                                    || tail.contains("ImportError:")
-                                    || tail.contains("cannot import name ")
-                            });
+                        let multi_name_or_import_fault =
+                            has_multi_name_or_import_fault(&cleaned_ev)
+                                || has_shared_pytest_failure_reason(&cleaned_ev);
                         let next_strategy = if multi_name_or_import_fault {
                             format!("surgical_edit:{}", target_path)
                         } else if ast_test_repair_enabled()
@@ -1211,12 +1218,8 @@ impl CorticalLoop {
             .and_then(|r| r.rsplit_once(':'))
             .and_then(|(tp, fn_name)| {
                 let f = fn_name.trim();
-                let stalled = stalled_python_repair_symbols(
-                    &session.local_evidence, Some(tp),
-                );
-                stalled.contains(f).then(|| {
-                    (tp.to_string(), f.to_string())
-                })
+                let stalled = stalled_python_repair_symbols(&session.local_evidence, Some(tp));
+                stalled.contains(f).then(|| (tp.to_string(), f.to_string()))
             });
         if let Some((tp, f)) = stalled_unlock {
             active_strategy = format!("surgical_edit:{}", tp);
@@ -1226,9 +1229,7 @@ impl CorticalLoop {
             ));
         }
         {
-            let clean_ev = strip_read_bodies_for_markers(
-                &session.local_evidence,
-            );
+            let clean_ev = strip_read_bodies_for_markers(&session.local_evidence);
             let lines: Vec<&str> = clean_ev.lines().collect();
             let last_ok = lines
                 .iter()
@@ -1245,13 +1246,9 @@ impl CorticalLoop {
             let since_ok = lines[last_ok..].join("\n");
             let v_count = strategy_violation_count(&since_ok);
             if v_count >= 3 && !active_strategy.is_empty() {
-                if let Some(rest) = active_strategy.strip_prefix(
-                    "patch_function:",
-                ) {
+                if let Some(rest) = active_strategy.strip_prefix("patch_function:") {
                     if let Some((tp, _)) = rest.rsplit_once(':') {
-                        active_strategy = format!(
-                            "surgical_edit:{}", tp,
-                        );
+                        active_strategy = format!("surgical_edit:{}", tp,);
                     } else {
                         active_strategy.clear();
                     }
@@ -1511,10 +1508,23 @@ impl CorticalLoop {
             let lpath = parts.next().unwrap_or("").trim();
             let lfn = parts.next().unwrap_or("").trim();
             if !lpath.is_empty() && !lfn.is_empty() {
-                let mut hint = format!(
-                    "\n[ACTIVE LOCKED TARGET] Strategy is pinned to `patch_function:{}:{}`. Edit ONLY `{}` (or a non-`test_` `_ref_*` helper that `{}` calls — `patch_function` permits helper edits under a locked test target). Do NOT inspect or edit skipped earlier tests!",
-                    lpath, lfn, lfn, lfn
-                );
+                let fail_syms = failing_python_repair_symbols(&session.local_evidence, Some(lpath));
+                let mut hint = if fail_syms.len() > 1 {
+                    let preview: Vec<&str> = fail_syms.iter().take(6).map(|s| s.as_str()).collect();
+                    format!(
+                        "\n[ACTIVE LOCKED TARGET] Strategy is pinned to `patch_function:{}:{}`. Fix `{}` (or batch up to 5 failing `patch_function` / `diff_patch` fixes on `{}` in one JSON array from: {}). Do NOT edit passing tests!",
+                        lpath,
+                        lfn,
+                        lfn,
+                        lpath,
+                        preview.join(", ")
+                    )
+                } else {
+                    format!(
+                        "\n[ACTIVE LOCKED TARGET] Strategy is pinned to `patch_function:{}:{}`. Edit ONLY `{}` (or a non-`test_` `_ref_*` helper that `{}` calls — `patch_function` permits helper edits under a locked test target). Do NOT inspect or edit skipped earlier tests!",
+                        lpath, lfn, lfn, lfn
+                    )
+                };
                 if conf_feedback.contains("NameError:")
                     || conf_feedback.contains("ImportError:")
                     || conf_feedback.contains("ModuleNotFoundError:")
@@ -1583,6 +1593,32 @@ impl CorticalLoop {
             )
         };
 
+        if let Some(dpath) = active_strategy
+            .strip_prefix("write_file:")
+            .map(str::trim)
+            .filter(|p| p.ends_with(".py"))
+        {
+            let targets: Vec<String> =
+                session.contract.required_artifact_paths.iter().map(|a| a.path.clone()).collect();
+            let open_gap =
+                session.coverage.largest_interior_gap().or_else(|| session.coverage.largest_gap());
+            if let Some((unread, next_read, _)) = unread_source_ref_for_write(
+                session.contract.read_only,
+                &session.contract.objective,
+                &targets,
+                &session.local_evidence,
+                session.coverage.current_path(),
+                open_gap,
+                dpath,
+            ) {
+                self.log(format!(
+                    "\x1b[1;35m>> [PRE-CODER READ GATE]\x1b[0m                     Deferring coder_write on `{}`; reading `{}` first.",
+                    dpath, unread
+                ));
+                active_strategy = next_read;
+            }
+        }
+
         let proposal_strategy = veto_pivot_strategy(&active_strategy, session);
         let proposal_strategy = if proposal_strategy.is_empty() {
             "satisfy the mission objective using the evidence gathered so far".to_string()
@@ -1590,26 +1626,22 @@ impl CorticalLoop {
             proposal_strategy
         };
 
-        let direct_coder_py_path: Option<String> = deadlock_coder_target
-            .clone()
-            .or_else(|| {
-                active_strategy
-                    .strip_prefix("write_file:")
-                    .map(str::trim)
-                    .filter(|p| {
-                        if !p.ends_with(".py") {
-                            return false;
-                        }
-                        // Route through coder if the file does not exist OR is large
-                        if !std::path::Path::new(p).is_file() {
-                            return true;
-                        }
-                        std::fs::read_to_string(p)
-                            .map(|c| c.lines().count() > 100)
-                            .unwrap_or(false)
-                    })
-                    .map(str::to_string)
-            });
+        let direct_coder_py_path: Option<String> = deadlock_coder_target.clone().or_else(|| {
+            active_strategy
+                .strip_prefix("write_file:")
+                .map(str::trim)
+                .filter(|p| {
+                    if !p.ends_with(".py") {
+                        return false;
+                    }
+                    // Route through coder if the file does not exist OR is large
+                    if !std::path::Path::new(p).is_file() {
+                        return true;
+                    }
+                    std::fs::read_to_string(p).map(|c| c.lines().count() > 100).unwrap_or(false)
+                })
+                .map(str::to_string)
+        });
         let mut direct_coder_code: Option<String> = None;
         if let Some(ref dpath) = direct_coder_py_path {
             let esc_defects: Vec<String> = if deadlock_coder_target.is_some() {
@@ -1639,14 +1671,11 @@ impl CorticalLoop {
                 dpath
             ));
             session.budget.record_call();
-            direct_coder_code = self
-                .coder_write(session, mission, dpath, &esc_defects)
-                .await;
+            direct_coder_code = self.coder_write(session, mission, dpath, &esc_defects).await;
             if direct_coder_code.is_some() && deadlock_coder_target.is_some() {
-                session.local_evidence.push_str(&format!(
-                    "\n[CODER_RECOVERY] Escalated `{}`.\n",
-                    dpath
-                ));
+                session
+                    .local_evidence
+                    .push_str(&format!("\n[CODER_RECOVERY] Escalated `{}`.\n", dpath));
             }
         }
 
@@ -2460,8 +2489,7 @@ impl CorticalLoop {
                         ));
                     }
                 } else {
-                    let clamped = (current_belief - 0.05)
-                        .max(crate::cognition_graph::SELECT_FLOOR);
+                    let clamped = (current_belief - 0.05).max(crate::cognition_graph::SELECT_FLOOR);
                     session.graph.demote_hypothesis(h_id, clamped);
                     belief_after = clamped;
                     self.log(format!(
@@ -2545,18 +2573,15 @@ impl CorticalLoop {
             _ => None,
         };
         if let Some((cpath, ccontent)) = coder_target {
+            let ms = mission.split("\nLINEAGE CONTEXT:").next().unwrap_or(mission);
             let mut defects = crate::cortical::python_conformance::python_conformance_defects(
-                &session.contract.objective,
-                &cpath,
-                &ccontent,
+                ms, &cpath, &ccontent,
             );
             defects.extend(crate::cortical::python_conformance::python_deliverable_stub_defects(
                 &cpath, &ccontent,
             ));
             defects.extend(crate::cortical::python_conformance::python_test_reference_defects(
-                &session.contract.objective,
-                &cpath,
-                &ccontent,
+                ms, &cpath, &ccontent,
             ));
             if cpath.contains("test") && !ccontent.contains("def test_") {
                 defects
@@ -2584,15 +2609,57 @@ impl CorticalLoop {
                         )];
                     }
                 }
-                let summary: String = defects.join("; ").chars().take(240).collect();
-                self.log(format!(
-                    "\x1b[1;35m>> [CODER PATH]\x1b[0m `{}` defective ({}); regenerating via raw completion.",
-                    cpath, summary
-                ));
-                if let Some(code) = self.coder_write(session, mission, &cpath, &defects).await {
-                    let merged = merge_preserving_passing_tests(&cpath, &code);
-                    if let Some(AgentAction::WriteFile { content, .. }) = actions.first_mut() {
-                        *content = merged;
+                let targets: Vec<String> = session
+                    .contract
+                    .required_artifact_paths
+                    .iter()
+                    .map(|a| a.path.clone())
+                    .collect();
+                let open_gap = session
+                    .coverage
+                    .largest_interior_gap()
+                    .or_else(|| session.coverage.largest_gap());
+                if let Some((unread, next_read, gap_opt)) = unread_source_ref_for_write(
+                    session.contract.read_only,
+                    &session.contract.objective,
+                    &targets,
+                    &session.local_evidence,
+                    session.coverage.current_path(),
+                    open_gap,
+                    &cpath,
+                ) {
+                    self.log(format!(
+                        "\x1b[1;35m>> [PRE-CODER READ GATE]\x1b[0m                         Skipping [CODER PATH] on `{}`; reading `{}` first.",
+                        cpath, unread
+                    ));
+                    active_strategy = next_read;
+                    let act = if let Some((gs, ge)) = gap_opt {
+                        AgentAction::ReadFileChunk {
+                            path: unread,
+                            start_line: gs as usize,
+                            max_lines: ((ge - gs + 1) as usize).max(1),
+                            _thought_process: None,
+                            reasoning: "Close coverage gap before codegen.".to_string(),
+                        }
+                    } else {
+                        AgentAction::ReadFile {
+                            path: unread,
+                            _thought_process: None,
+                            reasoning: "Read referenced source before codegen.".to_string(),
+                        }
+                    };
+                    actions = vec![act];
+                } else {
+                    let sum: String = defects.join("; ").chars().take(240).collect();
+                    self.log(format!(
+                        "\x1b[1;35m>> [CODER PATH]\x1b[0m `{}` defective                         ({}); regenerating via raw completion.",
+                        cpath, sum
+                    ));
+                    if let Some(code) = self.coder_write(session, mission, &cpath, &defects).await {
+                        let merged = merge_preserving_passing_tests(&cpath, &code);
+                        if let Some(AgentAction::WriteFile { content, .. }) = actions.first_mut() {
+                            *content = merged;
+                        }
                     }
                 }
             }
@@ -2740,10 +2807,9 @@ impl CorticalLoop {
                 let prose_not_code =
                     path.ends_with(".py") && !has_py_structure && trimmed.len() > 30;
                 let py_defects = if path.ends_with(".py") {
+                    let ms = mission.split("\nLINEAGE CONTEXT:").next().unwrap_or(mission);
                     let mut d = crate::cortical::python_conformance::python_conformance_defects(
-                        &session.contract.objective,
-                        path,
-                        content,
+                        ms, path, content,
                     );
                     d.extend(crate::cortical::python_conformance::python_deliverable_stub_defects(
                         path, content,
@@ -2917,6 +2983,27 @@ impl CorticalLoop {
         // comparing against h_content rejected correct write_file
         // proposals as STRATEGY VIOLATIONS. When write_phase_ready is
         // false, active_strategy == h_content and behavior is unchanged.
+        let locked_patch_path = active_strategy
+            .strip_prefix("patch_function:")
+            .and_then(|r| r.splitn(2, ':').next())
+            .map(str::trim)
+            .filter(|p| !p.is_empty());
+        let batch_failing_syms = locked_patch_path
+            .map(|lp| failing_python_repair_symbols(&session.local_evidence, Some(lp)))
+            .unwrap_or_default();
+        let batch_failing_patch_ok = actions.len() > 1
+            && locked_patch_path.is_some()
+            && unresolved_pytest_conformance_failure(&session.local_evidence)
+            && actions.iter().any(|a| match a {
+                AgentAction::PatchFunction { path, function_name, .. } => {
+                    let lp = locked_patch_path.unwrap_or("");
+                    is_deliverable_alias(path, lp)
+                        && !stalled_python_repair_symbols(&session.local_evidence, Some(path))
+                            .contains(function_name.trim())
+                        && batch_failing_syms.iter().any(|f| f == function_name.trim())
+                }
+                _ => false,
+            });
         if actions.len() > 1
             && (active_strategy.starts_with("patch_function:")
                 || active_strategy.starts_with("surgical_edit:"))
@@ -2924,10 +3011,37 @@ impl CorticalLoop {
             let matching_unstalled: Vec<AgentAction> = actions
                 .iter()
                 .filter(|a| {
-                    let s_ok = crate::cortical::strategy_match::action_matches_strategy(
+                    let mut s_ok = crate::cortical::strategy_match::action_matches_strategy(
                         &active_strategy,
                         a,
                     );
+                    let is_ref_helper = locked_patch_path.is_some_and(|lp| {
+                        unresolved_pytest_conformance_failure(&session.local_evidence)
+                            && matches!(
+                                a,
+                                AgentAction::PatchFunction {
+                                    path, function_name, ..
+                                } if is_deliverable_alias(path, lp)
+                                    && function_name.trim().starts_with("_ref_")
+                            )
+                    });
+                    if !s_ok && (batch_failing_patch_ok || is_ref_helper) {
+                        s_ok = match a {
+                            AgentAction::PatchFunction { path, function_name, .. } => {
+                                let lp = locked_patch_path.unwrap_or("");
+                                is_deliverable_alias(path, lp)
+                                    && (function_name.trim().starts_with("_ref_")
+                                        || batch_failing_syms
+                                            .iter()
+                                            .any(|f| f == function_name.trim()))
+                            }
+                            AgentAction::DiffPatch { path, .. } => {
+                                let lp = locked_patch_path.unwrap_or("");
+                                is_deliverable_alias(path, lp)
+                            }
+                            _ => false,
+                        };
+                    }
                     let is_stalled = match a {
                         AgentAction::PatchFunction { path, function_name, .. } => {
                             stalled_python_repair_symbols(&session.local_evidence, Some(path))
@@ -2969,7 +3083,9 @@ impl CorticalLoop {
             // too thin: more non-mutating reconnaissance is then legitimate even when it
             // is outside the pinned strategy and the (possibly under-specified)
             // contract.
+            let verify_read_locked = is_locked_artifact_verify_read(&active_strategy, session);
             let veto_recon_ok = !write_phase_ready
+                && !verify_read_locked
                 && (session.local_evidence.contains("[CRITIC_VETO]")
                     || (session.local_evidence.contains("[HALT_REJECTED_REPORT]")
                         || session.local_evidence.contains("[HALT_REJECTED]")))
@@ -3005,21 +3121,23 @@ impl CorticalLoop {
                 })
                 .collect();
 
-            let mandatory_pivot_ok = match first_action {
-                AgentAction::ReadFile { path, .. }
-                | AgentAction::ReadFileChunk { path, .. }
-                | AgentAction::ReadFunction { path, .. } => {
-                    crate::cortical::strategy_match::allow_mandatory_pivot(
-                        &active_strategy,
-                        path,
-                        &mandatory_unread,
-                    )
-                }
-                _ => false,
-            };
-            let audit_read_pivot_ok = (active_strategy.contains("read_file")
-                || active_strategy.contains("read_file_chunk")
-                || active_strategy.contains("read_function"))
+            let mandatory_pivot_ok = !verify_read_locked
+                && match first_action {
+                    AgentAction::ReadFile { path, .. }
+                    | AgentAction::ReadFileChunk { path, .. }
+                    | AgentAction::ReadFunction { path, .. } => {
+                        crate::cortical::strategy_match::allow_mandatory_pivot(
+                            &active_strategy,
+                            path,
+                            &mandatory_unread,
+                        )
+                    }
+                    _ => false,
+                };
+            let audit_read_pivot_ok = !verify_read_locked
+                && (active_strategy.contains("read_file")
+                    || active_strategy.contains("read_file_chunk")
+                    || active_strategy.contains("read_function"))
                 && matches!(
                     first_action,
                     AgentAction::ReadFile { .. }
@@ -3075,7 +3193,8 @@ impl CorticalLoop {
                     .unwrap_or(false)
             };
 
-            let veto_pivot_ok = veto_mandated_pivot_ok(first_action, session);
+            let veto_pivot_ok =
+                !verify_read_locked && veto_mandated_pivot_ok(first_action, session);
             // A surgical-repair lock must still allow running the failing test
             // to read its output; otherwise the lock deadlocks the repair.
             let surgical_pytest_run_ok = active_strategy.starts_with("surgical_edit")
@@ -3086,7 +3205,13 @@ impl CorticalLoop {
 
             let stalled_patch_target = match first_action {
                 AgentAction::PatchFunction { path, function_name, .. }
-                    if active_strategy.starts_with("patch_function:") =>
+                    if active_strategy.starts_with("patch_function:")
+                        || (active_strategy.starts_with("surgical_edit:")
+                            && next_failing_python_repair_symbol(
+                                &session.local_evidence,
+                                Some(path),
+                            )
+                            .is_some()) =>
                 {
                     stalled_python_repair_symbols(&session.local_evidence, Some(path))
                         .contains(function_name.trim())
@@ -3133,8 +3258,26 @@ impl CorticalLoop {
                     }
                     _ => false,
                 });
+            let helper_repair_patch_ok = locked_patch_path.is_some_and(|lp| {
+                unresolved_pytest_conformance_failure(&session.local_evidence)
+                    && match first_action {
+                        AgentAction::PatchFunction { path, function_name, .. } => {
+                            let fn_name = function_name.trim();
+                            is_deliverable_alias(path, lp)
+                                && fn_name.starts_with("_ref_")
+                                && !stalled_python_repair_symbols(
+                                    &session.local_evidence,
+                                    Some(path),
+                                )
+                                .contains(fn_name)
+                        }
+                        _ => false,
+                    }
+            });
             let locked_patch_fn_mismatch = active_strategy.starts_with("patch_function:")
                 && ((!strategy_ok
+                    && !batch_failing_patch_ok
+                    && !helper_repair_patch_ok
                     && !top_level_import_diff_ok
                     && !external_module_inspect_ok
                     && !veto_pivot_ok)
@@ -3145,7 +3288,11 @@ impl CorticalLoop {
             } else {
                 0.20
             };
-            if ((!strategy_ok && !top_level_import_diff_ok && !external_module_inspect_ok)
+            if ((!strategy_ok
+                && !batch_failing_patch_ok
+                && !helper_repair_patch_ok
+                && !top_level_import_diff_ok
+                && !external_module_inspect_ok)
                 || stalled_patch_target)
                 && (locked_patch_fn_mismatch
                     || stalled_patch_target
@@ -3365,13 +3512,17 @@ impl CorticalLoop {
             concat!(
                 "PYTHON TEST QUALITY RULES:\n",
                 "- Write top-level `def test_*` functions (do NOT wrap tests in `class Test...:` containers) so each test is directly addressable by AST repair.\n",
+                "- Write fine-grained single-purpose tests (4-6 separate `def test_*` per component: shape/dtype, math/reference, config/edge cases, `pytest.raises` errors) instead of bundling behaviors.\n",
                 "- If the objective asks for independent reference implementations or explicit loops/matmul, define dedicated `def _ref_*` helper functions that compute outputs directly from each module's ACTUAL weights/parameters (never new `torch.randn` weights) and cross-check non-zero seeded inputs (`torch.manual_seed`) via `torch.allclose` in `def test_*` functions.\n",
                 "- NEVER rely on `.zero_()` weight tautologies as your only forward-math check for layers/blocks.\n",
                 "- Use `with pytest.raises(...):` for error/validation tests rather than `try: ... assert False ... except ...: pass`.\n",
                 "- Never replace real model classes under test with ad-hoc `type(...)` / `lambda` mock stubs returning `torch.randn(...)`; instantiate the real classes from the module with small configs.\n",
                 "- Audit EVERY exported function and class referenced in any test or `_ref_*` helper against the top-level imports so no test fails with `NameError`.\n",
                 "- Match every `_ref_<submodule>` helper's first parameter to the exact leaf submodule class under test (parent container `_ref_*` helpers must pass `block.attention` / `block.mlp` etc. into leaf `_ref_*` helpers, never the parent block itself).\n",
-                "- Double-check every import, helper parameter name, tensor dtype (never call `torch.randn_like` on integer tensors), and weight reshape/transpose against the read source (only import symbols verified in the source modules or package exports; NEVER write `from __init__ import *` or `import __init__`).\n\n"
+                "- Double-check every import, helper parameter name, tensor dtype (never call `torch.randn_like` on integer tensors), and weight reshape/transpose against the read source (only import symbols verified in the source modules or package exports; NEVER write `from __init__ import *` or `import __init__`).\n",
+                "- Assert full shapes with `assert x.shape == (...)` (never only `x.shape[0] ==` or `.ndim`).\n",
+                "- Never emit dead shims like `if False else` or `or True`.\n",
+                "- Emit each distinct test case ONCE; never repeat or emit multiple renamed waves of tests covering the exact same symbol and assertion.\n\n"
             )
         } else {
             ""
@@ -3393,25 +3544,93 @@ impl CorticalLoop {
         } else {
             format!("The previous attempt had these defects:\n- {}\n", first_defects.join("\n- "))
         };
+        let target_lang =
+            nexus_ast_tool::polyglot::SupportedLanguage::from_path(std::path::Path::new(path));
+        let lang_label = match target_lang {
+            Some(nexus_ast_tool::polyglot::SupportedLanguage::Rust) => "Rust",
+            Some(nexus_ast_tool::polyglot::SupportedLanguage::TypeScript) => "TypeScript",
+            Some(nexus_ast_tool::polyglot::SupportedLanguage::JavaScript) => "JavaScript",
+            Some(nexus_ast_tool::polyglot::SupportedLanguage::Go) => "Go",
+            Some(nexus_ast_tool::polyglot::SupportedLanguage::PHP) => "PHP",
+            Some(nexus_ast_tool::polyglot::SupportedLanguage::Zig) => "Zig",
+            Some(nexus_ast_tool::polyglot::SupportedLanguage::C) => "C",
+            Some(nexus_ast_tool::polyglot::SupportedLanguage::Cpp) => "C++",
+            _ => "Python",
+        };
+        let is_py_test = is_python_test_file(path);
+        let max_attempts = if is_py_test { 6usize } else { 3usize };
+        let mut target_min_tests = extract_min_test_target(&first_defects);
+        let mission_scope = mission.split("\nLINEAGE CONTEXT:").next().unwrap_or(mission);
+        let mut best_py: Option<String> = None;
+        let mut best_py_count: usize = 0;
         let mut cascade_idx = 0usize;
-        for attempt in 0..3usize {
+        for attempt in 0..max_attempts {
             let slice = &models[cascade_idx.min(models.len() - 1)..];
-            let prompt = format!(
-                "Write the complete contents of `{path}`.\nOUTPUT RULES: output ONLY raw Python source, starting with the first line of the file. No prose, no markdown fences, no XML tags, no explanation.\n\n{test_quality_rules}{mission_block}OBJECTIVE:\n{obj}\n\n{grounding}{feedback}\nEVIDENCE (source files already read):\n{evidence}\n",
-                path = path,
-                test_quality_rules = test_quality_rules,
-                mission_block = mission_block,
-                obj = session.contract.objective,
-                feedback = feedback,
-                grounding = grounding,
-                evidence = evidence
-            );
+            let prompt = if let Some(ref acc) = best_py {
+                let (imps, helpers, tnames) = extract_py_preamble_and_names(acc);
+                let needed = target_min_tests.saturating_sub(best_py_count).clamp(8, 25);
+                let bullet_names = if tnames.trim().is_empty() {
+                    "(none)".to_string()
+                } else {
+                    format!("- {}", tnames.split(", ").collect::<Vec<_>>().join("\n- "))
+                };
+                format!(
+                    "DELTA APPEND MODE for `{path}` ({cnt} valid tests \
+                    already saved).\n\
+                    OUTPUT RULES: output ONLY raw new {lang} source lines \
+                    (any newly needed imports followed by {lo}-{hi} NEW \
+                    non-overlapping top-level `def test_*` and needed `_ref_*` \
+                    functions). Do NOT repeat existing imports, helpers, or \
+                    tests. NEVER emit renamed duplicates (`_math`, \
+                    `_reference_match`, `_no_bos`, `_validation`, `_errors`, \
+                    `_fixed`, `_check`, `_logic`, `_extended`, `_v2`) of \
+                    any test in EXISTING TEST NAMES; focus strictly on \
+                    uncovered methods, dtypes, gradients, and error branches. \
+                    No prose, no markdown fences.\n\n\
+                    EXISTING IMPORTS:\n{imps}\n\n\
+                    EXISTING HELPERS:\n{helpers}\n\n\
+                    EXISTING TEST NAMES ({cnt} - do NOT repeat or rename):\n\
+                    {tnames}\n\n{rules}{mission}OBJECTIVE:\n{obj}\n\n\
+                    {grounding}{feedback}\nEVIDENCE:\n{evidence}\n",
+                    path = path,
+                    cnt = best_py_count,
+                    lo = needed,
+                    hi = needed + 5,
+                    lang = lang_label,
+                    imps = imps,
+                    helpers = helpers,
+                    tnames = bullet_names,
+                    rules = test_quality_rules,
+                    mission = mission_block,
+                    obj = session.contract.objective,
+                    grounding = grounding,
+                    feedback = feedback,
+                    evidence = evidence,
+                )
+            } else {
+                format!(
+                    "Write the complete contents of `{path}`.\n\
+                    OUTPUT RULES: output ONLY raw {lang_label} source, \
+                    starting with the first line of the file. No prose, \
+                    no markdown fences, no XML tags, no explanation.\n\n\
+                    {test_quality_rules}{mission_block}OBJECTIVE:\n{obj}\
+                    \n\n{grounding}{feedback}\nEVIDENCE (source files \
+                    already read):\n{evidence}\n",
+                    path = path,
+                    test_quality_rules = test_quality_rules,
+                    mission_block = mission_block,
+                    obj = session.contract.objective,
+                    feedback = feedback,
+                    grounding = grounding,
+                    evidence = evidence
+                )
+            };
             let raw = match EpistemicEngine::coder_complete(
                 &self.client,
                 &self.api_key,
                 slice,
                 &prompt,
-                0.2 + 0.2 * attempt as f64,
+                if best_py.is_some() { 0.25 } else { 0.2 + 0.15 * attempt as f64 },
             )
             .await
             {
@@ -3427,18 +3646,16 @@ impl CorticalLoop {
                 }
             };
             self.log(format!(
-                "\x1b[1;36m>> [CODER]\x1b[0m attempt {} returned {} bytes; head: {}",
+                "\x1b[1;36m>> [CODER]\x1b[0m attempt {} returned {} bytes; \
+                head: {}",
                 attempt + 1,
                 raw.len(),
                 raw.chars().take(200).collect::<String>().replace('\n', "\\n")
             ));
-            // Reject the token-accounting JSON response observed
-            // during Python test generation.  It is metadata, not
-            // deliverable source.  Narrowly tied to the observed
-            // pair of metadata keys to avoid false positives.
-            let metadata_response = if path.ends_with(".py") {
+            let metadata_response = if !path.ends_with(".json") {
                 let t = raw.trim();
-                let jb = t.strip_prefix("```json")
+                let jb = t
+                    .strip_prefix("```json")
                     .and_then(|s| s.strip_suffix("```"))
                     .map(str::trim)
                     .unwrap_or(t);
@@ -3448,27 +3665,29 @@ impl CorticalLoop {
             } else {
                 false
             };
-
             if metadata_response {
                 self.log(format!(
-                    "\x1b[1;33m>> [CODER]\x1b[0m attempt {} rejected: received JSON payload instead of Python source.",
-                    attempt + 1
+                    "\x1b[1;33m>> [CODER]\x1b[0m attempt {} rejected: \
+                    received JSON payload instead of {} source.",
+                    attempt + 1,
+                    lang_label
                 ));
                 cascade_idx += 1;
                 feedback = format!(
-                    "Your previous response was JSON data, not Python source. Output ONLY raw Python source for `{}` starting at line 1.\n",
-                    path
+                    "Your previous response was JSON data, not {} source. \
+                    Output ONLY raw {} source for `{}` starting at \
+                    line 1.\n",
+                    lang_label, lang_label, path
                 );
                 continue;
             }
-
             let code = {
                 let stripped = strip_code_fences(&raw);
                 let mut ls: Vec<&str> = stripped.lines().collect();
                 while let Some(last) = ls.last().copied() {
-                    let c = last
-                        .trim()
-                        .trim_matches(|ch: char| matches!(ch, '\u{2060}' | '\u{FEFF}' | '\u{200B}'));
+                    let c = last.trim().trim_matches(|ch: char| {
+                        matches!(ch, '\u{2060}' | '\u{FEFF}' | '\u{200B}')
+                    });
                     if c.is_empty()
                         || c == "[EOF]"
                         || c.eq_ignore_ascii_case("eof")
@@ -3484,50 +3703,94 @@ impl CorticalLoop {
                 s.push('\n');
                 s
             };
-            let mut defects = crate::cortical::python_conformance::python_conformance_defects(
-                &session.contract.objective,
-                path,
-                &code,
-            );
-            defects.extend(crate::cortical::python_conformance::python_deliverable_stub_defects(
-                path, &code,
-            ));
-            defects.extend(crate::cortical::python_conformance::python_test_reference_defects(
-                &session.contract.objective,
-                path,
-                &code,
-            ));
-            if path.contains("test") && !code.contains("def test_") {
-                defects
-                    .push("test file must define at least one `def test_*` function".to_string());
-            }
+            let eval_code = if let Some(ref acc) = best_py {
+                merge_python_delta_batch(acc, &code)
+            } else {
+                code.clone()
+            };
+            let mut defects = Vec::new();
             let mut ast_ok = true;
-            if let Err(e) = py_ast_check(&code).await {
+            let mut stub_ok = true;
+            let mut ref_ok = true;
+            let prev_src = std::fs::read_to_string(path).unwrap_or_default();
+            if path.ends_with(".py") {
+                defects.extend(crate::cortical::python_conformance::python_conformance_defects(
+                    mission_scope,
+                    path,
+                    &eval_code,
+                ));
+                let sd = crate::cortical::python_conformance::python_deliverable_stub_defects(
+                    path, &eval_code,
+                );
+                stub_ok = sd.is_empty();
+                defects.extend(sd);
+                let rd = crate::cortical::python_conformance::python_test_reference_defects(
+                    mission_scope,
+                    path,
+                    &eval_code,
+                );
+                ref_ok = rd.is_empty();
+                defects.extend(rd);
+                if path.contains("test") && !eval_code.contains("def test_") {
+                    defects.push("test file must define at least one `def test_*` fn".to_string());
+                }
+                if let Err(e) = py_ast_check(&eval_code).await {
+                    ast_ok = false;
+                    defects.push(format!("ast.parse failed: {}", e));
+                    cascade_idx += 1;
+                }
+            }
+            let rule_defects = nexus_ast_tool::polyglot::validate_code_write(
+                std::path::Path::new(path),
+                &prev_src,
+                &eval_code,
+            );
+            let rule_ok = rule_defects.is_empty();
+            if rule_defects.iter().any(|d| d.contains("syntax")) {
                 ast_ok = false;
-                defects.push(format!("ast.parse failed: {}", e));
                 cascade_idx += 1;
             }
+            defects.extend(rule_defects);
             if first_defects.iter().any(|d| d.contains("CURRENT FILE")) {
                 if let Ok(existing) = std::fs::read_to_string(path) {
-                    if existing.trim() == code.trim() {
+                    if existing.trim() == eval_code.trim() {
                         defects.push(
-                            "output is byte-identical to the failing file currently on disk; you MUST fix the failing code"
+                            "output is byte-identical to failing file on \
+                            disk; you MUST fix the failing code"
                                 .to_string(),
                         );
                     }
                 }
             }
-            if defects.is_empty() {
-                return Some(code);
+            if is_py_test && ast_ok && stub_ok && ref_ok && rule_ok {
+                let tc = crate::cortical::python_conformance::cov_count_real_tests(&eval_code);
+                if tc > best_py_count {
+                    self.log(format!(
+                        "\x1b[1;36m>> [CODER BATCH]\x1b[0m accumulated \
+                        {} -> {} real tests",
+                        best_py_count, tc
+                    ));
+                    best_py = Some(eval_code.clone());
+                    best_py_count = tc;
+                } else if best_py.is_some() {
+                    cascade_idx += 1;
+                }
             }
+            if defects.is_empty() {
+                return Some(eval_code);
+            }
+            target_min_tests = target_min_tests.max(extract_min_test_target(&defects));
             self.log(format!(
                 "\x1b[1;33m>> [CODER]\x1b[0m attempt {} rejected: {}",
                 attempt + 1,
                 defects.join("; ")
             ));
-            let draft_ctx = if ast_ok && code.contains("def test_") {
+            let draft_ctx = if best_py.is_some() {
+                String::new()
+            } else if ast_ok && (code.contains("def test_") || !path.ends_with(".py")) {
                 format!(
-                    "Keep the valid tests in this draft and fix ONLY the defects above:\n{}\n",
+                    "Keep the valid tests in this draft and fix ONLY the \
+                    defects above:\n{}\n",
                     code.chars().take(24_000).collect::<String>()
                 )
             } else {
@@ -3774,7 +4037,25 @@ async fn py_ast_check(code: &str) -> Result<(), String> {
     }
 }
 
-pub(super) async fn run_delegated_python_test_check_raw(path: &str) -> Option<Result<(), String>> {
+pub(super) fn should_use_pytest_last_failed(evidence: &str) -> bool {
+    let clean = strip_read_bodies_for_markers(evidence);
+    let episode = clean.rfind("[CONFORMANCE_PASSED]").map(|i| &clean[i..]).unwrap_or(&clean);
+    let Some(pos) = episode.rfind("[WRITE_CONFORMANCE_FAILED]") else {
+        return false;
+    };
+    let tail = &episode[pos..];
+    tail.contains("FAILED ")
+        && !tail.contains("ERROR collecting")
+        && !tail.contains("Interrupted:")
+        && !tail.contains("syntax error:")
+        && !tail.contains("SyntaxError:")
+        && !tail.contains("IndentationError:")
+}
+
+pub(super) async fn run_delegated_python_test_check_with_lf(
+    path: &str,
+    use_lf: bool,
+) -> Option<Result<(), String>> {
     if !is_python_test_file(path) {
         return None;
     }
@@ -3792,6 +4073,32 @@ pub(super) async fn run_delegated_python_test_check_raw(path: &str) -> Option<Re
     let project_root = project_root?;
     let venv_python = project_root.join(".venv/bin/python");
     let rel_test = abs_path.strip_prefix(&project_root).ok()?.to_string_lossy().to_string();
+
+    if use_lf {
+        let lf_path = project_root.join(".pytest_cache/v/cache/lastfailed");
+        let has_lf =
+            tokio::fs::read_to_string(&lf_path).await.ok().is_some_and(|c| c.contains(&rel_test));
+        if has_lf {
+            let fut = tokio::process::Command::new(&venv_python)
+                .args(["-m", "pytest", &rel_test, "--lf", "-vv", "--tb=short"])
+                .current_dir(&project_root)
+                .output();
+            if let Ok(Ok(out)) = tokio::time::timeout(std::time::Duration::from_secs(90), fut).await
+            {
+                if !out.status.success() {
+                    let mut combined = String::from_utf8_lossy(&out.stdout).into_owned();
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    if !stderr.trim().is_empty() {
+                        combined.push('\n');
+                        combined.push_str(&stderr);
+                    }
+                    if combined.contains(" failed") || combined.contains("ERROR ") {
+                        return Some(Err(combined));
+                    }
+                }
+            }
+        }
+    }
 
     let fut = tokio::process::Command::new(&venv_python)
         .arg("-m")
@@ -3815,6 +4122,10 @@ pub(super) async fn run_delegated_python_test_check_raw(path: &str) -> Option<Re
         combined.push_str(&stderr);
     }
     Some(Err(combined))
+}
+
+pub(super) async fn run_delegated_python_test_check_raw(path: &str) -> Option<Result<(), String>> {
+    run_delegated_python_test_check_with_lf(path, false).await
 }
 
 #[allow(dead_code)] // no caller currently; kept for delegated pytest checks
@@ -3855,10 +4166,24 @@ fn path_matches_python_target(fpath: &str, target_path: Option<&str>) -> bool {
     }
 }
 
+pub(crate) fn failing_python_repair_symbols(
+    evidence: &str,
+    target_path: Option<&str>,
+) -> Vec<String> {
+    collect_failing_python_repair_symbols(evidence, target_path).unwrap_or_default()
+}
+
 pub(crate) fn next_failing_python_repair_symbol(
     evidence: &str,
     target_path: Option<&str>,
 ) -> Option<String> {
+    failing_python_repair_symbols(evidence, target_path).into_iter().next()
+}
+
+fn collect_failing_python_repair_symbols(
+    evidence: &str,
+    target_path: Option<&str>,
+) -> Option<Vec<String>> {
     let clean = strip_read_bodies_for_markers(evidence);
     let pos = clean.rfind("[WRITE_CONFORMANCE_FAILED]")?;
     let tail = &clean[pos..];
@@ -3936,7 +4261,221 @@ pub(crate) fn next_failing_python_repair_symbol(
     flush_block(&mut candidates, &mut cur_test, &mut cur_inner);
 
     let stalled = stalled_python_repair_symbols(evidence, target_path);
-    candidates.into_iter().find(|c| !stalled.contains(c))
+    Some(candidates.into_iter().filter(|c| !stalled.contains(c)).collect())
+}
+
+fn unread_source_ref_for_write(
+    read_only: bool,
+    objective: &str,
+    targets: &[String],
+    local_evidence: &str,
+    coverage_current: Option<&str>,
+    open_gap: Option<(u32, u32)>,
+    dpath: &str,
+) -> Option<(String, String, Option<(u32, u32)>)> {
+    if read_only
+        || crate::evidence_markers::has_mutation_marker(local_evidence)
+        || unresolved_pytest_conformance_failure(local_evidence)
+        || strip_read_bodies_for_markers(local_evidence)
+            .matches("[CRITIC_VETO] READ-BEFORE-WRITE GATE:")
+            .count()
+            >= 3
+        || crate::cortical::halt_claims::is_report_artifact(dpath)
+        || !crate::cortical::source_ref::is_code_or_test_path(dpath)
+    {
+        return None;
+    }
+    let missing = crate::cortical::source_ref::unread_referenced_sources(
+        objective,
+        targets,
+        local_evidence,
+        coverage_current,
+        open_gap.is_some(),
+    );
+    let unread = missing.into_iter().find(|m| {
+        std::path::Path::new(m).is_file()
+            && !is_deliverable_alias(m, dpath)
+            && !targets.iter().any(|t| is_deliverable_alias(m, t))
+    })?;
+    let sat = crate::cortical::source_ref::source_read_satisfied(local_evidence, &unread);
+    let (next_read, gap_used) = if let (true, Some((gs, ge))) = (sat, open_gap) {
+        (format!("read_file_chunk:{}:{}:{}", unread, gs, ge), Some((gs, ge)))
+    } else {
+        (format!("read_file:{}", unread), None)
+    };
+    Some((unread, next_read, gap_used))
+}
+
+pub(crate) fn is_deliverable_alias(candidate: &str, target: &str) -> bool {
+    if crate::evidence_paths::paths_equivalent(candidate, target) {
+        return true;
+    }
+    let nc = crate::evidence_paths::normalize_path(candidate);
+    let nt = crate::evidence_paths::normalize_path(target);
+    !nc.is_empty()
+        && !nt.is_empty()
+        && (nc == nt || nt.ends_with(&format!("/{}", nc)) || nc.ends_with(&format!("/{}", nt)))
+}
+
+fn pytest_failure_body(cleaned_ev: &str) -> &str {
+    let tail =
+        cleaned_ev.rfind("[WRITE_CONFORMANCE_FAILED]").map(|p| &cleaned_ev[p..]).unwrap_or("");
+    let end = [
+        "[CONFORMANCE_FILE_SLICE]",
+        "[CONF_STATE_",
+        "[AST_TARGET_STALLED]",
+        "[CONFORMANCE_EDIT_NOTE]",
+        "Fix failing tests directly via",
+        "=========================== short test summary info",
+    ]
+    .iter()
+    .filter_map(|m| tail.find(m))
+    .min()
+    .unwrap_or(tail.len());
+    &tail[..end]
+}
+
+fn has_multi_name_or_import_fault(cleaned_ev: &str) -> bool {
+    let body = pytest_failure_body(cleaned_ev);
+    body.matches("E   NameError: name '").count() >= 2
+        || body.contains("E   ImportError:")
+        || body.contains("E   ModuleNotFoundError:")
+        || body.contains("E   cannot import name ")
+        || body.contains("ImportError while importing test module")
+}
+
+fn has_shared_pytest_failure_reason(cleaned_ev: &str) -> bool {
+    let body = pytest_failure_body(cleaned_ev);
+    if body.is_empty() {
+        return false;
+    }
+    let mut keys: Vec<String> = Vec::new();
+    let mut cur_actual: Option<String> = None;
+    let mut cur_other: Option<String> = None;
+    let mut in_block = false;
+    let flush = |keys: &mut Vec<String>, a: &mut Option<String>, o: &mut Option<String>| {
+        if let Some(k) = a.take().or_else(|| o.take()) {
+            keys.push(k);
+        }
+        *o = None;
+    };
+    for line in body.lines() {
+        let t = line.trim();
+        if t.len() > 6 && t.starts_with("___") && t.ends_with("___") {
+            flush(&mut keys, &mut cur_actual, &mut cur_other);
+            in_block = true;
+            continue;
+        }
+        if !in_block {
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("E   ") {
+            let r = rest.trim();
+            if r.starts_with("Actual message:") {
+                cur_actual = Some(r.to_string());
+            } else if cur_other.is_none() {
+                cur_other = Some(r.to_string());
+            }
+        }
+    }
+    flush(&mut keys, &mut cur_actual, &mut cur_other);
+    for i in 0..keys.len() {
+        if keys[i + 1..].iter().any(|k| k == &keys[i]) {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_mostly_passing_episode(cleaned_ev: &str) -> bool {
+    if latest_pytest_pass_fail(cleaned_ev)
+        .is_some_and(|(failed, passed)| passed >= 10 && passed > failed)
+    {
+        return true;
+    }
+    let episode =
+        cleaned_ev.rfind("[CONFORMANCE_PASSED]").map(|i| &cleaned_ev[i..]).unwrap_or(cleaned_ev);
+    let mut best_passed = 0usize;
+    for line in episode.lines() {
+        if let Some((f, p)) = parse_pytest_counts_line(line) {
+            if p >= 10 && p > f {
+                best_passed = best_passed.max(p);
+            }
+        }
+    }
+    best_passed >= 10
+        && latest_pytest_pass_fail(cleaned_ev).is_some_and(|(failed, _)| failed < best_passed)
+}
+
+#[cfg(test)]
+mod phase5_lf_tests {
+    use super::{has_mostly_passing_episode, should_use_pytest_last_failed};
+
+    #[test]
+    fn lf_gate_skips_collection_and_syntax_errors() {
+        let ok = concat!(
+            "[WRITE_CONFORMANCE_FAILED] t.py: FAILED t.py::a\n",
+            "[PATCH_FUNCTION_OK] t.py:a\n",
+        );
+        assert!(should_use_pytest_last_failed(ok));
+        let col = "[WRITE_CONFORMANCE_FAILED] t.py: ERROR collecting t.py\n";
+        assert!(!should_use_pytest_last_failed(col));
+        let done = format!("{ok}[CONFORMANCE_PASSED] t.py\n");
+        assert!(!should_use_pytest_last_failed(&done));
+    }
+
+    #[test]
+    fn mostly_passing_episode_survives_lf_subset_runs() {
+        let ev = concat!(
+            "[PRIOR_CONFORMANCE_FAILED] [FULL_COUNTS: 13 failed, 77 passed]\n",
+            "[WRITE_CONFORMANCE_FAILED] t.py: 5 failed, 85 deselected\n"
+        );
+        assert!(has_mostly_passing_episode(ev));
+    }
+}
+
+fn parse_pytest_counts_line(line: &str) -> Option<(usize, usize)> {
+    let tr = line.trim().trim_matches('=').trim();
+    if !tr.contains(" passed") && !tr.contains(" failed") {
+        return None;
+    }
+    let mut failed = 0usize;
+    let mut passed = 0usize;
+    let mut matched = false;
+    let toks: Vec<&str> = tr.split_whitespace().collect();
+    for w in toks.windows(2) {
+        let num = w[0].trim_matches(|c: char| !c.is_ascii_digit());
+        let Ok(v) = num.parse::<usize>() else {
+            continue;
+        };
+        let lbl = w[1].trim_end_matches([',', ';', '.', ']']);
+        if lbl == "failed" {
+            failed = v;
+            matched = true;
+        } else if lbl == "passed" {
+            passed = v;
+            matched = true;
+        }
+    }
+    if matched {
+        Some((failed, passed))
+    } else {
+        None
+    }
+}
+
+pub(super) fn latest_pytest_pass_fail(cleaned_ev: &str) -> Option<(usize, usize)> {
+    let tail = cleaned_ev
+        .rfind("[WRITE_CONFORMANCE_FAILED]")
+        .map(|i| &cleaned_ev[i..])
+        .unwrap_or(cleaned_ev);
+    let mut best: Option<(usize, usize)> = None;
+    for line in tail.lines() {
+        if let Some(pair) = parse_pytest_counts_line(line) {
+            best = Some(pair);
+        }
+    }
+    best
 }
 
 pub(crate) fn stalled_python_repair_symbols(
@@ -3945,11 +4484,44 @@ pub(crate) fn stalled_python_repair_symbols(
 ) -> std::collections::HashSet<String> {
     let clean = strip_read_bodies_for_markers(evidence);
     let mut stalled = std::collections::HashSet::<String>::new();
+    let mut persistent_stalled = std::collections::HashSet::<String>::new();
+    let mut unproductive_edits = std::collections::HashMap::<String, usize>::new();
+    let mut pending_patched: Vec<String> = Vec::new();
     let mut recent_mutated_fn: Option<String> = None;
     let mut last_conf_reason: Option<String> = None;
 
     for line in clean.lines() {
         let t = line.trim();
+        if t.starts_with("[CONFORMANCE_PROGRESS_STEP]") {
+            for fn_name in pending_patched.drain(..) {
+                unproductive_edits.remove(&fn_name);
+                stalled.remove(&fn_name);
+                persistent_stalled.remove(&fn_name);
+            }
+            continue;
+        }
+        if t.starts_with("[CODER_RECOVERY]") || t.starts_with("[CONFORMANCE_PASSED]") {
+            stalled.clear();
+            persistent_stalled.clear();
+            unproductive_edits.clear();
+            pending_patched.clear();
+            recent_mutated_fn = None;
+            continue;
+        }
+        if t.starts_with("[WRITE_CONFORMANCE_FAILED]")
+            || t.starts_with("[PRIOR_CONFORMANCE_FAILED]")
+        {
+            for fn_name in pending_patched.drain(..) {
+                if fn_name.starts_with("test_") {
+                    let cnt = unproductive_edits.entry(fn_name.clone()).or_insert(0);
+                    *cnt += 1;
+                    if *cnt >= 2 {
+                        persistent_stalled.insert(fn_name);
+                    }
+                }
+            }
+            continue;
+        }
         if let Some(rest) = t.strip_prefix("[CONF_STATE_REASON:") {
             let trimmed = rest.trim_end_matches(']');
             let parts: Vec<&str> = trimmed.splitn(3, ':').collect();
@@ -3983,6 +4555,9 @@ pub(crate) fn stalled_python_repair_symbols(
                     for raw_fn in fn_list.split(',') {
                         let fn_trim = raw_fn.trim().trim_matches('`');
                         if is_valid_py_ident(fn_trim) {
+                            if !pending_patched.iter().any(|s| s == fn_trim) {
+                                pending_patched.push(fn_trim.to_string());
+                            }
                             stalled.remove(fn_trim);
                             if !fn_trim.starts_with("test_") {
                                 cleared_helper = true;
@@ -3991,10 +4566,15 @@ pub(crate) fn stalled_python_repair_symbols(
                     }
                     if cleared_helper {
                         stalled.retain(|s| !s.starts_with("test_"));
+                        persistent_stalled.clear();
+                        unproductive_edits.clear();
                     }
                     recent_mutated_fn = None;
                 } else {
                     stalled.clear();
+                    persistent_stalled.clear();
+                    unproductive_edits.clear();
+                    pending_patched.clear();
                     recent_mutated_fn = None;
                 }
             }
@@ -4005,25 +4585,29 @@ pub(crate) fn stalled_python_repair_symbols(
                 }) {
                     let fn_trim = fn_name.split_whitespace().next().unwrap_or("").trim();
                     if is_valid_py_ident(fn_trim) {
+                        if !pending_patched.iter().any(|s| s == fn_trim) {
+                            pending_patched.push(fn_trim.to_string());
+                        }
                         stalled.remove(fn_trim);
                         if !fn_trim.starts_with("test_") {
                             stalled.retain(|s| !s.starts_with("test_"));
+                            persistent_stalled.clear();
+                            unproductive_edits.clear();
                         }
                     }
                     recent_mutated_fn = None;
                 }
             }
-        } else if let Some(rest) = t
-            .strip_prefix("[WRITE_OK]")
-            .or_else(|| t.strip_prefix("[DIFF_PATCH_OK]"))
-            .or_else(|| t.strip_prefix("[REPLACE_LINES_OK]"))
-        {
+        } else if let Some(rest) = t.strip_prefix("[WRITE_OK]") {
             let p = rest.split_whitespace().next().unwrap_or("").trim();
             let matches_target = p.is_empty()
                 || target_path
                     .is_none_or(|tp| path_matches_python_target(p, Some(tp)) || tp.trim() == p);
             if matches_target {
                 stalled.clear();
+                persistent_stalled.clear();
+                unproductive_edits.clear();
+                pending_patched.clear();
                 recent_mutated_fn = None;
             }
         } else if let Some(rest) = t.strip_prefix("[AST_TARGET_STALLED]:") {
@@ -4080,10 +4664,10 @@ pub(crate) fn stalled_python_repair_symbols(
         }
     }
 
+    stalled.extend(persistent_stalled);
     stalled
 }
 
-#[allow(dead_code)]
 pub(crate) fn first_failing_python_test(evidence: &str) -> Option<String> {
     next_failing_python_repair_symbol(evidence, None)
 }
@@ -4479,6 +5063,9 @@ pub(crate) fn veto_pivot_strategy(active_strategy: &str, session: &EpistemicSess
             return active_strategy.to_string();
         }
     }
+    if is_locked_artifact_verify_read(active_strategy, session) {
+        return active_strategy.to_string();
+    }
     if active_strategy == "halt" && critic_vetoed_halt_reasoning_only(&session.local_evidence) {
         return active_strategy.to_string();
     }
@@ -4722,7 +5309,8 @@ pub(crate) fn critic_vetoed_halt_reasoning_only(evidence: &str) -> bool {
     let targets_halt = veto_line.contains("proposed action is a halt")
         || veto_line.contains("proposed halt is vetoed")
         || veto_line.contains("halt reasoning")
-        || veto_line.contains("proposal is a halt");
+        || veto_line.contains("proposal is a halt")
+        || veto_line.contains("halt blocked by verification barrier");
     let rejects_artifact_or_requests_edit = veto_line.contains("write_file")
         || veto_line.contains("diff_patch")
         || veto_line.contains("replace_lines")
@@ -6376,6 +6964,83 @@ mod breaker_fix_tests {
     }
 }
 
+fn normalized_py_test_signature(block: &str) -> String {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut in_def = false;
+    let mut seen_def = false;
+    for raw in block.lines() {
+        let t = raw.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if !seen_def
+            && (t.starts_with("def ") || t.starts_with("async def "))
+        {
+            seen_def = true;
+            in_def = true;
+            let after = t
+                .trim_start_matches("async ")
+                .trim_start_matches("def ");
+            if let Some(p) = after.find('(') {
+                tokens.push(format!("def {}", &after[p..]));
+            } else {
+                tokens.push("def ()".to_string());
+            }
+            if t.contains(':') {
+                in_def = false;
+            }
+            continue;
+        }
+        if in_def {
+            tokens.push(t.to_string());
+            if t.contains(':') {
+                in_def = false;
+            }
+            continue;
+        }
+        tokens.push(t.to_string());
+    }
+    tokens.join(" ")
+}
+
+fn test_clone_base_stem(name: &str) -> &str {
+    if !name.starts_with("test_") {
+        return name;
+    }
+    const CLONE_SUFFIXES: &[&str] = &[
+        "_fixed", "_fix", "_recheck", "_retry", "_verified",
+        "_verify", "_updated", "_math_check", "_check", "_logic",
+        "_extended", "_extra", "_duplicate", "_dup", "_copy",
+        "_alt", "_new", "_v2", "_v3", "_v4",
+    ];
+    let mut cur = name;
+    loop {
+        let mut stripped = false;
+        for suf in CLONE_SUFFIXES {
+            if let Some(head) = cur.strip_suffix(suf) {
+                if head.len() > "test_".len() {
+                    cur = head;
+                    stripped = true;
+                    break;
+                }
+            }
+        }
+        if !stripped {
+            if let Some(head) = cur.strip_suffix("_errors") {
+                if head.ends_with("_validation")
+                    || head.ends_with("_invalid")
+                {
+                    cur = head;
+                    stripped = true;
+                }
+            }
+        }
+        if !stripped {
+            break;
+        }
+    }
+    cur
+}
 
 /// Merge coder_write output with the on-disk file.
 /// Any `def test_*` or `def _ref_*` that exists on disk but was dropped
@@ -6403,9 +7068,7 @@ fn merge_preserving_passing_tests(path: &str, new_code: &str) -> String {
                 while end < lines.len() {
                     let l = lines[end];
                     let lt = l.trim_start();
-                    if !lt.is_empty()
-                        && !lt.starts_with('#')
-                        && (l.len() - lt.len()) <= base_indent
+                    if !lt.is_empty() && !lt.starts_with('#') && (l.len() - lt.len()) <= base_indent
                     {
                         break;
                     }
@@ -6424,11 +7087,22 @@ fn merge_preserving_passing_tests(path: &str, new_code: &str) -> String {
     let disk_fns = extract_py_functions(&disk);
     let new_fns = extract_py_functions(new_code);
 
+    let new_sigs: std::collections::BTreeSet<String> = new_fns
+        .iter()
+        .filter(|(n, _)| n.starts_with("test_"))
+        .map(|(_, b)| normalized_py_test_signature(b))
+        .collect();
     let mut result = new_code.to_string();
     for (name, body) in &disk_fns {
         if !new_fns.contains_key(name)
             && (name.starts_with("test_") || name.starts_with("_ref_"))
         {
+            if name.starts_with("test_") {
+                let sig = normalized_py_test_signature(body);
+                if !sig.is_empty() && new_sigs.contains(&sig) {
+                    continue;
+                }
+            }
             result.push('\n');
             result.push_str(body);
             result.push('\n');
@@ -6436,7 +7110,6 @@ fn merge_preserving_passing_tests(path: &str, new_code: &str) -> String {
     }
     result
 }
-
 
 /// Drop strategist-only wire-format instructions from text that will be shown
 /// to the coder. The coder must emit raw source, not JSON action lists.
@@ -6469,17 +7142,418 @@ mod strip_output_format_rules_tests {
     }
 }
 
+fn extract_py_top_imports(src: &str) -> (Vec<String>, usize) {
+    let mut imps = Vec::new();
+    let mut last_imp_line = 0usize;
+    let mut in_imp = false;
+    let mut bal: i32 = 0;
+    let mut buf = String::new();
+    for (idx, line) in src.lines().enumerate() {
+        let ts = line.trim();
+        if in_imp {
+            buf.push('\n');
+            buf.push_str(line);
+            bal += line.matches('(').count() as i32 - line.matches(')').count() as i32;
+            last_imp_line = idx + 1;
+            if bal <= 0 {
+                imps.push(std::mem::take(&mut buf));
+                in_imp = false;
+            }
+            continue;
+        }
+        let top = !line.starts_with(' ') && !line.starts_with('\t');
+        if top && (ts.starts_with("import ") || ts.starts_with("from ")) {
+            bal = line.matches('(').count() as i32 - line.matches(')').count() as i32;
+            last_imp_line = idx + 1;
+            if bal > 0 {
+                buf = line.to_string();
+                in_imp = true;
+            } else {
+                imps.push(line.to_string());
+            }
+        }
+    }
+    if !buf.is_empty() {
+        imps.push(buf);
+    }
+    (imps, last_imp_line)
+}
 
-/// True when a python test write is an intentional skeleton / collect-only step.
-/// Used to stage quality gates so intermediate writes are not held to final-suite rules.
-fn is_skeleton_python_test(content: &str) -> bool {
-    let lower = content.to_ascii_lowercase();
-    let test_fn_count = content.matches("def test_").count();
-    let line_count = content.lines().count();
-    lower.contains("test_skeleton")
-        || lower.contains("test_trivial")
-        || lower.contains("test_placeholder")
-        || lower.contains("trivial test to verify pytest collection")
-        || lower.contains("trivial passing test to verify pytest collection")
-        || (test_fn_count <= 2 && line_count < 120)
+fn extract_py_top_blocks(src: &str) -> Vec<(String, String)> {
+    let lines: Vec<&str> = src.lines().collect();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    let mut decos: Vec<usize> = Vec::new();
+    while i < lines.len() {
+        let raw = lines[i];
+        let ts = raw.trim_start();
+        let indent = raw.len() - ts.len();
+        if indent == 0 && ts.starts_with('@') {
+            decos.push(i);
+            let mut p: i32 = raw.matches('(').count() as i32 - raw.matches(')').count() as i32;
+            while p > 0 && i + 1 < lines.len() {
+                i += 1;
+                p += lines[i].matches('(').count() as i32 - lines[i].matches(')').count() as i32;
+            }
+            i += 1;
+            continue;
+        }
+        if indent == 0
+            && (ts.starts_with("def ") || ts.starts_with("async def ") || ts.starts_with("class "))
+        {
+            let start = decos.first().copied().unwrap_or(i);
+            decos.clear();
+            let name = ts
+                .trim_start_matches("async ")
+                .trim_start_matches("def ")
+                .trim_start_matches("class ")
+                .split(|c: char| c == '(' || c == ':')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let mut sig_end = i;
+            let mut pd: i32 = ts.matches('(').count() as i32 - ts.matches(')').count() as i32;
+            while pd > 0 && sig_end + 1 < lines.len() {
+                sig_end += 1;
+                pd += lines[sig_end].matches('(').count() as i32
+                    - lines[sig_end].matches(')').count() as i32;
+            }
+            let mut end = sig_end + 1;
+            let mut in_doc: Option<&str> = None;
+            while end < lines.len() {
+                let b = lines[end];
+                let bt = b.trim();
+                if bt.is_empty() {
+                    end += 1;
+                    continue;
+                }
+                if let Some(d) = in_doc {
+                    if bt.contains(d) {
+                        in_doc = None;
+                    }
+                    end += 1;
+                    continue;
+                }
+                if !bt.starts_with('#') && (b.len() - b.trim_start().len()) == 0 {
+                    break;
+                }
+                let d3 = "\"\"\"";
+                let s3 = concat!("'", "''");
+                if let Some(d) = [d3, s3].into_iter().find(|q| bt.contains(q)) {
+                    if let Some(p) = bt.find(d) {
+                        if !bt[p + 3..].contains(d) {
+                            in_doc = Some(d);
+                        }
+                    }
+                }
+                end += 1;
+            }
+            while end > start && lines[end - 1].trim().is_empty() {
+                end -= 1;
+            }
+            if !name.is_empty() {
+                out.push((name, lines[start..end].join("\n")));
+            }
+            i = end;
+            continue;
+        }
+        if !ts.is_empty() && !ts.starts_with('#') {
+            decos.clear();
+        }
+        i += 1;
+    }
+    out
+}
+
+fn extract_py_preamble_and_names(src: &str) -> (String, String, String) {
+    let (imps, _) = extract_py_top_imports(src);
+    let blocks = extract_py_top_blocks(src);
+    let mut helpers = Vec::new();
+    let mut tests = Vec::new();
+    let mut helper_chars = 0usize;
+    for (name, body) in blocks {
+        if name.starts_with("test_") {
+            tests.push(name);
+        } else if !name.starts_with("_ref_")
+            && body.lines().count() <= 30
+            && helper_chars + body.len() <= 6000
+        {
+            let trimmed = body.trim_end().to_string();
+            helper_chars += trimmed.len();
+            helpers.push(trimmed);
+        } else if let Some(sig) = body.lines().find(|l| !l.trim_start().starts_with('@')) {
+            let s = sig.trim().to_string();
+            helper_chars += s.len();
+            helpers.push(s);
+        }
+    }
+    (imps.join("\n"), helpers.join("\n\n"), tests.join(", "))
+}
+
+fn merge_python_delta_batch(base: &str, delta: &str) -> String {
+    use std::collections::BTreeSet;
+    let (base_imps, imp_end) = extract_py_top_imports(base);
+    let (delta_imps, _) = extract_py_top_imports(delta);
+    let norm = |s: &str| -> String { s.split_whitespace().collect::<Vec<_>>().join(" ") };
+    let mut seen_imps: BTreeSet<String> = base_imps.iter().map(|s| norm(s)).collect();
+    let mut add_imps = Vec::new();
+    for imp in delta_imps {
+        if seen_imps.insert(norm(&imp)) {
+            add_imps.push(imp);
+        }
+    }
+    let mut out_lines: Vec<String> = base.lines().map(|l| l.to_string()).collect();
+    if !add_imps.is_empty() {
+        let pos = imp_end.min(out_lines.len());
+        for (k, imp) in add_imps.into_iter().enumerate() {
+            out_lines.insert(pos + k, imp);
+        }
+    }
+    let mut result = out_lines.join("\n");
+    let base_blocks = extract_py_top_blocks(base);
+    let mut seen_names: BTreeSet<String> =
+        base_blocks.iter().map(|(n, _)| n.clone()).collect();
+    let mut seen_stems: BTreeSet<String> = base_blocks
+        .iter()
+        .filter(|(n, _)| n.starts_with("test_"))
+        .flat_map(|(n, _)| {
+            [n.clone(), test_clone_base_stem(n).to_string()]
+        })
+        .collect();
+    let mut seen_sigs: BTreeSet<String> = base_blocks
+        .iter()
+        .filter(|(n, _)| n.starts_with("test_"))
+        .map(|(_, b)| normalized_py_test_signature(b))
+        .collect();
+    for (name, body) in extract_py_top_blocks(delta) {
+        if !seen_names.insert(name.clone()) {
+            continue;
+        }
+        if name.starts_with("test_") {
+            let stem = test_clone_base_stem(&name).to_string();
+            if stem != name && seen_stems.contains(&stem) {
+                continue;
+            }
+            let sig = normalized_py_test_signature(&body);
+            if !sig.is_empty() && !seen_sigs.insert(sig) {
+                continue;
+            }
+            seen_stems.insert(stem);
+            seen_stems.insert(name);
+        }
+        if !result.ends_with("\n\n") {
+            if !result.ends_with('\n') {
+                result.push('\n');
+            }
+            result.push('\n');
+        }
+        result.push_str(&body);
+        result.push('\n');
+    }
+    if !result.ends_with('\n') {
+        result.push('\n');
+    }
+    result
+}
+
+#[cfg(test)]
+mod delta_batch_tests {
+    use super::{extract_py_preamble_and_names, merge_python_delta_batch};
+
+    #[test]
+    fn merges_new_imports_decorators_and_dedups_tests() {
+        let base = concat!(
+            "import torch\n\n",
+            "def _h():\n    return 1\n\n",
+            "def test_one():\n    assert _h() == 1\n",
+        );
+        let delta = concat!(
+            "import torch\nimport pytest\n\n",
+            "def test_one():\n    assert False\n\n",
+            "@pytest.mark.parametrize(\"x\", [1, 2])\n",
+            "def test_two(x):\n    assert x > 0\n",
+        );
+        let merged = merge_python_delta_batch(base, delta);
+        assert!(merged.contains("import pytest"));
+        assert_eq!(merged.matches("import torch").count(), 1);
+        assert_eq!(merged.matches("def test_one").count(), 1);
+        assert!(merged.contains("@pytest.mark.parametrize"));
+        assert!(merged.contains("def test_two(x):"));
+        let (_, helpers, names) = extract_py_preamble_and_names(&merged);
+        assert!(helpers.contains("def _h():"));
+        assert!(helpers.contains("return 1"));
+        assert!(names.contains("test_two"));
+    }
+
+    #[test]
+    fn delta_batch_drops_clones_and_keeps_distinct_tests() {
+        let base = concat!(
+            "def test_attention_masking():\n    assert 1 + 1 == 2\n\n",
+            "def test_vision_validation():\n    assert 2 + 2 == 4\n",
+        );
+        let delta = concat!(
+            "def test_attention_masking_fixed():\n    assert 2 == 2\n\n",
+            "def test_vision_validation_errors():\n    assert 3 == 3\n\n",
+            "def test_renamed_clone():\n    assert 1 + 1 == 2\n\n",
+            "def test_mlp_gradients():\n    assert 4 * 4 == 16\n",
+        );
+        let merged = merge_python_delta_batch(base, delta);
+        assert!(!merged.contains("test_attention_masking_fixed"));
+        assert!(!merged.contains("test_vision_validation_errors"));
+        assert!(!merged.contains("test_renamed_clone"));
+        assert!(merged.contains("def test_mlp_gradients():"));
+    }
+
+    #[test]
+    fn phase4_fault_and_alias_helpers_work() {
+        assert!(super::is_deliverable_alias(
+            "tests/test_vision_unit.py",
+            "glm-5.3-flash-from-scratch/tests/test_vision_unit.py",
+        ));
+        assert!(!super::is_deliverable_alias(
+            "glm53_flash/vision.py",
+            "glm-5.3-flash-from-scratch/tests/test_vision_unit.py",
+        ));
+        let boilerplate_only = concat!(
+            "[WRITE_CONFORMANCE_FAILED] t.py: pytest check failed:\n",
+            "___ test_a ___\n",
+            "E   assert 1 == 2\n",
+            "___ test_b ___\n",
+            "E   Failed: DID NOT RAISE ValueError\n",
+            "Only inspect if pytest failed with ImportError: or ",
+            "For ImportError: replace imports.\n",
+        );
+        assert!(!super::has_multi_name_or_import_fault(boilerplate_only));
+        assert!(!super::has_shared_pytest_failure_reason(boilerplate_only));
+        let shared = concat!(
+            "[WRITE_CONFORMANCE_FAILED] t.py: pytest check failed:\n",
+            "___ test_a ___\n",
+            "E   AssertionError: Regex pattern did not match.\n",
+            "E     Actual message: 'same err'\n",
+            "___ test_b ___\n",
+            "E   AssertionError: Regex pattern did not match.\n",
+            "E     Actual message: 'same err'\n",
+        );
+        assert!(super::has_shared_pytest_failure_reason(shared));
+    }
+
+    #[test]
+    fn stalls_after_two_unproductive_edits_and_parses_summary() {
+        let ev = "\
+[CONFORMANCE_EDIT_NOTE] Surgical edit applied to `tests/test_a.py` (patched: test_a)
+[PRIOR_CONFORMANCE_FAILED] `tests/test_a.py`: 2 failed, 10 passed
+[CONFORMANCE_EDIT_NOTE] Surgical edit applied to `tests/test_a.py` (patched: test_a)
+[CONF_STATE_REASON:tests/test_a.py:abc:err_b]
+[WRITE_CONFORMANCE_FAILED] `tests/test_a.py`:
+FAILED tests/test_a.py::test_a - AssertionError
+FAILED tests/test_a.py::test_b - AssertionError
+====== 2 failed, 91 passed in 1.2s ======
+";
+        let nxt = super::next_failing_python_repair_symbol(ev, Some("tests/test_a.py"));
+        assert_eq!(nxt.as_deref(), Some("test_b"));
+        assert_eq!(super::latest_pytest_pass_fail(ev), Some((2, 91)));
+    }
+}
+
+fn extract_min_test_target(defects: &[String]) -> usize {
+    for d in defects {
+        if let Some(pos) = d.find("at least ") {
+            let rest = &d[pos + "at least ".len()..];
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(n) = digits.parse::<usize>() {
+                return n;
+            }
+        }
+    }
+    0
+}
+
+fn is_locked_artifact_verify_read(active_strategy: &str, session: &EpistemicSession) -> bool {
+    let Some(target) = active_strategy.strip_prefix("read_file:").map(str::trim) else {
+        return false;
+    };
+    let is_required_artifact = session
+        .contract
+        .required_artifact_paths
+        .iter()
+        .any(|a| crate::evidence_paths::paths_equivalent(&a.path, target));
+    if !is_required_artifact {
+        return false;
+    }
+    let stripped = strip_read_bodies_for_markers(&session.local_evidence);
+    let last_write = stripped
+        .lines()
+        .enumerate()
+        .filter_map(|(idx, line)| {
+            let t = line.trim_start();
+            let rest = t.strip_prefix("[WRITE_OK]")?.trim();
+            let p = rest
+                .strip_prefix("Successfully synthesized and wrote report to ")
+                .unwrap_or(rest)
+                .trim();
+            if crate::evidence_paths::paths_equivalent(p, target) {
+                Some(idx)
+            } else {
+                None
+            }
+        })
+        .max();
+    let Some(w) = last_write else {
+        return false;
+    };
+    let has_read_since_write = stripped.lines().skip(w + 1).any(|line| {
+        line.trim_start()
+            .strip_prefix("[READ_OK]")
+            .is_some_and(|rest| crate::evidence_paths::paths_equivalent(rest.trim(), target))
+    });
+    !has_read_since_write
+        && (stripped.contains("[VERIFY_READ_PENDING]")
+            || target.ends_with(".md")
+            || target.ends_with(".txt"))
+}
+
+#[cfg(test)]
+mod verify_read_and_barrier_tests {
+    use super::{
+        artifact_vetoed_after_last_write, critic_vetoed_halt_reasoning_only,
+        is_locked_artifact_verify_read, veto_pivot_strategy,
+    };
+
+    #[test]
+    fn halt_verification_barrier_does_not_force_artifact_rewrite() {
+        let ev = concat!(
+            "[WRITE_OK] mission_02.md\n",
+            "[READ_OK] mission_02.md\n",
+            "[CRITIC_VETO] HALT blocked by verification barrier: ",
+            "The proposal is valid.\n"
+        );
+        assert!(critic_vetoed_halt_reasoning_only(ev));
+        assert!(!artifact_vetoed_after_last_write(ev));
+        let reject_ev = concat!(
+            "[WRITE_OK] mission_02.md\n",
+            "[CRITIC_VETO] HALT blocked by verification barrier: ",
+            "incomplete report missing section 4.\n"
+        );
+        assert!(!critic_vetoed_halt_reasoning_only(reject_ev));
+        assert!(artifact_vetoed_after_last_write(reject_ev));
+    }
+
+    #[test]
+    fn locked_verify_read_survives_prior_critic_veto() {
+        let mut session = crate::cognition::epistemic_session::EpistemicSession::new(
+            "Write report to mission_02.md\nWRITE_OK: mission_02.md",
+        );
+        session.last_critic_rejected_actions = Some(vec!["halt".to_string()]);
+        session
+            .local_evidence
+            .push_str("[WRITE_OK] mission_02.md\n[VERIFY_READ_PENDING] mission_02.md\n");
+        assert!(is_locked_artifact_verify_read("read_file:mission_02.md", &session));
+        assert_eq!(
+            veto_pivot_strategy("read_file:mission_02.md", &session),
+            "read_file:mission_02.md"
+        );
+        session.local_evidence.push_str("[READ_OK] mission_02.md\n");
+        assert!(!is_locked_artifact_verify_read("read_file:mission_02.md", &session));
+    }
 }

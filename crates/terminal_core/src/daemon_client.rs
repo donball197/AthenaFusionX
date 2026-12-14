@@ -114,7 +114,8 @@ pub fn spawn_daemon_bridge(cfg: DaemonConfig, tx: UnboundedSender<DaemonEvent>) 
                     .await
                 {
                     if let Ok(v) = resp.json::<Value>().await {
-                        snap.cpu_load = v["cpu_load"].as_f64().unwrap_or(snap.cpu_load as f64) as f32;
+                        snap.cpu_load =
+                            v["cpu_load"].as_f64().unwrap_or(snap.cpu_load as f64) as f32;
                         snap.ram_gb = v["ram_gb"].as_f64().unwrap_or(snap.ram_gb as f64) as f32;
                         snap.total_ram_gb =
                             v["total_ram_gb"].as_f64().unwrap_or(snap.total_ram_gb as f64) as f32;
@@ -166,26 +167,20 @@ fn handle_ws_json(v: &Value, tx: &UnboundedSender<DaemonEvent>) {
         }
         "NEURAL_THOUGHT" => {
             if let Some(msg) = v["payload"].as_str() {
-                let _ = tx.send(DaemonEvent::LogLine {
-                    tag: "THOUGHT".into(),
-                    message: msg.to_string(),
-                });
+                let _ = tx
+                    .send(DaemonEvent::LogLine { tag: "THOUGHT".into(), message: msg.to_string() });
             }
         }
         "TASK_STATUS" => {
             if let Some(msg) = v["payload"].as_str() {
-                let _ = tx.send(DaemonEvent::LogLine {
-                    tag: "SYS".into(),
-                    message: msg.to_string(),
-                });
+                let _ =
+                    tx.send(DaemonEvent::LogLine { tag: "SYS".into(), message: msg.to_string() });
             }
         }
         "LOG_EVENT" => {
             if let Some(msg) = v["payload"].as_str() {
-                let _ = tx.send(DaemonEvent::LogLine {
-                    tag: "EVENT".into(),
-                    message: msg.to_string(),
-                });
+                let _ =
+                    tx.send(DaemonEvent::LogLine { tag: "EVENT".into(), message: msg.to_string() });
             }
         }
         _ => {}
@@ -249,15 +244,10 @@ pub fn dispatch_self_audit(cfg: DaemonConfig, tx: UnboundedSender<DaemonEvent>) 
                         v["semantic_defects"].as_array().map(|a| a.len()).unwrap_or(0),
                         v["report_path"].as_str().unwrap_or("none")
                     );
-                    let _ = tx.send(DaemonEvent::LogLine {
-                        tag: "AUDIT".into(),
-                        message: msg,
-                    });
+                    let _ = tx.send(DaemonEvent::LogLine { tag: "AUDIT".into(), message: msg });
                     if let Some(clusters) = v["failure_clusters"].as_object() {
-                        let summary: Vec<String> = clusters
-                            .iter()
-                            .map(|(k, val)| format!("{}={}", k, val))
-                            .collect();
+                        let summary: Vec<String> =
+                            clusters.iter().map(|(k, val)| format!("{}={}", k, val)).collect();
                         if !summary.is_empty() {
                             let _ = tx.send(DaemonEvent::LogLine {
                                 tag: "AUDIT".into(),
@@ -327,10 +317,7 @@ pub fn dispatch_adopt_examine(
                         v["top_symbols"].as_array().map(|a| a.len()).unwrap_or(0),
                         v["report_path"].as_str().unwrap_or("none")
                     );
-                    let _ = tx.send(DaemonEvent::LogLine {
-                        tag: "ADOPT".into(),
-                        message: msg,
-                    });
+                    let _ = tx.send(DaemonEvent::LogLine { tag: "ADOPT".into(), message: msg });
                     if let Some(dir) = v["recommended_directive"].as_str() {
                         let _ = tx.send(DaemonEvent::LogLine {
                             tag: "ADOPT".into(),

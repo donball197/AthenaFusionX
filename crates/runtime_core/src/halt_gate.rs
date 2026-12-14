@@ -213,7 +213,6 @@ fn path_aware_gate(evidence: &str) -> Option<String> {
 }
 
 /// Names cited only as `ident` (no "lines X-Y" clause).
-#[allow(dead_code)]
 fn bare_backticked_names(halt_body: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = halt_body;

@@ -1,6 +1,5 @@
 use uuid::Uuid;
 
-#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub enum TaskState {
     Ready,
@@ -10,7 +9,6 @@ pub enum TaskState {
     Failed,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct ResourceBudget {
     pub cpu_budget_ms: u32,
@@ -19,7 +17,6 @@ pub struct ResourceBudget {
     pub io_weight: u8,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct RuntimeCounters {
     pub cpu_time_used_ms: u32,
@@ -28,7 +25,6 @@ pub struct RuntimeCounters {
     pub io_operations: u64,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct CognitiveTask {
     pub id: Uuid,
@@ -43,7 +39,6 @@ pub struct CognitiveTask {
     pub created_at: u64,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub enum ExecutionClass {
     RealTimeTelemetry,
@@ -56,7 +51,6 @@ pub struct DeterministicScheduler {
 }
 
 impl DeterministicScheduler {
-    #[allow(dead_code)]
     pub fn dispatch(&mut self) -> Option<CognitiveTask> {
         if self.queue.is_empty() {
             None

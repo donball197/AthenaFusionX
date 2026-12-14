@@ -7,7 +7,7 @@ edition = "2021"
 [dependencies]
 secrecy = "0.10"
 zeroize = { version = "1.8", features = ["derive"] }
-sqlx = { version = "0.8", features = ["sqlite", "runtime-tokio"] }
+sqlx = { version = "0.9", features = ["sqlite", "runtime-tokio"] }
 nexus_runtime_core = { path = "../../crates/runtime_core" }
 nexus_substrate = { path = "../../crates/nexus_substrate" }
 nexus_model_hub = { path = "../../crates/nexus_model_hub" }

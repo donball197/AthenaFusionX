@@ -164,6 +164,121 @@ pub fn build_enhanced_mission(
 ///
 /// Returns a formatted block to prepend to the strategist prompt, or empty
 /// if no failures are recorded.
+fn simplify_torch_size_repr(s: &str) -> String {
+    let mut out = s.trim().to_string();
+    while let Some(pos) = out.find("torch.Size([") {
+        let rest = &out[pos + "torch.Size([".len()..];
+        let Some(end) = rest.find("])") else { break };
+        let inner = rest[..end].trim();
+        let tup = if inner.contains(',') {
+            format!("({})", inner)
+        } else if inner.is_empty() {
+            "()".to_string()
+        } else {
+            format!("({},)", inner)
+        };
+        let full_end = pos + "torch.Size([".len() + end + 2;
+        out.replace_range(pos..full_end, &tup);
+    }
+    out
+}
+
+fn extract_observed_actual_constraints(failures: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |msg: String| {
+        if out.len() < 8 && !out.contains(&msg) {
+            out.push(msg);
+        }
+    };
+    for block in failures {
+        for line in block.lines() {
+            let t = line.trim();
+            if t.starts_with("[CONFORMANCE_FILE_SLICE]") || t.starts_with("Fix failing tests") {
+                break;
+            }
+            if let Some(rest) = t.strip_prefix("E   ") {
+                let r = rest.trim();
+                if let Some(msg) = r.strip_prefix("Actual message:") {
+                    push(format!(
+                        concat!(
+                            "Actual exception message observed: {} ",
+                            "— update match/assertion to match it."
+                        ),
+                        msg.trim()
+                    ));
+                } else if let Some(expr) = r.strip_prefix("assert ") {
+                    let expr_t = expr.trim();
+                    if let Some((lhs, rhs)) = expr_t.split_once(" == ") {
+                        let lhs_s = simplify_torch_size_repr(lhs);
+                        let rhs_s = simplify_torch_size_repr(rhs);
+                        let lhs_note = if lhs_s != lhs.trim() {
+                            format!("`{}` (from `{}`)", lhs_s, lhs.trim())
+                        } else {
+                            format!("`{}`", lhs_s)
+                        };
+                        push(format!(
+                            concat!(
+                                "Actual value observed: {} vs expected ",
+                                "`{}` — update expected `{}` to `{}` or ",
+                                "fix setup, NEVER just add comments."
+                            ),
+                            lhs_note, rhs_s, rhs_s, lhs_s
+                        ));
+                    } else {
+                        let s: String = r.chars().take(160).collect();
+                        push(format!(
+                            concat!(
+                                "Observed assertion: `{}` — update ",
+                                "expected value/setup to match actual, ",
+                                "NEVER just comments."
+                            ),
+                            s
+                        ));
+                    }
+                } else if r.starts_with("Failed: DID NOT RAISE") {
+                    push(format!(
+                        concat!(
+                            "Observed `{}` — current inputs inside ",
+                            "`with pytest.raises(...)` succeeded; change ",
+                            "inputs to violate validation."
+                        ),
+                        r
+                    ));
+                
+                } else if r.starts_with("+  where ")
+                    || r.starts_with("+ where ")
+                {
+                    let s: String = r.chars().take(180).collect();
+                    push(format!("Observed expression value: `{}`", s));
+                } else if r.starts_with("Mismatched elements:")
+                    || r.starts_with("Greatest absolute difference:")
+                    || r.starts_with("Greatest relative difference:")
+                {
+                    let s: String = r.chars().take(180).collect();
+                    push(format!("Observed numeric mismatch: `{}`", s));
+                } else if r.starts_with("RuntimeError:")
+                    || r.starts_with("ValueError:")
+                    || r.starts_with("TypeError:")
+                    || r.starts_with("IndexError:")
+                    || r.starts_with("KeyError:")
+                {
+                    let s: String = r.chars().take(180).collect();
+                    push(format!(
+                        "Observed runtime exception: `{}` — inspect shape/dtype/API signature.",
+                        s
+                    ));
+                } else if r.starts_with("AssertionError:")
+                    && !r.contains("Regex pattern did not match")
+                {
+                    let s: String = r.chars().take(180).collect();
+                    push(format!("Observed assertion error: `{}`", s));
+                }
+            }
+        }
+    }
+    out
+}
+
 pub fn conformance_feedback(evidence: &str) -> String {
     let clean = crate::cortical::util::strip_read_bodies_for_markers(evidence);
     let lines: Vec<&str> = clean.lines().map(str::trim_start).collect();
@@ -323,7 +438,14 @@ pub fn conformance_feedback(evidence: &str) -> String {
                 || f.contains("do NOT rewrite the whole file")
                 || f.contains("[CONFORMANCE_FILE_SLICE]")
         });
+    let observed = extract_observed_actual_constraints(&failures);
     if surgical_mode {
+        if !observed.is_empty() {
+            out.push_str("\n[OBSERVED ACTUAL VALUES - MUST MATCH]\n");
+            for item in &observed {
+                out.push_str(&format!("- {}\n", item));
+            }
+        }
         out.push_str("\nFIX REQUIREMENTS:\n- The file already exists on disk: use `patch_function` (supply the COMPLETE `def <name>(...):` function including signature via AST), `diff_patch` (multiple independent hunks), or `replace_lines`\n- Emit at most ONE `replace_lines` action per turn (multiple `replace_lines` in one turn shift line numbers), or use `diff_patch` / `patch_function`\n- Do NOT rewrite the whole file with `write_file`\n- Address EVERY defect listed above\n- When writing assertions on token counts, masking boundaries, or shapes, include a brief index-tracing comment showing which input indices map to which output positions\n- Before asserting on output shapes or constructor parameters, verify against the actual source signatures in evidence; do NOT guess API semantics\n");
         out.push_str("- `replace_lines` replaces the ENTIRE inclusive `start_line..=end_line` span verbatim: preserve exact leading indentation and do NOT delete matching `except:`/`finally:` lines\n- If an `assert False` inside a `try:` block ran, the call inside `try:` did NOT raise: inspect and fix the call arguments inside `try:` rather than editing the `except:` block\n");
     } else {
@@ -350,6 +472,34 @@ pub fn conformance_feedback(evidence: &str) -> String {
 #[cfg(test)]
 mod conformance_feedback_tests {
     use super::conformance_feedback;
+
+    #[test]
+    fn conformance_feedback_simplifies_torch_size_assertions() {
+        let ev = concat!(
+            "[WRITE_CONFORMANCE_FAILED] tests/t.py: pytest check failed:\n",
+            "E   assert torch.Size([1, 2]) == (2, 1)\n"
+        );
+        let fb = conformance_feedback(ev);
+        assert!(fb.contains("`(1, 2)`"), "got: {fb}");
+        assert!(fb.contains("`(2, 1)`"), "got: {fb}");
+    }
+
+    #[test]
+    fn conformance_feedback_extracts_observed_actual_constraints() {
+        let ev = concat!(
+            "[WRITE_CONFORMANCE_FAILED] tests/t.py: pytest check failed:\n",
+            "tests/t.py:10: in test_shape\n",
+            "E   assert torch.Size([1, 2]) == (2, 1, 2)\n",
+            "E   AssertionError: Regex pattern did not match.\n",
+            "E     Actual message: 'each row must match'\n",
+            "E   Failed: DID NOT RAISE ValueError\n",
+        );
+        let fb = conformance_feedback(ev);
+        assert!(fb.contains("[OBSERVED ACTUAL VALUES - MUST MATCH]"));
+        assert!(fb.contains("torch.Size([1, 2]) == (2, 1, 2)"));
+        assert!(fb.contains("each row must match"));
+        assert!(fb.contains("DID NOT RAISE ValueError"));
+    }
 
     #[test]
     fn failure_is_reported_and_deduped() {
@@ -393,5 +543,22 @@ mod conformance_feedback_tests {
         assert!(f.contains("replace_lines"));
         assert!(!f.contains("Write the COMPLETE file in ONE write_file call"));
         assert!(f.contains("10 | from foo.foo import bar"));
+    }
+
+    #[test]
+    fn conformance_feedback_surfaces_diff_where_and_runtime_error() {
+        let ev = concat!(
+            "[WRITE_CONFORMANCE_FAILED] tests/t.py: pytest check failed:\n",
+            "E   AssertionError: Tensor-likes are not close!\n",
+            "E   Mismatched elements: 4 / 16 (25.0%)\n",
+            "E   Greatest absolute difference: 0.42 at index (0, 3)\n",
+            "E    +  where False = torch.equal(tensor([0, 1]), a)\n",
+            "E   RuntimeError: mat1 and mat2 shapes mismatch\n",
+        );
+        let fb = conformance_feedback(ev);
+        assert!(fb.contains("Mismatched elements: 4 / 16"), "{fb}");
+        assert!(fb.contains("Greatest absolute difference: 0.42"));
+        assert!(fb.contains("tensor([0, 1])"), "{fb}");
+        assert!(fb.contains("mat1 and mat2 shapes mismatch"), "{fb}");
     }
 }

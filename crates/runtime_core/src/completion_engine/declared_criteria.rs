@@ -95,9 +95,7 @@ pub(super) fn detect_read_only(text: &str) -> bool {
         "must not be modified",
         "must not modify",
     ];
-    NEGATED
-        .iter()
-        .any(|p| crate::cortical::read_only_gate::has_unscoped_negated_phrase(&lower, p))
+    NEGATED.iter().any(|p| crate::cortical::read_only_gate::has_unscoped_negated_phrase(&lower, p))
 }
 
 pub(super) fn is_code_or_test_source_path(path: &str) -> bool {

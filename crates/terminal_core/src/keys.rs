@@ -124,9 +124,6 @@ mod tests {
         assert_eq!(encode_key(up, false), Some(b"\x1b[A".to_vec()));
         assert_eq!(encode_key(up, true), Some(b"\x1bOA".to_vec()));
 
-        assert_eq!(
-            encode_paste("echo hi\n", true),
-            b"\x1b[200~echo hi\r\x1b[201~".to_vec()
-        );
+        assert_eq!(encode_paste("echo hi\n", true), b"\x1b[200~echo hi\r\x1b[201~".to_vec());
     }
 }

@@ -1,0 +1,41 @@
+id: kimi
+name: Kimi K3.1 Pro (NVIDIA NIM)
+api_base: https://integrate.api.nvidia.com/v1
+auth_header: Authorization
+auth_env: NVIDIA_API_KEY
+request_format: openai-compatible
+response_path: choices.0.message.content
+reasoning_path: choices.0.message.reasoning_content
+max_output_tokens: 2048
+temperature_range: [0.0, 2.0]
+
+cognitive_loop_compatible: partial
+
+effort_profiles:
+  cognitive_actions:
+    effort: low
+    max_tokens: 2048
+    use_for: [read_file, write_file, patch_function, execute_command, search_code, halt]
+
+retry:
+  on_503: true
+  on_429: true
+  max_attempts: 5
+  backoff_base_seconds: 15
+  inter_call_delay_seconds: 12
+
+content_fallback:
+  when_content_empty: extract_from_reasoning
+  prefer_code_blocks: true
+  always_enabled: true
+
+notes: |
+  Effort level controls where output lands:
+  effort=low    -> content (most reliable for JSON actions)
+  effort=high   -> reasoning_content (needs fallback)
+
+  Always normalize before parsing:
+  1. Strip markdown fences
+  2. Extract outermost JSON array
+  3. Fallback to reasoning_content if content empty
+  4. Validate against AgentAction schema

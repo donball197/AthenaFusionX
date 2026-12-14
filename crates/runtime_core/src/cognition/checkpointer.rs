@@ -2,14 +2,32 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use sqlx::{Row, SqlitePool};
 
+fn is_safe_sql_ident(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 async fn ensure_column(
     pool: &SqlitePool,
     table: &str,
     column: &str,
     definition: &str,
 ) -> Result<(), sqlx::Error> {
-    let pragma = format!("PRAGMA table_info({})", table);
-    let rows = sqlx::query(&pragma).fetch_all(pool).await?;
+    if !is_safe_sql_ident(table)
+        || !is_safe_sql_ident(column)
+        || definition.contains(';')
+        || definition.contains("--")
+        || definition.contains("/*")
+    {
+        return Err(sqlx::Error::Protocol(
+            "unsafe SQL identifier in ensure_column".into(),
+        ));
+    }
+    let pragma = format!("PRAGMA table_info({table})");
+    let rows = sqlx::query(sqlx::AssertSqlSafe(pragma))
+        .fetch_all(pool)
+        .await?;
     let exists = rows.iter().any(|r| {
         let name: String = r.get("name");
         name == column
@@ -17,8 +35,10 @@ async fn ensure_column(
     if exists {
         return Ok(());
     }
-    let sql = format!("ALTER TABLE {} ADD COLUMN {} {}", table, column, definition);
-    sqlx::query(&sql).execute(pool).await?;
+    let sql = format!(
+        "ALTER TABLE {table} ADD COLUMN {column} {definition}",
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql)).execute(pool).await?;
     Ok(())
 }
 use uuid::Uuid;

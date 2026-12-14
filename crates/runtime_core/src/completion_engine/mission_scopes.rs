@@ -3,7 +3,6 @@ pub(crate) struct MissionScopes<'a> {
     pub(crate) objective: &'a str,
     pub(crate) criteria: &'a str,
     pub(crate) root_directive: &'a str,
-    #[allow(dead_code)]
     pub(crate) lineage: &'a str,
 }
 

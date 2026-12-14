@@ -291,7 +291,6 @@ mod unsupported_absence_tests {
 /// Standalone count for callers that need just the number. The inline
 /// extraction in `report_defects` is the primary fix; this helper is used
 /// by integration tests and future callers.
-#[allow(dead_code)]
 pub fn count_verified_symbols(text: &str, corpus: &str) -> usize {
     use std::collections::HashSet;
     let mut verified: HashSet<String> = HashSet::new();
@@ -324,7 +323,6 @@ pub fn count_verified_symbols(text: &str, corpus: &str) -> usize {
 
 /// True for snake_case (contains `_`), `module::path`, or CamelCase
 /// (2+ uppercase, 1+ lowercase). Filters out ordinary English words.
-#[allow(dead_code)]
 fn is_code_identifier(s: &str) -> bool {
     if s.contains('_') && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return true;
@@ -339,7 +337,6 @@ fn is_code_identifier(s: &str) -> bool {
 
 /// Check corpus for the full name; for `Type::method` also accept the
 /// type portion alone (the method may not appear verbatim in evidence).
-#[allow(dead_code)]
 fn symbol_in_corpus(corpus: &str, name: &str) -> bool {
     if corpus.contains(name) {
         return true;
@@ -400,7 +397,13 @@ fn bounded_edit_distance(a: &[u8], b: &[u8], max_d: usize) -> Option<usize> {
 }
 
 pub fn suggest_verified_similar(sym: &str, corpus: &str) -> Option<String> {
-    let max_d = if sym.len() >= 8 { 3 } else if sym.len() >= 4 { 2 } else { 1 };
+    let max_d = if sym.len() >= 8 {
+        3
+    } else if sym.len() >= 4 {
+        2
+    } else {
+        1
+    };
     let sb = sym.as_bytes();
     let mut best: Option<(usize, String)> = None;
     let mut i = 0usize;
@@ -409,9 +412,7 @@ pub fn suggest_verified_similar(sym: &str, corpus: &str) -> Option<String> {
         let b = bytes[i];
         if b.is_ascii_alphanumeric() || b == b'_' {
             let start = i;
-            while i < bytes.len()
-                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_')
-            {
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                 i += 1;
             }
             let cand = &corpus[start..i];
@@ -481,13 +482,8 @@ mod write_consistency_tests {
     fn suggests_close_verified_symbol_for_typo() {
         let ev = "[READ_OK] src/lib.rs\nFULL FILE CONTENT:\nfn command_condition_met() {}\n";
         let report = "# Audit\nChecked `command_condition_meted`.\n";
-        let res = super::write_report_unverified_with_suggestions(
-            "audit.md",
-            report,
-            ev,
-            "Audit",
-            false,
-        );
+        let res =
+            super::write_report_unverified_with_suggestions("audit.md", report, ev, "Audit", false);
         assert_eq!(
             res,
             vec![(
@@ -981,7 +977,6 @@ fn words_at(hay: &str, needle: &str) -> Vec<usize> {
         .collect()
 }
 
-#[allow(dead_code)]
 fn range_after(window: &str) -> Option<(usize, usize)> {
     let i = window.find("ines ")? + "ines ".len();
     let rest = window[i..].trim_start_matches(|c: char| !c.is_ascii_digit());

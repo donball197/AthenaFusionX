@@ -3,7 +3,6 @@
 //! Coverage is counted ONLY from physical evidence markers recorded by the
 //! executor. Model-authored claims (e.g. "Lines read so far: 1-100") are
 //! never ingested.
-#![allow(dead_code)]
 
 use std::collections::BTreeSet;
 

@@ -34,9 +34,8 @@ fn sanitize_python_write_source(source: &str) -> String {
     }
 
     while let Some(last) = lines.last().copied() {
-        let cleaned = last
-            .trim()
-            .trim_matches(|c: char| matches!(c, '\u{2060}' | '\u{FEFF}' | '\u{200B}'));
+        let cleaned =
+            last.trim().trim_matches(|c: char| matches!(c, '\u{2060}' | '\u{FEFF}' | '\u{200B}'));
         if cleaned.is_empty()
             || cleaned == "[EOF]"
             || cleaned.eq_ignore_ascii_case("eof")
@@ -212,7 +211,6 @@ pub enum FsmState {
 pub struct RoboticExecutor {
     pub current_state: FsmState,
     pub api_key: String,
-    #[allow(dead_code)]
     tx: tokio::sync::broadcast::Sender<String>,
     pub action_cache: Arc<tokio::sync::Mutex<crate::memory_cortex::ActionCache>>,
     /// Episode provenance attached to every memory write this
@@ -1257,13 +1255,18 @@ impl RoboticExecutor {
                 let original = tokio::fs::read_to_string(&safe_path).await?;
                 let stripped_search = crate::diff::strip_view_prefixes(&search);
                 let stripped_replace = crate::diff::strip_view_prefixes(&replace);
-                let applied = crate::diff::DiffEngine::apply(&original, &search, &replace).or_else(|e| {
-                    if stripped_search != search || stripped_replace != replace {
-                        crate::diff::DiffEngine::apply(&original, &stripped_search, &stripped_replace)
-                    } else {
-                        Err(e)
-                    }
-                });
+                let applied =
+                    crate::diff::DiffEngine::apply(&original, &search, &replace).or_else(|e| {
+                        if stripped_search != search || stripped_replace != replace {
+                            crate::diff::DiffEngine::apply(
+                                &original,
+                                &stripped_search,
+                                &stripped_replace,
+                            )
+                        } else {
+                            Err(e)
+                        }
+                    });
                 let patched = match applied {
                     Ok(p) => p,
                     Err(e) => {
@@ -1920,11 +1923,7 @@ fn resolve_venv_pytest_command(command: &str) -> String {
             continue;
         }
         let cand = std::path::Path::new(tok);
-        let abs = if cand.is_absolute() {
-            cand.to_path_buf()
-        } else {
-            cwd.join(cand)
-        };
+        let abs = if cand.is_absolute() { cand.to_path_buf() } else { cwd.join(cand) };
         let mut cur = abs.parent();
         for _ in 0..4 {
             let Some(dir) = cur else { break };

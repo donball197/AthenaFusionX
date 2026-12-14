@@ -164,10 +164,7 @@ impl CognitiveGraph {
     pub fn live_hypothesis_count(&self) -> usize {
         self.nodes
             .values()
-            .filter(|n| {
-                matches!(n.kind, NodeKind::Hypothesis)
-                    && n.belief_score >= SELECT_FLOOR
-            })
+            .filter(|n| matches!(n.kind, NodeKind::Hypothesis) && n.belief_score >= SELECT_FLOOR)
             .count()
     }
 

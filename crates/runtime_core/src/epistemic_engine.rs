@@ -1,4 +1,3 @@
-#![allow(warnings)]
 use crate::json_parser::sanitize_json_escapes;
 use crate::provider::{resolve_provider, AuthStyle};
 use crate::tools::schema::{
@@ -990,7 +989,11 @@ impl EpistemicEngine {
         contract_signature: &str,
     ) -> Result<Vec<String>> {
         Self::generate_hypotheses_with_signature(
-            client, api_key, problem, world_context, contract_signature,
+            client,
+            api_key,
+            problem,
+            world_context,
+            contract_signature,
         )
         .await
     }
@@ -1028,16 +1031,7 @@ impl EpistemicEngine {
 
         // Inline-analysis nodes (ANALYSIS_OK): the code is in the directive.
         // The only valid strategy is to deliver the answer via halt.
-        let has_inline_code = problem.contains("fn ")
-            || problem.contains("```")
-            || problem.contains("struct ")
-            || problem.contains("enum ")
-            || problem.contains("impl ");
-        if scoped_problem.contains("ANALYSIS_OK")
-            && has_inline_code
-            && !scoped_problem.contains("READ_OK:")
-            && !scoped_problem.contains("SEARCH_CODE_OK:")
-        {
+        if is_inline_analysis_hypothesis(scoped_problem) {
             return Ok(vec![
                 "halt: the material to analyze is inline in the directive; deliver the complete written analysis in one halt action with no searches, reads, or commands".to_string(),
             ]);
@@ -1482,7 +1476,7 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
         let (tool_ability_line, large_file_rules) = if strategy.starts_with("patch_function:") {
             (
                 "- TOOL ABILITY: AST function repair locked on the target in `STRATEGY`. Emit `patch_function` (AST-based; supply ONLY that single function starting with its `def`/`fn` signature) using `[CONFORMANCE_FILE_SLICE]` and pytest errors (`read_file`, `read_file_chunk`, and `search_code` are DISABLED).",
-                "CRITICAL AST REPAIR RULES (MANDATORY):\n1. `read_file_chunk`, `read_file`, and `search_code` are NOT available in this strategy. Do NOT request them.\n2. Focus ONLY on the function named in `STRATEGY` (or a same-file `_ref_*` helper it calls). Ignore any tests listed in `[AST_TARGET_STALLED]`.\n3. `patch_function` replaces ONLY ONE function: `new_body` MUST contain ONLY ONE top-level `def ...:` definition (never bundle new helper `def`s or other tests into `new_body`; inline any config/setup inside the function instead). Verify `new_body` differs from `[CONFORMANCE_FILE_SLICE]` and never re-emit a target in `[AST_TARGET_STALLED]` or `[LOOP_VETO]`.\n4. You MUST emit a `patch_function` tool call / JSON array right now.",
+                "CRITICAL AST REPAIR RULES (MANDATORY):\n1. `read_file_chunk`, `read_file`, and `search_code` are NOT available in this strategy. Do NOT request them.\n2. Fix the function named in `STRATEGY` (or a same-file `_ref_*` helper it calls); when multiple independent failing tests are shown in `[CONFORMANCE_FILE_SLICE]`, you MAY batch 2-5 separate `patch_function` (or `diff_patch`) calls for distinct failing functions in ONE JSON array. Ignore any tests in `[AST_TARGET_STALLED]`.\n3. Each `patch_function` replaces ONLY ONE function: `new_body` MUST contain ONLY ONE top-level `def ...:` definition (never bundle extra helper `def`s inside `new_body`; inline local config/setup instead). Ensure code assertions/setup actually change (NEVER only comments) and never re-emit a target in `[AST_TARGET_STALLED]` or `[LOOP_VETO]`.\n4. You MUST emit a `patch_function` tool call / JSON array right now.",
             )
         } else if strategy.starts_with("surgical_edit:")
             || strategy.starts_with("diff_patch:")
@@ -2033,11 +2027,7 @@ OUTPUT ONLY VALID JSON:
             })
             .unwrap_or(0.0);
 
-        Ok(CriticResponse {
-            critique,
-            confidence_modifier,
-            approved: confidence_modifier >= 0.0,
-        })
+        Ok(CriticResponse { critique, confidence_modifier, approved: confidence_modifier >= 0.0 })
     }
 
     pub async fn verify_outcome(
@@ -2225,9 +2215,10 @@ mod tests {
 
 You MUST verify the mutation by running `cargo check -p math_utils`."#;
 
-        let strategies = EpistemicEngine::generate_hypotheses(&Client::new(), "", directive, "", "")
-            .await
-            .expect("compound patch mission should produce a deterministic strategy");
+        let strategies =
+            EpistemicEngine::generate_hypotheses(&Client::new(), "", directive, "", "")
+                .await
+                .expect("compound patch mission should produce a deterministic strategy");
 
         assert_eq!(
             strategies,
@@ -2243,9 +2234,10 @@ You MUST verify the mutation by running `cargo check -p math_utils`."#;
     async fn command_only_mission_still_prefers_execute_command() {
         let directive = "Execute cargo check -p math_utils to verify the package.";
 
-        let strategies = EpistemicEngine::generate_hypotheses(&Client::new(), "", directive, "", "")
-            .await
-            .expect("command-only mission should produce a deterministic strategy");
+        let strategies =
+            EpistemicEngine::generate_hypotheses(&Client::new(), "", directive, "", "")
+                .await
+                .expect("command-only mission should produce a deterministic strategy");
 
         assert_eq!(strategies, vec!["execute_command:cargo check -p math_utils".to_string()]);
     }
@@ -2260,9 +2252,10 @@ READ_OK:crates/runtime_core/src/cortical_loop.rs
 
 NODE COMPLETION RULE: Every mandatory criterion must be physically evidenced before this node can be considered complete."#;
 
-        let strategies = EpistemicEngine::generate_hypotheses(&Client::new(), "", directive, "", "")
-            .await
-            .expect("READ_OK directive should produce a deterministic strategy");
+        let strategies =
+            EpistemicEngine::generate_hypotheses(&Client::new(), "", directive, "", "")
+                .await
+                .expect("READ_OK directive should produce a deterministic strategy");
 
         assert_eq!(
             strategies,
@@ -2279,9 +2272,10 @@ MANDATORY NODE SUCCESS CRITERIA:
 READ_OK:crates/runtime_core/src/router.rs
 READ_FUNCTION_OK:crates/runtime_core/src/router.rs:route"#;
 
-        let strategies = EpistemicEngine::generate_hypotheses(&Client::new(), "", directive, "", "")
-            .await
-            .expect("compound read directive should produce a deterministic strategy");
+        let strategies =
+            EpistemicEngine::generate_hypotheses(&Client::new(), "", directive, "", "")
+                .await
+                .expect("compound read directive should produce a deterministic strategy");
 
         assert_eq!(
             strategies,
@@ -2293,9 +2287,10 @@ READ_FUNCTION_OK:crates/runtime_core/src/router.rs:route"#;
     async fn explicit_search_memory_directive_is_authoritative() {
         let directive = "Use the SearchMemory tool to recall prior memory specifically about host observations involving uptime, filesystem or disk capacity, available memory/RAM, and load average.";
 
-        let strategies = EpistemicEngine::generate_hypotheses(&Client::new(), "", directive, "", "")
-            .await
-            .expect("explicit SearchMemory directive should produce a deterministic strategy");
+        let strategies =
+            EpistemicEngine::generate_hypotheses(&Client::new(), "", directive, "", "")
+                .await
+                .expect("explicit SearchMemory directive should produce a deterministic strategy");
 
         assert_eq!(strategies.len(), 1);
         assert_eq!(strategies[0], format!("search_memory:{}", directive));
@@ -2312,9 +2307,10 @@ SEARCH_MEMORY_OK:compiler_critic_prior_lessons
 
 NODE COMPLETION RULE: Every mandatory criterion must be physically evidenced."#;
 
-        let strategies = EpistemicEngine::generate_hypotheses(&Client::new(), "", directive, "", "")
-            .await
-            .expect("compound READ + MEMORY mission should produce strategies");
+        let strategies =
+            EpistemicEngine::generate_hypotheses(&Client::new(), "", directive, "", "")
+                .await
+                .expect("compound READ + MEMORY mission should produce strategies");
 
         assert_eq!(
             strategies[0], "search_memory:compiler_critic_prior_lessons",
@@ -2519,9 +2515,10 @@ SEARCH_CODE_OK:compiler_critic
 
 NODE COMPLETION RULE: Every mandatory criterion must be physically evidenced."#;
 
-        let strategies = EpistemicEngine::generate_hypotheses(&Client::new(), "", directive, "", "")
-            .await
-            .expect("compound READ + SEARCH_CODE mission should produce strategies");
+        let strategies =
+            EpistemicEngine::generate_hypotheses(&Client::new(), "", directive, "", "")
+                .await
+                .expect("compound READ + SEARCH_CODE mission should produce strategies");
 
         assert!(
             strategies[0].starts_with("search_code:"),
@@ -2669,4 +2666,30 @@ mod extract_json_block_tests {
         let raw = "<think>reasoning {\"bad\": 1}</think>\n{\"goal_satisfied\": true}";
         assert_eq!(EpistemicEngine::strip_thought_tags(raw), "{\"goal_satisfied\": true}");
     }
+
+    #[test]
+    fn inline_analysis_skips_write_ok_deliverable_nodes() {
+        let write_node =
+            concat!("ANALYSIS_OK\nWRITE_OK: mission_02.md\n", "Inspect fn evaluate_contract().");
+        assert!(!super::is_inline_analysis_hypothesis(write_node));
+        let inline_node =
+            concat!("ANALYSIS_OK\nAnalyze this snippet:\n", "fn add(a: i32) -> i32 { a + 1 }");
+        assert!(super::is_inline_analysis_hypothesis(inline_node));
+    }
+}
+
+pub(crate) fn is_inline_analysis_hypothesis(scoped_problem: &str) -> bool {
+    let has_inline_code = scoped_problem.contains("fn ")
+        || scoped_problem.contains("```")
+        || scoped_problem.contains("struct ")
+        || scoped_problem.contains("enum ")
+        || scoped_problem.contains("impl ");
+    let has_tool_criterion = scoped_problem.contains("READ_OK:")
+        || scoped_problem.contains("SEARCH_CODE_OK:")
+        || scoped_problem.contains("SEARCH_CHECKED_OK:")
+        || scoped_problem.contains("WRITE_OK:")
+        || scoped_problem.contains("PATCH_FUNCTION_OK:")
+        || scoped_problem.contains("DIFF_PATCH_OK:")
+        || scoped_problem.contains("REPLACE_LINES_OK:");
+    scoped_problem.contains("ANALYSIS_OK") && has_inline_code && !has_tool_criterion
 }

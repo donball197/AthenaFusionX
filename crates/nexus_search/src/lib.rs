@@ -15,8 +15,6 @@ pub struct VectorVault {
     id_map: HashMap<usize, u64>, // Maps TurboVec index slot to SQLite ID
     current_idx: usize,
     dimension: usize,
-    #[allow(dead_code)]
-    bit_width: usize,
 }
 
 impl VectorVault {
@@ -26,7 +24,6 @@ impl VectorVault {
             id_map: HashMap::new(),
             current_idx: 0,
             dimension,
-            bit_width,
         }
     }
 

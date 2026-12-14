@@ -164,9 +164,9 @@ fn strip_workspace_prefix(tok: &str, workspace: &Path) -> Option<String> {
 fn has_skipped_dir_component(rel_path: &Path) -> bool {
     rel_path.parent().is_some_and(|parent| {
         parent.components().any(|c| match c {
-            Component::Normal(s) => s
-                .to_str()
-                .is_some_and(|n| SKIP_DIRS.contains(&n) || n.starts_with('.')),
+            Component::Normal(s) => {
+                s.to_str().is_some_and(|n| SKIP_DIRS.contains(&n) || n.starts_with('.'))
+            }
             _ => false,
         })
     })
@@ -814,9 +814,8 @@ pub(crate) fn is_live_unread_read_strategy(
             !p.is_empty()
                 && (!source_read_satisfied(evidence, p)
                     || (!coverage_gaps_closed
-                        && coverage_current_path.is_some_and(|cur| {
-                            crate::evidence_paths::paths_equivalent(cur, p)
-                        })))
+                        && coverage_current_path
+                            .is_some_and(|cur| crate::evidence_paths::paths_equivalent(cur, p))))
         })
 }
 

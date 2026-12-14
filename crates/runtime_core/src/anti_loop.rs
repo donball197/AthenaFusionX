@@ -97,9 +97,10 @@ pub fn classify_duplicate(
         }
     }
     if let AgentAction::WriteFile { path, .. } = action {
-        let required = contract.required_artifact_paths.iter().any(|a| {
-            crate::evidence_paths::paths_equivalent(&a.path, path)
-        });
+        let required = contract
+            .required_artifact_paths
+            .iter()
+            .any(|a| crate::evidence_paths::paths_equivalent(&a.path, path));
         // P0-b: Only count ACCEPTED writes (post-conformance), not raw WRITE_OK
         let has_accepted = evidence.lines().any(|l| {
             l.trim()
@@ -437,7 +438,6 @@ mod p2b_attempt_cap_tests {
     }
 }
 
-
 #[cfg(test)]
 mod narrow_patch_regression_tests {
     use crate::agent_protocol::AgentAction;
@@ -467,9 +467,6 @@ mod narrow_patch_regression_tests {
         };
 
         // No accepted-write marker: this required write must remain retryable.
-        assert!(matches!(
-            classify_duplicate(&action, &contract, ""),
-            FilterOutcome::AllowRetry
-        ));
+        assert!(matches!(classify_duplicate(&action, &contract, ""), FilterOutcome::AllowRetry));
     }
 }

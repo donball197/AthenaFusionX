@@ -141,28 +141,87 @@ enum Commands {
     },
 }
 
-fn external_lint(lang_str: &str, source: &str, orig_path: &Path) -> Option<bool> {
-    let (program, mut args, ext): (&str, Vec<&str>, &str) = match lang_str {
-        "PHP" => ("php", vec!["-l"], "php"),
+fn find_local_node_bin(orig_path: &Path, bin: &str) -> Option<PathBuf> {
+    let mut cur = orig_path.parent();
+    for _ in 0..8 {
+        let Some(dir) = cur else { break };
+        let cand = dir.join("node_modules/.bin").join(bin);
+        if cand.exists() {
+            return Some(cand);
+        }
+        cur = dir.parent();
+    }
+    None
+}
+
+fn external_lint_with_diag(
+    lang_str: &str,
+    source: &str,
+    orig_path: &Path,
+) -> (Option<bool>, String) {
+    let (program, mut args, ext): (String, Vec<String>, &str) = match lang_str {
+        "PHP" => ("php".into(), vec!["-l".into()], "php"),
         "Python" => (
-            "python3",
-            vec!["-c", "import sys; compile(open(sys.argv[1]).read(), sys.argv[1], 'exec')"],
+            "python3".into(),
+            vec![
+                "-c".into(),
+                concat!("import sys; compile(open(sys.argv[1]).read(), ", "sys.argv[1], 'exec')")
+                    .into(),
+            ],
             "py",
         ),
-        "JavaScript" => ("node", vec!["--check"], "js"),
-        "TypeScript" => ("tsc", vec!["--noEmit"], "ts"),
-        _ => return None,
+        "JavaScript" => ("node".into(), vec!["--check".into()], "js"),
+        "TypeScript" => {
+            let Some(local_tsc) = find_local_node_bin(orig_path, "tsc") else {
+                return (None, String::new());
+            };
+            (
+                local_tsc.to_string_lossy().into_owned(),
+                vec![
+                    "--noEmit".into(),
+                    "--experimentalDecorators".into(),
+                    "--target".into(),
+                    "es2022".into(),
+                ],
+                "ts",
+            )
+        }
+        _ => return (None, String::new()),
     };
 
     let tmp_path = orig_path.with_extension(format!("nexus_lint.{ext}"));
-    fs::write(&tmp_path, source).ok()?;
-    args.push(tmp_path.to_str()?);
+    if fs::write(&tmp_path, source).is_err() {
+        return (None, String::new());
+    }
+    let Some(tmp_str) = tmp_path.to_str() else {
+        let _ = fs::remove_file(&tmp_path);
+        return (None, String::new());
+    };
+    args.push(tmp_str.to_string());
 
-    let output = Command::new(program).args(&args).output();
+    let output = Command::new(&program).args(&args).output();
     let _ = fs::remove_file(&tmp_path);
     match output {
-        Ok(o) => Some(o.status.success()),
-        Err(_) => None,
+        Ok(o) => {
+            if o.status.success() {
+                (Some(true), String::new())
+            } else {
+                let err = String::from_utf8_lossy(&o.stderr);
+                let out = String::from_utf8_lossy(&o.stdout);
+                let txt = if !err.trim().is_empty() { err } else { out };
+                let diag: String = txt
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .take(2)
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+                    .chars()
+                    .take(240)
+                    .collect();
+                (Some(false), diag)
+            }
+        }
+        Err(_) => (None, String::new()),
     }
 }
 
@@ -418,6 +477,7 @@ fn main() -> Result<()> {
                 None
             };
             let mut sandbox_modified_files: Vec<PathBuf> = Vec::new();
+            let mut written_files: Vec<PathBuf> = Vec::new();
 
             if findings.is_empty() {
                 println!(
@@ -614,6 +674,59 @@ fn main() -> Result<()> {
                                                     }
                                                 }
 
+                                                // narrow_js_chain_end
+                                                if matches!(finding.language,
+                                                    nexus_ast_tool::polyglot::SupportedLanguage::JavaScript
+                                                    | nexus_ast_tool::polyglot::SupportedLanguage::TypeScript
+                                                ) && eff_end > eff_start {
+                                                    let sl = lines[eff_start..=eff_end].join("\n");
+                                                    let q = sl.find(".query(").or_else(|| sl.find(".execute("));
+                                                    let th = sl.find(".then(").or_else(|| sl.find(".catch("));
+                                                    if let (Some(qp), Some(tp)) = (q, th) {
+                                                        if qp < tp {
+                                                            let b = sl.as_bytes();
+                                                            let mut j = sl[qp..].find('(').unwrap() + qp + 1;
+                                                            let mut d = 1i32;
+                                                            let (mut sq, mut dq, mut tq) = (false, false, false);
+                                                            let mut es = false;
+                                                            let mut close_pos = None;
+                                                            while j < b.len() {
+                                                                let c = b[j];
+                                                                if es { es = false; }
+                                                                else if c == b'\\' && (sq || dq || tq) { es = true; }
+                                                                else if sq { if c == b'\'' { sq = false; } }
+                                                                else if dq { if c == b'"' { dq = false; } }
+                                                                else if tq { if c == b'`' { tq = false; } }
+                                                                else if c == b'/' && b.get(j+1) == Some(&b'/') {
+                                                                    while j < b.len() && b[j] != b'\n' { j += 1; }
+                                                                    continue;
+                                                                }
+                                                                else if c == b'\'' { sq = true; }
+                                                                else if c == b'"' { dq = true; }
+                                                                else if c == b'`' { tq = true; }
+                                                                else if c == b'(' { d += 1; }
+                                                                else if c == b')' {
+                                                                    d -= 1;
+                                                                    if d == 0 { close_pos = Some(j); break; }
+                                                                }
+                                                                j += 1;
+                                                            }
+                                                            if let Some(cp) = close_pos {
+                                                                let ln = sl[..cp].matches('\n').count();
+                                                                let tl = sl[cp+1..].split('\n').next().unwrap_or("");
+                                                                let nc = tl.split("//").next().unwrap_or(tl).trim();
+                                                                if nc.is_empty() && eff_start + ln < eff_end {
+                                                                    let nx = lines[eff_start + ln + 1].trim_start();
+                                                                    if nx.starts_with(".then(")
+                                                                        || nx.starts_with(".catch(")
+                                                                    {
+                                                                        eff_end = eff_start + ln;
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                                 // Expand 2-line builder + sink spans for Rust/Go/Zig
                                                 if finding.pattern_name == "RUST_SQL_INJECTION" {
                                                     let head_line = lines[eff_start].trim();
@@ -731,8 +844,9 @@ fn main() -> Result<()> {
 
                                                 let mut replacement = String::new();
                                                 let mut gen_err: Option<String> = None;
+                                                let mut gate_err: Option<String> = None;
                                                 let mut feedback = String::new();
-                                                for attempt in 0..2 {
+                                                for attempt in 0..3 {
                                                     let ctx = if feedback.is_empty() {
                                                         context_snippet.clone()
                                                     } else {
@@ -747,7 +861,7 @@ fn main() -> Result<()> {
                                                             break;
                                                         }
                                                     }
-                                                    if attempt == 1 {
+                                                    if false {
                                                         break;
                                                     }
                                                     let is_php_retry =
@@ -830,6 +944,21 @@ fn main() -> Result<()> {
                                                     {
                                                         issues.push("patch dropped the database .query()/.execute() call instead of parameterizing it".to_string());
                                                     }
+                                                    if matches!(finding.language,
+                                                        nexus_ast_tool::polyglot::SupportedLanguage::JavaScript
+                                                        | nexus_ast_tool::polyglot::SupportedLanguage::TypeScript
+                                                    ) {
+                                                        if effective_snippet.contains(".then(")
+                                                            && !cand.contains(".then(")
+                                                        {
+                                                            issues.push("patch dropped chained .then(...) handler; preserve the full chain".to_string());
+                                                        }
+                                                        if effective_snippet.contains(".catch(")
+                                                            && !cand.contains(".catch(")
+                                                        {
+                                                            issues.push("patch dropped chained .catch(...) handler; preserve the full chain".to_string());
+                                                        }
+                                                    }
                                                     let has_code_line = cand.lines().any(|l| {
                                                         let t = l.trim();
                                                         !t.is_empty()
@@ -882,14 +1011,99 @@ fn main() -> Result<()> {
                                                     {
                                                         issues.push("SQL f-string interpolation still present - use parameterized execute with bound parameters".to_string());
                                                     }
+                                                    let oe_r = finding
+                                                        .language
+                                                        .tree_sitter_error_count_for_path(
+                                                            &finding.path,
+                                                            &file_source,
+                                                        );
+                                                    let ne_r = finding
+                                                        .language
+                                                        .tree_sitter_error_count_for_path(
+                                                            &finding.path,
+                                                            &cs,
+                                                        );
+                                                    let ts_r = match (oe_r, ne_r) {
+                                                        (Some(0), Some(0)) => true,
+                                                        (Some(oe), Some(ne))
+                                                            if oe > 0 && ne <= oe =>
+                                                        {
+                                                            finding
+                                                                .language
+                                                                .parses_cleanly_for_path(
+                                                                    &finding.path,
+                                                                    &cand,
+                                                                )
+                                                        }
+                                                        _ => false,
+                                                    };
+                                                    if !ts_r {
+                                                        issues.push(
+                                                            "tree-sitter syntax check failed"
+                                                                .to_string(),
+                                                        );
+                                                    } else if oe_r == Some(0) {
+                                                        let (l_ok, l_diag) =
+                                                            external_lint_with_diag(
+                                                                &lang_str,
+                                                                &cs,
+                                                                &finding.path,
+                                                            );
+                                                        if l_ok == Some(false) {
+                                                            issues.push(format!(
+                                                                "compiler/lint error: {}",
+                                                                l_diag
+                                                            ));
+                                                        }
+                                                    }
                                                     if issues.is_empty() {
+                                                        let ns = eff_start + 1;
+                                                        let ne = ns
+                                                            + cand
+                                                                .lines()
+                                                                .count()
+                                                                .saturating_sub(1);
+                                                        let res = PolyglotScanner::scan_source(
+                                                            &finding.path,
+                                                            &cs,
+                                                            &rules,
+                                                        );
+                                                        if res.iter().any(|f| {
+                                                            f.pattern_name == finding.pattern_name
+                                                                && f.sink_start_line + 2 >= ns
+                                                                && f.sink_end_line <= ne + 2
+                                                        }) {
+                                                            issues.push(format!("AST rescan still detects {} sink; eliminate the unsafe sink", finding.pattern_name));
+                                                        }
+                                                    }
+                                                    if issues.is_empty() {
+                                                        gate_err = None;
                                                         break;
                                                     }
-                                                    feedback = issues.join("; ");
-                                                    println!("        [🔁 Retry] Static check failed ({}). Regenerating once.", feedback);
+                                                    let issue_summary = issues.join("; ");
+                                                    if attempt == 2 {
+                                                        gate_err = Some(issue_summary);
+                                                        break;
+                                                    }
+                                                    let preview: String =
+                                                        cand.chars().take(1200).collect();
+                                                    feedback = format!(
+                                                        "{}\nRejected candidate was:\n```\n{}\n```",
+                                                        issue_summary, preview
+                                                    );
+                                                    println!(
+                                                        "        [🔁 Retry {}/2] Gate failed ({}). Regenerating.",
+                                                        attempt + 1,
+                                                        issue_summary
+                                                    );
                                                 }
                                                 if let Some(e) = gen_err {
                                                     println!("        [❌ Patch Gen Error] {}", e);
+                                                    failed_fix_count += 1;
+                                                    continue;
+                                                }
+                                                if let Some(ge) = gate_err {
+                                                    println!("        [❌ Patch Rejected] {}", ge);
                                                     failed_fix_count += 1;
                                                     continue;
                                                 }
@@ -1006,7 +1220,12 @@ fn main() -> Result<()> {
                                             _ => false,
                                         };
                                         let lint = if ts_ok && orig_errors == Some(0) {
-                                            external_lint(&lang_str, &new_source, &finding.path)
+                                            external_lint_with_diag(
+                                                &lang_str,
+                                                &new_source,
+                                                &finding.path,
+                                            )
+                                            .0
                                         } else {
                                             None
                                         };
@@ -1151,6 +1370,9 @@ fn main() -> Result<()> {
                                                 failed_fix_count += 1;
                                                 continue;
                                             }
+                                            if !written_files.contains(&edit_path) {
+                                                written_files.push(edit_path.clone());
+                                            }
                                             if heal_sandbox.is_some()
                                                 && !sandbox_modified_files.contains(&finding.path)
                                             {
@@ -1158,11 +1380,24 @@ fn main() -> Result<()> {
                                             }
                                             fixed_count += 1;
                                             println!(
-                                                "        [✅ Patch Accepted] Syntax OK, semantic checks passed, AST rescan confirms sink eliminated. Runtime behavior NOT verified (runtime unverified)."
+                                                "        [✅ Patch Accepted] Syntax OK, semantic checks passed, \
+                                            AST rescan confirms sink eliminated. Runtime behavior NOT verified \
+                                            (runtime unverified)."
                                             );
-                                            report_md.push_str(
-                                                "### Recommended Patch (Auto-Healed, Verified)\n",
-                                            );
+                                            let md_heading = if poc_result == Some(true) {
+                                                "### Recommended Patch (Auto-Healed, PoC-Verified)\n"
+                                            } else if lint == Some(true) {
+                                                concat!(
+                                                    "### Recommended Patch (Auto-Healed, Lint+AST Verified; ",
+                                                    "Runtime Unverified)\n"
+                                                )
+                                            } else {
+                                                concat!(
+                                                    "### Recommended Patch (Auto-Healed, AST+Semantic Verified; ",
+                                                    "Runtime Unverified)\n"
+                                                )
+                                            };
+                                            report_md.push_str(md_heading);
                                             report_md.push_str(&format!(
                                                 "```{}\n{}\n```\n\n---\n\n",
                                                 lang_str.to_lowercase(),
@@ -1303,11 +1538,9 @@ fn main() -> Result<()> {
                 .as_ref()
                 .map(|sb| sb.sandbox_root.clone())
                 .unwrap_or_else(|| scan_path.clone());
-            let tests_passed = if run_tests {
-                run_project_test_suite(&test_target_root).unwrap_or(true)
-            } else {
-                true
-            };
+            let tests_outcome =
+                if run_tests { run_project_test_suite(&test_target_root) } else { None };
+            let tests_passed = tests_outcome.unwrap_or(true);
 
             let remediation_clean = failed_fix_count == 0
                 && unknown_count == 0
@@ -1320,7 +1553,7 @@ fn main() -> Result<()> {
                 ">>> [DEBUG] tests_passed={} fixed_count={} modified_files={} hold={}",
                 tests_passed,
                 fixed_count,
-                sandbox_modified_files.len(),
+                written_files.len(),
                 hold
             );
             eprintln!(
@@ -1388,7 +1621,11 @@ fn main() -> Result<()> {
                     .push_str(&format!("- **Unknown (needs manual review):** {}\n", unknown_count));
                 report_md.push_str(&format!(
                     "- **Test Suite Status:** {}\n",
-                    if tests_passed { "PASSED / SKIPPED" } else { "FAILED" }
+                    match tests_outcome {
+                        Some(true) => "PASSED",
+                        Some(false) => "FAILED",
+                        None => "SKIPPED",
+                    }
                 ));
 
                 let success_rate = if actionable_count > 0 {

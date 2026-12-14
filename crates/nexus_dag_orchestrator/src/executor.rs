@@ -152,56 +152,54 @@ impl DagExecutor {
             println!("==================================================");
 
             // Check if task can be physically executed directly on host
-            let task_output: Result<String, String> =
-                if let Some(grounded_res) = Self::execute_grounded_task(&description, &parent_evidence) {
-                    match &grounded_res {
-                        Ok(physical_output) => println!("\n[+] Physical Result:\n{}", physical_output),
-                        Err(err_body) => eprintln!("\n[!] Physical Engine Failed:\n{}", err_body),
-                    }
-                    grounded_res
+            let task_output: Result<String, String> = if let Some(grounded_res) =
+                Self::execute_grounded_task(&description, &parent_evidence)
+            {
+                match &grounded_res {
+                    Ok(physical_output) => println!("\n[+] Physical Result:\n{}", physical_output),
+                    Err(err_body) => eprintln!("\n[!] Physical Engine Failed:\n{}", err_body),
+                }
+                grounded_res
+            } else {
+                // Otherwise pipe prompt + parent evidence to the minion binary
+                let full_prompt = if parent_evidence.is_empty() {
+                    description.clone()
                 } else {
-                    // Otherwise pipe prompt + parent evidence to the minion binary
-                    let full_prompt = if parent_evidence.is_empty() {
-                        description.clone()
-                    } else {
-                        format!(
-                            "{}\n\nBACKGROUND CONTEXT (Results from previous steps):\n{}",
-                            description, parent_evidence
-                        )
-                    };
-
-                    let output =
-                        Command::new(&bin_path).arg("--tier").arg(&tier).arg(&full_prompt).output();
-
-                    match output {
-                        Ok(out) if out.status.success() => {
-                            let text = String::from_utf8_lossy(&out.stdout).to_string();
-                            print!("{}", text);
-                            Ok(text)
-                        }
-                        Ok(out) => {
-                            let err = String::from_utf8_lossy(&out.stderr);
-                            let code = out.status.code().unwrap_or(-1);
-                            eprintln!(
-                                "\n[Orchestrator] Task [{}] FAILED with code: {} | {}",
-                                task_id, out.status, err
-                            );
-                            Err(format!(
-                                "[TASK_FAILED] exit={}\nSTDERR:\n{}\nSTDOUT:\n{}",
-                                code,
-                                err,
-                                String::from_utf8_lossy(&out.stdout)
-                            ))
-                        }
-                        Err(e) => {
-                            eprintln!(
-                                "\n[Orchestrator] FATAL: Failed to execute minion daemon: {}",
-                                e
-                            );
-                            Err(format!("[TASK_FAILED] spawn error: {}", e))
-                        }
-                    }
+                    format!(
+                        "{}\n\nBACKGROUND CONTEXT (Results from previous steps):\n{}",
+                        description, parent_evidence
+                    )
                 };
+
+                let output =
+                    Command::new(&bin_path).arg("--tier").arg(&tier).arg(&full_prompt).output();
+
+                match output {
+                    Ok(out) if out.status.success() => {
+                        let text = String::from_utf8_lossy(&out.stdout).to_string();
+                        print!("{}", text);
+                        Ok(text)
+                    }
+                    Ok(out) => {
+                        let err = String::from_utf8_lossy(&out.stderr);
+                        let code = out.status.code().unwrap_or(-1);
+                        eprintln!(
+                            "\n[Orchestrator] Task [{}] FAILED with code: {} | {}",
+                            task_id, out.status, err
+                        );
+                        Err(format!(
+                            "[TASK_FAILED] exit={}\nSTDERR:\n{}\nSTDOUT:\n{}",
+                            code,
+                            err,
+                            String::from_utf8_lossy(&out.stdout)
+                        ))
+                    }
+                    Err(e) => {
+                        eprintln!("\n[Orchestrator] FATAL: Failed to execute minion daemon: {}", e);
+                        Err(format!("[TASK_FAILED] spawn error: {}", e))
+                    }
+                }
+            };
 
             match task_output {
                 Ok(evidence) => {

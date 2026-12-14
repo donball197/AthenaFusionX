@@ -62,9 +62,7 @@ pub fn canonical_strategy_label(strategy: &str, evidence: &str) -> String {
     }
     for line in evidence.lines().rev() {
         let t = line.trim_start();
-        if t.starts_with("[PATCH_FUNCTION_OK]")
-            || t.starts_with("[PATCH_IDEMPOTENT_OK]")
-        {
+        if t.starts_with("[PATCH_FUNCTION_OK]") || t.starts_with("[PATCH_IDEMPOTENT_OK]") {
             return "patch_function".into();
         } else if t.starts_with("[DIFF_PATCH_OK]") {
             return "diff_patch".into();
@@ -76,9 +74,7 @@ pub fn canonical_strategy_label(strategy: &str, evidence: &str) -> String {
             return "execute_command".into();
         } else if t.starts_with("[SEARCH_CODE_OK]") {
             return "search_code".into();
-        } else if t.starts_with("[READ_OK]")
-            || t.starts_with("[READ_CHUNK_OK]")
-        {
+        } else if t.starts_with("[READ_OK]") || t.starts_with("[READ_CHUNK_OK]") {
             return "read_file".into();
         }
     }
@@ -216,13 +212,9 @@ pub async fn record_outcome_with_signature(
         Err(_) => Vec::new(),
     };
 
-    if let Some(episode) = build_embedded_episode(
-        embedding,
-        condition_debug_forms,
-        chosen_strategy,
-        outcome,
-        node_id,
-    ) {
+    if let Some(episode) =
+        build_embedded_episode(embedding, condition_debug_forms, chosen_strategy, outcome, node_id)
+    {
         store_episode(&episode);
     }
 }
@@ -267,14 +259,11 @@ pub async fn suggest(
         .collect();
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
 
-    let mut seen_node_outcomes: std::collections::HashSet<
-        (&str, u8, &str, &str),
-    > = Default::default();
+    let mut seen_node_outcomes: std::collections::HashSet<(&str, u8, &str, &str)> =
+        Default::default();
     // (sim_sum, win_sim, fail_sim, count, wins, fails)
-    let mut tally: std::collections::HashMap<
-        &str,
-        (f32, f32, f32, u32, u32, u32),
-    > = Default::default();
+    let mut tally: std::collections::HashMap<&str, (f32, f32, f32, u32, u32, u32)> =
+        Default::default();
     for (s, e) in scored.iter().take(k * 8) {
         let strat = e.chosen_strategy.as_str().trim();
         if strat.is_empty() || strat.starts_with("halt") || strat.len() > 40 {

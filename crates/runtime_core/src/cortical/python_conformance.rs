@@ -238,6 +238,8 @@ pub(crate) fn python_deliverable_stub_defects(path: &str, content: &str) -> Vec<
             }
         }
 
+        defects.extend(python_test_tautology_defects(path, content));
+
         if test_fn_count == 0 {
             defects.push(
                 "Python test file defines zero `def test_*` functions/methods (pytest would collect 0 items)".to_string(),
@@ -260,6 +262,172 @@ pub(crate) fn python_deliverable_stub_defects(path: &str, content: &str) -> Vec<
 ///   * `under|at most N lines`      -> line cap (all lines counted)
 ///
 /// Returns human-readable defects; empty means conformant.
+
+pub(crate) fn python_test_tautology_defects(path: &str, content: &str) -> Vec<String> {
+    let mut defects = Vec::new();
+    if !is_python_test_file(path) {
+        return defects;
+    }
+    let mask_py = |line: &str| -> String {
+        let mut out = String::with_capacity(line.len());
+        let mut chars = line.chars().peekable();
+        let mut q: Option<char> = None;
+        while let Some(c) = chars.next() {
+            if let Some(qc) = q {
+                if c == '\\' {
+                    chars.next();
+                } else if c == qc {
+                    q = None;
+                    out.push('"');
+                }
+                continue;
+            }
+            if c == '#' {
+                break;
+            }
+            if c == '"' || c == '\'' {
+                q = Some(c);
+                out.push('"');
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    };
+    let mut in_doc: Option<&str> = None;
+    let mut in_assert = false;
+    let mut paren: i32 = 0;
+    for (idx, raw) in content.lines().enumerate() {
+        let tr = raw.trim();
+        if let Some(d) = in_doc {
+            if tr.contains(d) {
+                in_doc = None;
+            }
+            continue;
+        }
+        if tr.is_empty() || tr.starts_with('#') {
+            continue;
+        }
+        let d3 = "\"\"\"";
+        let s3 = "'''";
+        let mut opened = false;
+        for d in [d3, s3] {
+            if let Some(p) = tr.find(d) {
+                if !tr[p + 3..].contains(d) {
+                    in_doc = Some(d);
+                    opened = true;
+                }
+                break;
+            }
+        }
+        if opened {
+            continue;
+        }
+        let masked = mask_py(raw);
+        let mt = masked.trim();
+        if mt.is_empty() {
+            continue;
+        }
+        let norm_sp: String =
+            mt.replace(['(', ')'], " ").split_whitespace().collect::<Vec<_>>().join(" ");
+        let wrapped = format!(" {} ", norm_sp);
+        if wrapped.contains(" if False else ") || wrapped.contains(" if True else ") {
+            defects.push(format!("line {} contains dead ternary `if False/True else`", idx + 1));
+        }
+        let is_assert_line =
+            mt == "assert" || mt.starts_with("assert ") || mt.starts_with("assert(");
+        if is_assert_line {
+            in_assert = true;
+            paren = 0;
+        }
+        if in_assert {
+            let norm = format!(" {} ", mt);
+            if norm.contains(" or True ")
+                || norm.contains(" or True)")
+                || norm.contains(" or True,")
+                || norm.contains(" or True:")
+                || norm.contains(" True or ")
+                || mt.ends_with(" or True")
+            {
+                defects
+                    .push(format!("line {} contains tautological `or True` in assertion", idx + 1));
+            }
+            paren += mt.matches('(').count() as i32 + mt.matches('[').count() as i32
+                - mt.matches(')').count() as i32
+                - mt.matches(']').count() as i32;
+            if paren <= 0 {
+                in_assert = false;
+                paren = 0;
+            }
+        }
+    }
+    let lines: Vec<&str> = content.lines().collect();
+    let mut i = 0usize;
+    while i < lines.len() {
+        let tr = lines[i].trim_start();
+        let is_td = tr.starts_with("def test_") || tr.starts_with("async def test_");
+        if !is_td {
+            i += 1;
+            continue;
+        }
+        let ind = lines[i].len() - tr.len();
+        let mut end = i + 1;
+        while end < lines.len() {
+            let ltr = lines[end].trim_start();
+            let lind = lines[end].len() - ltr.len();
+            if !ltr.is_empty()
+                && !ltr.starts_with('#')
+                && lind <= ind
+                && (ltr.starts_with("def ")
+                    || ltr.starts_with("async def ")
+                    || ltr.starts_with("class "))
+            {
+                break;
+            }
+            end += 1;
+        }
+        let bm: Vec<(usize, String)> = (i..end).map(|li| (li, mask_py(lines[li]))).collect();
+        let bc: String = bm
+            .iter()
+            .map(|(_, m)| m.chars().filter(|c| !c.is_whitespace()).collect::<String>())
+            .collect();
+        for (li, m) in &bm {
+            let t = m.trim();
+            if !(t.starts_with("assert ") || t.starts_with("assert(")) {
+                continue;
+            }
+            let body = t.strip_prefix("assert").unwrap_or("").trim_start();
+            if let Some(pos) = body.find(".shape[0]") {
+                let after = body[pos + 9..].trim_start();
+                if !after.starts_with("==") {
+                    continue;
+                }
+                let base: String = body[..pos]
+                    .chars()
+                    .rev()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '.')
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect();
+                let base = base.trim_start_matches('.');
+                if base.is_empty() {
+                    continue;
+                }
+                let full = bc.contains(&format!("{base}.shape=="))
+                    || bc.contains(&format!("{base}.shape)=="))
+                    || bc.contains(&format!("{base}.shape[1]"))
+                    || bc.contains(&format!("{base}.shape[2]"));
+                if !full {
+                    defects.push(format!("line {} checks only `{base}.shape[0] ==`", li + 1));
+                }
+            }
+        }
+        i = end;
+    }
+    defects
+}
+
 pub(crate) fn python_conformance_defects(
     objective: &str,
     path: &str,
@@ -488,10 +656,7 @@ pub(crate) fn python_conformance_defects(
     if let Some(limit) = max_lines {
         let n_lines = content.lines().count();
         if n_lines > limit {
-            defects.push(format!(
-                "{} lines exceeds the objective's limit of {}",
-                n_lines, limit
-            ));
+            defects.push(format!("{} lines exceeds the objective's limit of {}", n_lines, limit));
         }
     }
 
@@ -500,8 +665,7 @@ pub(crate) fn python_conformance_defects(
 }
 
 fn cov_requirement_scope(objective: &str) -> String {
-    let before_lineage =
-        objective.split("\nLINEAGE CONTEXT:").next().unwrap_or(objective);
+    let before_lineage = objective.split("\nLINEAGE CONTEXT:").next().unwrap_or(objective);
     let local = before_lineage
         .split("\nASSIGNED ROLE:")
         .next()
@@ -531,10 +695,7 @@ fn cov_is_camel_symbol(w: &str) -> bool {
     if w.chars().filter(|c| c.is_ascii_uppercase()).count() < 2 {
         return false;
     }
-    if w.ends_with("Error")
-        || w.ends_with("Exception")
-        || w.ends_with("Warning")
-    {
+    if w.ends_with("Error") || w.ends_with("Exception") || w.ends_with("Warning") {
         return false;
     }
     !matches!(
@@ -573,10 +734,8 @@ fn cov_has_word(hay: &str, word: &str) -> bool {
     while let Some(off) = hay[from..].find(word) {
         let s = from + off;
         let e = s + word.len();
-        let l_ok = s == 0
-            || !(hb[s - 1].is_ascii_alphanumeric() || hb[s - 1] == b'_');
-        let r_ok = e >= hb.len()
-            || !(hb[e].is_ascii_alphanumeric() || hb[e] == b'_');
+        let l_ok = s == 0 || !(hb[s - 1].is_ascii_alphanumeric() || hb[s - 1] == b'_');
+        let r_ok = e >= hb.len() || !(hb[e].is_ascii_alphanumeric() || hb[e] == b'_');
         if l_ok && r_ok {
             return true;
         }
@@ -649,9 +808,23 @@ fn cov_explicit_test_floor(req_lower: &str) -> usize {
     let toks: Vec<&str> = req_lower.split_whitespace().collect();
     let mut floor = 0usize;
     let adjectives = [
-        "unit", "pytest", "focused", "independent", "passing", "separate",
-        "distinct", "comprehensive", "minimal", "small", "tiny", "granular",
-        "or", "more", "plus", "real", "valid",
+        "unit",
+        "pytest",
+        "focused",
+        "independent",
+        "passing",
+        "separate",
+        "distinct",
+        "comprehensive",
+        "minimal",
+        "small",
+        "tiny",
+        "granular",
+        "or",
+        "more",
+        "plus",
+        "real",
+        "valid",
     ];
     for (idx, raw) in toks.iter().enumerate() {
         let t = raw.trim_matches(|c: char| matches!(c, ',' | '.' | ':' | ';'));
@@ -705,8 +878,17 @@ fn cov_explicit_test_floor(req_lower: &str) -> usize {
             || p1 == "min"
             || matches!(
                 p1,
-                "write" | "create" | "include" | "have" | "contain" | "with"
+                "write"
+                    | "create"
+                    | "include"
+                    | "have"
+                    | "contain"
+                    | "with"
                     | "of"
+                    | "generate"
+                    | "add"
+                    | "implement"
+                    | "cover"
             )
             || toks.get(idx + 1).is_some_and(|w| *w == "+")
         {
@@ -721,7 +903,7 @@ fn cov_explicit_test_floor(req_lower: &str) -> usize {
     floor
 }
 
-fn cov_count_real_tests(content: &str) -> usize {
+pub(crate) fn cov_count_real_tests(content: &str) -> usize {
     let lines: Vec<&str> = content.lines().collect();
     let mut count = 0usize;
     let mut i = 0usize;
@@ -731,13 +913,11 @@ fn cov_count_real_tests(content: &str) -> usize {
         if ts.starts_with("def test_") || ts.starts_with("async def test_") {
             let def_indent = raw.len() - ts.len();
             let mut sig_end = i;
-            let mut depth: i32 = ts.matches('(').count() as i32
-                - ts.matches(')').count() as i32;
+            let mut depth: i32 = ts.matches('(').count() as i32 - ts.matches(')').count() as i32;
             while depth > 0 && sig_end + 1 < lines.len() {
                 sig_end += 1;
                 let s = lines[sig_end];
-                depth +=
-                    s.matches('(').count() as i32 - s.matches(')').count() as i32;
+                depth += s.matches('(').count() as i32 - s.matches(')').count() as i32;
             }
             let sig_line = lines[sig_end];
             if let Some(col) = sig_line.rfind(':') {
@@ -755,24 +935,45 @@ fn cov_count_real_tests(content: &str) -> usize {
                 }
             }
             let mut j = sig_end + 1;
+            let mut in_doc: Option<&str> = None;
             let mut has_stmt = false;
             while j < lines.len() {
                 let b = lines[j];
                 let bt = b.trim();
-                if bt.is_empty() || bt.starts_with('#') {
+                if bt.is_empty() {
                     j += 1;
                     continue;
                 }
-                if (b.len() - b.trim_start().len()) <= def_indent {
+                if in_doc.is_none() && (b.len() - b.trim_start().len()) <= def_indent {
                     break;
+                }
+                if let Some(d) = in_doc {
+                    if bt.contains(d) {
+                        in_doc = None;
+                    }
+                    j += 1;
+                    continue;
+                }
+                if bt.starts_with('#') {
+                    j += 1;
+                    continue;
+                }
+                let d3 = "\"\"\"";
+                let s3 = concat!("'", "''");
+                let opened = [d3, s3].into_iter().find(|d| bt.starts_with(d));
+                if let Some(d) = opened {
+                    if !bt[3..].contains(d) {
+                        in_doc = Some(d);
+                    }
+                    j += 1;
+                    continue;
                 }
                 let code = bt.split('#').next().unwrap_or("").trim();
                 if !code.is_empty()
                     && code != "pass"
                     && code != "..."
                     && !code.starts_with("raise NotImplementedError")
-                    && !code.starts_with("\"\"\"")
-                    && !code.starts_with(concat!("'", "''"))
+                    && !code.starts_with("pytest.skip")
                 {
                     has_stmt = true;
                     break;
@@ -875,13 +1076,8 @@ pub(crate) fn python_test_coverage_defects(
         let is_top = !line.starts_with(' ') && !line.starts_with('\t');
         if is_top && trim_code.starts_with("from ") {
             let rest = trim_code.strip_prefix("from ").unwrap_or("");
-            let mod_root = rest
-                .split_whitespace()
-                .next()
-                .unwrap_or("")
-                .split('.')
-                .next()
-                .unwrap_or("");
+            let mod_root =
+                rest.split_whitespace().next().unwrap_or("").split('.').next().unwrap_or("");
             import_is_std = cov_is_std_or_framework_mod(mod_root);
             if let Some((_, rhs)) = rest.split_once(" import ") {
                 if !import_is_std {
@@ -903,10 +1099,8 @@ pub(crate) fn python_test_coverage_defects(
         }
     }
 
-    let dead_imports: Vec<String> = imported_project_syms
-        .into_iter()
-        .filter(|sym| !cov_has_word(&body_code, sym))
-        .collect();
+    let dead_imports: Vec<String> =
+        imported_project_syms.into_iter().filter(|sym| !cov_has_word(&body_code, sym)).collect();
     if !dead_imports.is_empty() {
         defects.push(format!(
             concat!(
@@ -917,33 +1111,55 @@ pub(crate) fn python_test_coverage_defects(
         ));
     }
 
+    let path_stem = std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let is_snake_target = |tok: &str| -> bool {
+        tok.len() >= 4
+            && tok.contains('_')
+            && !tok.starts_with("test_")
+            && tok != path_stem
+            && !TOOL_NAMES.contains(&tok)
+            && tok.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    };
     let mut spec_symbols: Vec<String> = Vec::new();
+    let mut snake_targets: Vec<String> = Vec::new();
     let mut bullet_count = 0usize;
     let mut clause_total = 0usize;
     for raw in scope.lines() {
         let t = raw.trim();
-        let after_bullet = t
-            .strip_prefix("- ")
-            .or_else(|| t.strip_prefix("* "))
-            .or_else(|| {
-                let d = t.find(". ")?;
-                let h = &t[..d];
-                let ok = !h.is_empty()
-                    && h.len() <= 3
-                    && h.chars().all(|c| c.is_ascii_digit());
-                if ok { Some(&t[d + 2..]) } else { None }
-            });
+        let after_bullet = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")).or_else(|| {
+            let d = t.find(". ")?;
+            let h = &t[..d];
+            let ok = !h.is_empty() && h.len() <= 3 && h.chars().all(|c| c.is_ascii_digit());
+            if ok {
+                Some(&t[d + 2..])
+            } else {
+                None
+            }
+        });
         if let Some(rest) = after_bullet {
-            let head = rest.split('(').next().unwrap_or(rest).trim();
-            let tok = head
-                .split_whitespace()
+            let head =
+                rest.split('(').next().unwrap_or(rest).split(':').next().unwrap_or(rest).trim();
+            let sym_head = head
+                .split(" \u{2014} ")
                 .next()
-                .unwrap_or("")
-                .trim_matches(|c: char| {
-                    matches!(c, '`' | ':' | ',' | ';' | '"' | '\'')
-                });
-            if cov_is_camel_symbol(tok) && !spec_symbols.iter().any(|x| x == tok) {
-                spec_symbols.push(tok.to_string());
+                .unwrap_or(head)
+                .split(" -- ")
+                .next()
+                .unwrap_or(head);
+            for chunk in sym_head.split_whitespace() {
+                if [".py", ".rs", ".md", ".ts", ".js"].iter().any(|e| chunk.contains(e)) {
+                    continue;
+                }
+                for part in chunk.split(|c: char| c == '/' || c == ',') {
+                    let tok = part.trim_matches(|c: char| {
+                        matches!(c, '`' | ':' | ',' | ';' | '"' | '\'' | '*')
+                    });
+                    if cov_is_camel_symbol(tok) && !spec_symbols.iter().any(|x| x == tok) {
+                        spec_symbols.push(tok.to_string());
+                    } else if is_snake_target(tok) && !snake_targets.iter().any(|x| x == tok) {
+                        snake_targets.push(tok.to_string());
+                    }
+                }
             }
             if let Some(inner) = cov_extract_parens_clauses(rest) {
                 let c = cov_split_top_level_clauses(inner);
@@ -960,16 +1176,48 @@ pub(crate) fn python_test_coverage_defects(
                     }
                 }
             }
+        } else if t.contains(',') && !t.starts_with('#') {
+            let mut lc: Vec<String> = Vec::new();
+            let mut ls: Vec<String> = Vec::new();
+            for part in t.split(|c: char| matches!(c, ',' | ';')) {
+                for chunk in part.split_whitespace() {
+                    if [".py", ".rs", ".md", ".ts", ".js"].iter().any(|e| chunk.contains(e))
+                        || chunk.contains('/')
+                    {
+                        continue;
+                    }
+                    let tok = chunk.trim_matches(|c: char| {
+                        matches!(c, '`' | ':' | ',' | ';' | '"' | '\'' | '*' | '(' | ')' | '.')
+                    });
+                    if cov_is_camel_symbol(tok) && !lc.iter().any(|x| x == tok) {
+                        lc.push(tok.to_string());
+                    } else if is_snake_target(tok) && !ls.iter().any(|x| x == tok) {
+                        ls.push(tok.to_string());
+                    }
+                }
+            }
+            if lc.len() + ls.len() >= 3 {
+                for sym in lc {
+                    if !spec_symbols.iter().any(|x| x == &sym) {
+                        spec_symbols.push(sym);
+                    }
+                }
+                for tok in ls {
+                    if !snake_targets.iter().any(|x| x == &tok) {
+                        snake_targets.push(tok);
+                    }
+                }
+            }
         }
         let mut from = 0usize;
         while let Some(off) = t[from..].find('`') {
             let s = from + off + 1;
             if let Some(end_off) = t[s..].find('`') {
                 let inner = &t[s..s + end_off];
-                if cov_is_camel_symbol(inner)
-                    && !spec_symbols.iter().any(|x| x == inner)
-                {
+                if cov_is_camel_symbol(inner) && !spec_symbols.iter().any(|x| x == inner) {
                     spec_symbols.push(inner.to_string());
+                } else if is_snake_target(inner) && !snake_targets.iter().any(|x| x == inner) {
+                    snake_targets.push(inner.to_string());
                 }
                 from = s + end_off + 1;
             } else {
@@ -978,10 +1226,10 @@ pub(crate) fn python_test_coverage_defects(
         }
     }
 
-    let missing_spec: Vec<String> = spec_symbols
-        .into_iter()
-        .filter(|sym| !cov_has_word(&body_code, sym))
-        .collect();
+    let target_count = spec_symbols.len()
+        + snake_targets.iter().filter(|st| !spec_symbols.iter().any(|x| x == *st)).count();
+    let missing_spec: Vec<String> =
+        spec_symbols.into_iter().filter(|sym| !cov_has_word(&body_code, sym)).collect();
     if !missing_spec.is_empty() {
         defects.push(format!(
             concat!(
@@ -1006,15 +1254,31 @@ pub(crate) fn python_test_coverage_defects(
     } else {
         0
     };
-    let required_floor = explicit_floor.max(enumerated_floor);
+    let is_unit_suite = scope_l.contains("unit test")
+        || scope_l.contains("test suite")
+        || scope_l.contains("comprehensive test");
+    let wants_minimal =
+        scope_l.contains("smoke") || scope_l.contains("minimal") || scope_l.contains("quick check");
+    let symbol_floor = if explicit_floor == 0
+        && enumerated_floor == 0
+        && is_unit_suite
+        && !wants_minimal
+        && target_count >= 6
+    {
+        (target_count * 5).min(75)
+    } else {
+        0
+    };
+    let required_floor = explicit_floor.max(enumerated_floor).max(symbol_floor);
     if required_floor > 0 {
         let actual = cov_count_real_tests(content);
         if actual < required_floor {
             defects.push(format!(
                 concat!(
-                    "only {} real `def test_*` function(s) written, but the ",
-                    "specification requires at least {}; write focused tests ",
-                    "for every enumerated behavior and error branch"
+                    "only {} real `def test_*` function(s) written, but ",
+                    "the specification requires at least {}; write ",
+                    "focused tests for every behavior, invariant, ",
+                    "edge case, and error branch (one per `def test_*`)"
                 ),
                 actual, required_floor
             ));
@@ -1058,12 +1322,16 @@ pub(crate) fn python_test_reference_defects(
             let name = rest.split('(').next().unwrap_or("").trim();
             if name.starts_with("_ref") || name.starts_with("_reference") {
                 let def_indent = raw.len() - ts.len();
+                let mut sig_end = idx;
+                let mut pdepth: i32 =
+                    rest.matches('(').count() as i32 - rest.matches(')').count() as i32;
                 let mut sig_buf = rest.to_string();
-                let mut j = idx + 1;
-                while !sig_buf.contains("):") && !sig_buf.contains("->") && j < lines.len() {
+                while pdepth > 0 && sig_end + 1 < lines.len() {
+                    sig_end += 1;
+                    let sl = lines[sig_end];
                     sig_buf.push(' ');
-                    sig_buf.push_str(lines[j].trim());
-                    j += 1;
+                    sig_buf.push_str(sl.trim());
+                    pdepth += sl.matches('(').count() as i32 - sl.matches(')').count() as i32;
                 }
                 let params: Vec<String> = sig_buf
                     .split('(')
@@ -1092,7 +1360,7 @@ pub(crate) fn python_test_reference_defects(
 
                 let mut body_lines: Vec<String> = Vec::new();
                 let mut in_docstring: Option<&str> = None;
-                let mut k = idx + 1;
+                let mut k = sig_end + 1;
                 while k < lines.len() {
                     let b = lines[k];
                     let bt = b.trim();
@@ -1475,7 +1743,8 @@ if __name__ == '__main__':
         let d = python_deliverable_stub_defects("tests/test_zero_hints_eval.py", bad);
         assert!(d.iter().any(|m| m.contains("__init__")), "{d:?}");
 
-        let ok = "from glm53_flash.tokenizer import ByteTokenizer\n\ndef test_ok():\n    assert True\n";
+        let ok =
+            "from glm53_flash.tokenizer import ByteTokenizer\n\ndef test_ok():\n    assert True\n";
         let d_ok = python_deliverable_stub_defects("tests/test_zero_hints_eval.py", ok);
         assert!(d_ok.is_empty(), "{d_ok:?}");
     }
@@ -1530,6 +1799,23 @@ def test_rmsnorm():
         let d = python_test_reference_defects(OBJ, "tests/test_vision_unit.py", good);
         assert!(d.is_empty(), "unexpected defects: {:?}", d);
     }
+
+    #[test]
+    fn rejects_multiline_sig_passthrough_ref() {
+        let bad = concat!(
+            "import torch\n",
+            "def _ref_x(\n",
+            "    x: torch.Tensor,\n",
+            "    layer,\n",
+            ") -> torch.Tensor:\n",
+            "    return layer(x)\n",
+            "def _ref_y(x, m): return m(x)\n",
+            "def test_a(): assert _ref_x is not None\n",
+            "def test_b(): assert _ref_y is not None\n",
+        );
+        let d = python_test_reference_defects(OBJ, "tests/test_t.py", bad);
+        assert!(d.iter().any(|x| x.contains("trivial pass-through")), "{d:?}");
+    }
 }
 
 #[cfg(test)]
@@ -1553,11 +1839,7 @@ mod test_coverage_floor_tests {
             "    cfg = AlphaConfig()\n",
             "    assert cfg is not None\n",
         );
-        let d = python_conformance_defects(
-            obj,
-            "tests/test_vision_unit.py",
-            shallow,
-        );
+        let d = python_conformance_defects(obj, "tests/test_vision_unit.py", shallow);
         assert!(d.iter().any(|x| x.contains("BetaLayer")), "{d:?}");
         assert!(d.iter().any(|x| x.contains("DeltaBlock")), "{d:?}");
         assert!(d.iter().any(|x| x.contains("at least 21")), "{d:?}");
@@ -1578,5 +1860,97 @@ mod test_coverage_floor_tests {
         );
         let d = python_conformance_defects(obj, "tests/test_ok.py", ok);
         assert!(d.is_empty(), "{d:?}");
+    }
+
+    #[test]
+    fn slash_bullets_and_snake_targets_enforce_symbol_floor() {
+        let obj = concat!(
+            "Write unit tests in tests/test_v.py for:\n",
+            "- AlphaEncoder / AlphaConfig\n",
+            "- BetaPatch / DirectBetaPatch\n",
+            "- GammaBlock\n",
+            "- DeltaProj\n",
+            "- helper_fn_a\n",
+            "- helper_fn_b\n",
+        );
+        let code = concat!(
+            "from pkg import AlphaEncoder, GammaBlock\n",
+            "def test_one():\n",
+            "    assert AlphaEncoder is not None and GammaBlock is not None\n",
+            "    assert helper_fn_a() and helper_fn_b()\n",
+        );
+        let d = python_conformance_defects(obj, "tests/test_v.py", code);
+        assert!(d.iter().any(|x| x.contains("AlphaConfig")), "{d:?}");
+        assert!(d.iter().any(|x| x.contains("DirectBetaPatch")), "{d:?}");
+        assert!(d.iter().any(|x| x.contains("at least 40")), "{d:?}");
+    }
+
+    #[test]
+    fn multiline_docstring_pass_not_counted_as_real_test() {
+        let s = concat!(
+            "def test_stub():\n",
+            "    \"\"\"line 1\n",
+            "    line 2\"\"\"\n",
+            "    pass\n",
+            "def test_real():\n",
+            "    assert 1 == 1\n",
+        );
+        assert_eq!(super::cov_count_real_tests(s), 1);
+    }
+
+    #[test]
+    fn tautology_detector_catches_or_true_and_allows_strings() {
+        let bad = concat!(
+            "def test_bad():\n",
+            "    assert (x == 1).all() or True\n",
+            "def test_flip():\n",
+            "    assert True or (x == 2)\n",
+        );
+        let d = super::python_test_tautology_defects("tests/test_t.py", bad);
+        assert_eq!(d.len(), 2, "{d:?}");
+        let ok = concat!(
+            "def test_ok():\n",
+            "    assert val is True\n",
+            "    assert msg == \"a or True\"\n",
+        );
+        assert!(super::python_test_tautology_defects("tests/test_t.py", ok).is_empty());
+    }
+
+    #[test]
+    fn detects_dead_ternary_and_partial_shape0_only() {
+        let bad = concat!(
+            "def test_a():\n",
+            "    x = fn(1) if False else fn(2)\n",
+            "    assert out.shape[0] == 1\n",
+        );
+        let d = super::python_test_tautology_defects("tests/test_t.py", bad);
+        assert_eq!(d.len(), 2, "{d:?}");
+        let ok = concat!(
+            "def test_ok():\n",
+            "    assert msg == \"if False else\"\n",
+            "    assert out.shape == (1, 4)\n",
+            "    assert out.shape[0] == 1\n",
+        );
+        assert!(super::python_test_tautology_defects("tests/test_t.py", ok).is_empty());
+    }
+
+    #[test]
+    fn comma_separated_symbol_list_enforces_symbol_floor() {
+        let obj = concat!(
+            "Create tests/test_v.py containing independent unit tests ",
+            "for: AlphaEncoder, AlphaConfig, BetaEncoder, ",
+            "DirectBetaEncoder, GammaEmbed, DeltaMerger, EpsilonBlock, ",
+            "ZetaProj, EtaModel, ThetaModel, IotaIds, helper_one, ",
+            "and helper_two.",
+        );
+        let code = concat!(
+            "from pkg import AlphaEncoder, AlphaConfig\n",
+            "def test_one():\n",
+            "    assert AlphaEncoder is not None\n",
+            "    assert AlphaConfig is not None\n",
+        );
+        let d = python_conformance_defects(obj, "tests/test_v.py", code);
+        assert!(d.iter().any(|x| x.contains("at least 65")), "{d:?}");
+        assert!(d.iter().any(|x| x.contains("helper_two")), "{d:?}");
     }
 }

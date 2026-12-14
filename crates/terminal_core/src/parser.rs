@@ -223,7 +223,9 @@ impl TerminalParser {
             0x09 => screen.tab(),
             0x0A | 0x0B | 0x0C => screen.line_feed(),
             0x0D => screen.carriage_return(),
-            b'?' | b'>' | b'<' | b'=' if self.csi_buf.is_empty() && self.private_prefix.is_none() => {
+            b'?' | b'>' | b'<' | b'='
+                if self.csi_buf.is_empty() && self.private_prefix.is_none() =>
+            {
                 self.private_prefix = Some(b);
             }
             b'0'..=b'9' | b';' | b':' | 0x20..=0x2F => {
@@ -269,10 +271,7 @@ impl TerminalParser {
         if clean.is_empty() {
             return Vec::new();
         }
-        clean
-            .split(';')
-            .map(|part| part.parse::<u16>().unwrap_or(0))
-            .collect()
+        clean.split(';').map(|part| part.parse::<u16>().unwrap_or(0)).collect()
     }
 
     fn param_or(params: &[u16], idx: usize, default: u16) -> u16 {
@@ -343,11 +342,7 @@ impl TerminalParser {
             b'G' | b'`' => {
                 let (r, _) = screen.cursor();
                 let col = Self::param_or(&params, 0, 1);
-                let row_1 = if screen.origin_mode {
-                    r + 1
-                } else {
-                    r + 1
-                };
+                let row_1 = if screen.origin_mode { r + 1 } else { r + 1 };
                 screen.move_cursor_to(row_1, col);
             }
             b'd' => {
@@ -387,9 +382,7 @@ impl TerminalParser {
                 5 => screen.outgoing_replies.push(b"\x1b[0n".to_vec()),
                 6 => {
                     let (r, c) = screen.cursor();
-                    screen
-                        .outgoing_replies
-                        .push(format!("\x1b[{};{}R", r + 1, c + 1).into_bytes());
+                    screen.outgoing_replies.push(format!("\x1b[{};{}R", r + 1, c + 1).into_bytes());
                 }
                 _ => {}
             },
@@ -448,9 +441,7 @@ fn apply_sgr(style: &mut CellStyle, params: &[u16]) {
 
 fn parse_extended_color(rest: &[u16]) -> Option<(TermColor, usize)> {
     match rest.first().copied() {
-        Some(5) => rest
-            .get(1)
-            .map(|&idx| (TermColor::Indexed(idx.min(255) as u8), 2)),
+        Some(5) => rest.get(1).map(|&idx| (TermColor::Indexed(idx.min(255) as u8), 2)),
         Some(2) if rest.len() >= 4 => {
             let r = rest[1].min(255) as u8;
             let g = rest[2].min(255) as u8;
@@ -491,10 +482,7 @@ mod tests {
     fn scroll_region_and_sgr_truecolor() {
         let mut screen = ScreenBuffer::new(5, 20);
         let mut parser = TerminalParser::new();
-        parser.feed(
-            &mut screen,
-            b"\x1b[38;2;10;20;30mA\x1b[0m\x1b[2;4r\x1b[4;1HL2\r\nL3\r\nL4",
-        );
+        parser.feed(&mut screen, b"\x1b[38;2;10;20;30mA\x1b[0m\x1b[2;4r\x1b[4;1HL2\r\nL3\r\nL4");
         let top_cell = screen.visible_rows()[0][0];
         assert_eq!(top_cell.ch, 'A');
         assert_eq!(top_cell.style.fg, TermColor::Rgb(10, 20, 30));

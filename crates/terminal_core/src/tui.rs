@@ -1013,9 +1013,10 @@ impl App {
                             let end = (c, r);
                             self.term_sel = Some((start, end));
                             if start != end {
-                                let txt = self.tabs.get(self.active_tab).map(|tab| {
-                                    extract_screen_selection(&tab.screen, start, end)
-                                });
+                                let txt = self
+                                    .tabs
+                                    .get(self.active_tab)
+                                    .map(|tab| extract_screen_selection(&tab.screen, start, end));
                                 if let Some(txt) = txt {
                                     self.copy_text_osc52(&txt, "shell");
                                 }
@@ -1107,7 +1108,11 @@ impl App {
                                 && lc.abs_diff(mouse.column) <= 1
                                 && lr == mouse.row =>
                         {
-                            if n >= 3 { 1 } else { n + 1 }
+                            if n >= 3 {
+                                1
+                            } else {
+                                n + 1
+                            }
                         }
                         _ => 1,
                     };
@@ -1345,7 +1350,11 @@ fn word_bounds_at(input: &str, byte_idx: usize) -> (usize, usize) {
 }
 
 fn normalize_term_sel(a: (u16, u16), b: (u16, u16)) -> ((u16, u16), (u16, u16)) {
-    if (a.1, a.0) <= (b.1, b.0) { (a, b) } else { (b, a) }
+    if (a.1, a.0) <= (b.1, b.0) {
+        (a, b)
+    } else {
+        (b, a)
+    }
 }
 
 fn cell_in_term_sel(col: u16, row: u16, sel: Option<((u16, u16), (u16, u16))>) -> bool {
@@ -1467,11 +1476,8 @@ fn render_screen_lines(
         }
         if !run.is_empty() {
             if let Some((st, sel)) = cur_key {
-                let rstyle = if sel {
-                    st.to_ratatui().bg(CYAN).fg(BG_DARK)
-                } else {
-                    st.to_ratatui()
-                };
+                let rstyle =
+                    if sel { st.to_ratatui().bg(CYAN).fg(BG_DARK) } else { st.to_ratatui() };
                 spans.push(Span::styled(run, rstyle));
             }
         }
@@ -1743,7 +1749,10 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
 
     let (display_lines, cur_row, cur_col) = if app.input_buf.is_empty() && !input_focused {
         (
-            vec![Line::from(Span::styled("Type directive or /help ...", Style::default().fg(MUTED)))],
+            vec![Line::from(Span::styled(
+                "Type directive or /help ...",
+                Style::default().fg(MUTED),
+            ))],
             0usize,
             2usize,
         )

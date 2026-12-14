@@ -15,14 +15,8 @@ fn directive_is_read_only(directive: &str) -> bool {
         || lower.contains("readonly")
         || lower.contains("audit only")
         || lower.contains("inspection only")
-        || crate::cortical::read_only_gate::has_unscoped_negated_phrase(
-            &lower,
-            "do not modify",
-        )
-        || crate::cortical::read_only_gate::has_unscoped_negated_phrase(
-            &lower,
-            "don't modify",
-        )
+        || crate::cortical::read_only_gate::has_unscoped_negated_phrase(&lower, "do not modify")
+        || crate::cortical::read_only_gate::has_unscoped_negated_phrase(&lower, "don't modify")
 }
 
 /// For READ-ONLY missions, rewrite a node's SEARCH_CODE_OK: criteria to
@@ -539,25 +533,22 @@ fn writer_spec_bullets(directive: &str) -> Vec<String> {
         .lines()
         .filter_map(|raw| {
             let t = raw.trim();
-            let rest = t
-                .strip_prefix("- ")
-                .or_else(|| t.strip_prefix("* "))
-                .or_else(|| {
-                    let dot = t.find(". ")?;
-                    let h = &t[..dot];
-                    let ok = !h.is_empty()
-                        && h.len() <= 3
-                        && h.chars().all(|c| c.is_ascii_digit());
-                    if ok { Some(&t[dot + 2..]) } else { None }
-                })?;
+            let rest = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")).or_else(|| {
+                let dot = t.find(". ")?;
+                let h = &t[..dot];
+                let ok = !h.is_empty() && h.len() <= 3 && h.chars().all(|c| c.is_ascii_digit());
+                if ok {
+                    Some(&t[dot + 2..])
+                } else {
+                    None
+                }
+            })?;
             let head = rest.split('(').next().unwrap_or(rest).trim();
             let sym = head
                 .split_whitespace()
                 .next()
                 .unwrap_or("")
-                .trim_matches(|c: char| {
-                    matches!(c, '`' | ':' | ',' | ';' | '"' | '\'')
-                });
+                .trim_matches(|c: char| matches!(c, '`' | ':' | ',' | ';' | '"' | '\''));
             if sym.len() >= 3 && (rest.contains('(') || rest.contains(':')) {
                 Some(sym.to_string())
             } else {
@@ -572,15 +563,10 @@ fn is_code_or_test_write_target(c: &str) -> bool {
         return false;
     };
     let p = p.trim();
-    [".py", ".rs", ".ts", ".tsx", ".js", ".jsx"]
-        .iter()
-        .any(|ext| p.ends_with(ext))
+    [".py", ".rs", ".ts", ".tsx", ".js", ".jsx"].iter().any(|ext| p.ends_with(ext))
 }
 
-fn apply_directive_constraints_to_writers(
-    graph: &mut TaskGraph,
-    directive: &str,
-) {
+fn apply_directive_constraints_to_writers(graph: &mut TaskGraph, directive: &str) {
     let dl = directive.to_ascii_lowercase();
     let has_ref = dl.contains("independent reference")
         || dl.contains("reference implementation")
@@ -591,25 +577,17 @@ fn apply_directive_constraints_to_writers(
             let t = l.trim();
             t.contains('(') && t.contains(',') && t.contains(')')
         });
-    let has_method_constraint = has_ref
-        || dl.contains("zero unit coverage")
-        || has_behavior_list;
+    let has_method_constraint = has_ref || dl.contains("zero unit coverage") || has_behavior_list;
     if !has_method_constraint {
         return;
     }
     let spec: String = directive.trim().chars().take(6000).collect();
     for n in graph.nodes.values_mut() {
-        let is_writer = n
-            .success_criteria
-            .iter()
-            .any(|c| c.trim().starts_with("WRITE_OK:"));
+        let is_writer = n.success_criteria.iter().any(|c| c.trim().starts_with("WRITE_OK:"));
         if !is_writer {
             continue;
         }
-        let is_code_writer = n
-            .success_criteria
-            .iter()
-            .any(|c| is_code_or_test_write_target(c));
+        let is_code_writer = n.success_criteria.iter().any(|c| is_code_or_test_write_target(c));
         let nl = n.objective.to_ascii_lowercase();
         let missing_ref = has_ref
             && !(nl.contains("independent reference")
@@ -2008,10 +1986,7 @@ Tasks:
             "Run cd repo && .venv/bin/python -m pytest tests/sample_unit.py -v\n\nROOT DIRECTIVE CONTEXT:\n{}",
             directive
         );
-        let c = crate::completion_engine::SubgoalCompletionEngine::infer_contract(
-            "task_3",
-            &obj,
-        );
+        let c = crate::completion_engine::SubgoalCompletionEngine::infer_contract("task_3", &obj);
         assert!(!c.read_only);
     }
 

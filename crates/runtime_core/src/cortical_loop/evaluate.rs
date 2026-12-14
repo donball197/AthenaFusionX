@@ -35,15 +35,24 @@ impl CorticalLoop {
         let is_search_evidence = evidence.contains("[SEARCH_CODE_OK]");
         let h_content = if is_halt_action && session.contract.read_only {
             "halt: deliver the complete read-only audit findings in the halt reasoning".to_string()
-        } else if !is_halt_action && is_read_evidence && graph_h_content.starts_with("read_file:") {
+        } else if !is_halt_action
+            && is_read_evidence
+            && (graph_h_content.starts_with("read_file:")
+                || super::strategize::unresolved_pytest_conformance_failure(
+                    &session.local_evidence,
+                ))
+        {
             "read_file / read_file_chunk: acquire complete source evidence for the contract targets"
                 .to_string()
         } else if !is_halt_action
             && is_search_evidence
             && (graph_h_content.starts_with("read_file:")
-                || graph_h_content.starts_with("search_code:"))
+                || graph_h_content.starts_with("search_code:")
+                || super::strategize::unresolved_pytest_conformance_failure(
+                    &session.local_evidence,
+                ))
         {
-            "search_code: verify contract search targets".to_string()
+            "search_code: verify contract or diagnostic source search targets".to_string()
         } else {
             graph_h_content
         };
@@ -302,6 +311,7 @@ impl CorticalLoop {
                                 rel, eval.confidence_modifier, boosted
                             ));
                             eval.confidence_modifier = boosted;
+                            eval.approved = true;
                         }
                     }
                 }

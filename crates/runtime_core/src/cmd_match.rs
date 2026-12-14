@@ -9,7 +9,6 @@
 //!   * [CMD_HASH] is emitted only on a clean exit (gated at the executor),
 //!   * a legacy [CMD_OK] block credits only when its status line shows
 //!     exit status 0.
-#![allow(dead_code)]
 
 use sha2::{Digest, Sha256};
 

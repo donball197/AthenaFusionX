@@ -1085,7 +1085,6 @@ mod envelope_unwrap_tests {
     }
 }
 
-
 /// Deterministic parser for `<tool_call>NAME<arg_key>K</arg_key><arg_value>V</arg_value>...</tool_call>`.
 /// Returns None unless at least one call deserializes into AgentAction.
 fn parse_tool_call_markup(text: &str) -> Option<Vec<AgentAction>> {
@@ -1094,12 +1093,21 @@ fn parse_tool_call_markup(text: &str) -> Option<Vec<AgentAction>> {
         return None;
     }
     const RAW_KEYS: &[&str] = &[
-        "content", "new_body", "replacement", "search", "replace", "target",
-        "new_str", "old_str", "diff", "patch", "command", "reasoning",
+        "content",
+        "new_body",
+        "replacement",
+        "search",
+        "replace",
+        "target",
+        "new_str",
+        "old_str",
+        "diff",
+        "patch",
+        "command",
+        "reasoning",
     ];
-    const INT_KEYS: &[&str] = &[
-        "start_line", "max_lines", "end_line", "line", "line_start", "line_end",
-    ];
+    const INT_KEYS: &[&str] =
+        &["start_line", "max_lines", "end_line", "line", "line_start", "line_end"];
     let mut actions: Vec<AgentAction> = Vec::new();
     for chunk in text.split(OPEN).skip(1) {
         let chunk = chunk.split("</tool_call>").next().unwrap_or(chunk);

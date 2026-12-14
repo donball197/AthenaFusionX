@@ -60,7 +60,10 @@ pub(super) fn deliverable_truncation_flags(content: &str, semantic: bool) -> (bo
 
 fn expected_numbered_sections(scoped_objective: &str) -> Vec<(usize, String)> {
     let lower = scoped_objective.to_ascii_lowercase();
-    if !lower.contains("section") && !lower.contains("exact order") {
+    if !lower.contains("section")
+        && !lower.contains("exact order")
+        && !lower.contains("must include")
+    {
         return Vec::new();
     }
     let lines: Vec<&str> = scoped_objective.lines().map(str::trim).collect();
@@ -68,7 +71,9 @@ fn expected_numbered_sections(scoped_objective: &str) -> Vec<(usize, String)> {
         .iter()
         .position(|l| {
             let ll = l.to_ascii_lowercase();
-            ll.contains("section") || ll.contains("exact order")
+            ll.contains("section")
+                || ll.contains("exact order")
+                || ll.contains("must include")
         })
         .unwrap_or(0);
     let mut best_run: Vec<(usize, String)> = Vec::new();
@@ -130,6 +135,73 @@ fn contains_numbered_section_marker(content_lower: &str, num: usize, label: &str
                 .next_back()
                 .is_some_and(|c| c.is_whitespace() || c == '#' || c == '*')
     })
+}
+
+fn contains_file_line_citation(s: &str) -> bool {
+    let b = s.as_bytes();
+    for (i, &ch) in b.iter().enumerate() {
+        let next_dig = b.get(i + 1).is_some_and(u8::is_ascii_digit);
+        if ch != b':' || !next_dig {
+            continue;
+        }
+        let mut j = i;
+        let mut steps = 0usize;
+        while j > 0 && steps < 8 && b[j - 1].is_ascii_alphanumeric() {
+            j -= 1;
+            steps += 1;
+        }
+        if j > 1
+            && b[j - 1] == b'.'
+            && (1..=6).contains(&steps)
+            && b[j].is_ascii_alphabetic()
+            && (b[j - 2].is_ascii_alphanumeric()
+                || matches!(b[j - 2], b'_' | b'-' | b'/'))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_num_sec_heading(line: &str, num: usize, label: &str) -> bool {
+    let t = line.trim().trim_start_matches(['#', '*', '-', ' ']);
+    let lower = t.to_ascii_lowercase();
+    let dot = format!("{}.", num);
+    let paren = format!("{})", num);
+    if lower.starts_with(&dot) || lower.starts_with(&paren) {
+        return true;
+    }
+    let lbl = label.trim().to_ascii_lowercase();
+    let has_hash = line.trim_start().starts_with('#');
+    has_hash && lbl.len() >= 4 && lower.contains(&lbl)
+}
+
+fn sections_asking_file_line(
+    src: &str,
+    sections: &[(usize, String)],
+) -> (Vec<usize>, bool) {
+    let mut per_sec = Vec::new();
+    let mut global_req = false;
+    let mut cur: Option<usize> = None;
+    for raw in src.lines() {
+        let t = raw.trim();
+        for &(num, _) in sections {
+            if t.starts_with(&format!("{}. ", num)) {
+                cur = Some(num);
+                break;
+            }
+        }
+        if t.to_ascii_lowercase().contains("file:line") {
+            if let Some(n) = cur {
+                if !per_sec.contains(&n) {
+                    per_sec.push(n);
+                }
+            } else {
+                global_req = true;
+            }
+        }
+    }
+    (per_sec, global_req)
 }
 
 pub(super) fn deliverable_contract_defects(objective: &str, content: &str) -> Vec<String> {
@@ -196,19 +268,25 @@ pub(super) fn deliverable_contract_defects(objective: &str, content: &str) -> Ve
         }
     }
 
+    let mut section_src = terminator_scope;
     let mut sections = expected_numbered_sections(scoped);
     if sections.is_empty() {
-        if let Some(root_start) = objective.find("\nROOT DIRECTIVE CONTEXT:") {
-            let root_tail = &objective[root_start + "\nROOT DIRECTIVE CONTEXT:".len()..];
-            let root_part = root_tail.split("\nLINEAGE CONTEXT:").next().unwrap_or(root_tail);
-            let root_sections = expected_numbered_sections(root_part);
-            let root_lower = root_part.to_ascii_lowercase();
+        if let Some(rs) = objective.find("\nROOT DIRECTIVE CONTEXT:") {
+            let rt = &objective[rs + "\nROOT DIRECTIVE CONTEXT:".len()..];
+            let rp = rt.split("\nLINEAGE CONTEXT:").next().unwrap_or(rt);
+            let root_sections = expected_numbered_sections(rp);
+            let root_lower = rp.to_ascii_lowercase();
             let shares_deliverable = scoped_lower
                 .split_whitespace()
                 .map(|w| {
-                    w.trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | ',' | '.' | ';' | ':'))
+                    w.trim_matches(|c: char| {
+                        matches!(c, '`' | '"' | '\'' | ',' | '.' | ';' | ':')
+                    })
                 })
-                .any(|w| (w.ends_with(".md") || w.ends_with(".txt")) && root_lower.contains(w));
+                .any(|w| {
+                    (w.ends_with(".md") || w.ends_with(".txt"))
+                        && root_lower.contains(w)
+                });
             if !root_sections.is_empty()
                 && (shares_deliverable
                     || scoped_lower.contains("synthesize")
@@ -216,19 +294,68 @@ pub(super) fn deliverable_contract_defects(objective: &str, content: &str) -> Ve
                     || scoped_lower.contains("audit report"))
             {
                 sections = root_sections;
+                section_src = rp
+                    .split("\nMANDATORY NODE SUCCESS CRITERIA:")
+                    .next()
+                    .unwrap_or(rp);
             }
         }
     }
+    let (sec_fl, global_fl) =
+        sections_asking_file_line(section_src, &sections);
     if !sections.is_empty() {
         let content_lower = content.to_ascii_lowercase();
         let missing: Vec<String> = sections
             .iter()
-            .filter(|(num, label)| !contains_numbered_section_marker(&content_lower, *num, label))
-            .map(|(num, label)| format!("{}. {}", num, label))
+            .filter(|(n, l)| {
+                !contains_numbered_section_marker(&content_lower, *n, l)
+            })
+            .map(|(n, l)| format!("{}. {}", n, l))
             .collect();
         if !missing.is_empty() {
-            defects.push(format!("missing required section(s): {}", missing.join(", ")));
+            defects.push(format!(
+                "missing required section(s): {}",
+                missing.join(", ")
+            ));
+        } else if !sec_fl.is_empty() {
+            let doc_lines: Vec<&str> = content.lines().collect();
+            let mut starts: Vec<(usize, usize, &str)> = Vec::new();
+            for (num, label) in &sections {
+                if let Some(idx) = doc_lines
+                    .iter()
+                    .position(|l| is_num_sec_heading(l, *num, label))
+                {
+                    starts.push((*num, idx, label.as_str()));
+                }
+            }
+            for &req_num in &sec_fl {
+                if let Some(&(_, s_idx, label)) =
+                    starts.iter().find(|&&(n, _, _)| n == req_num)
+                {
+                    let e_idx = starts
+                        .iter()
+                        .filter(|&&(n, idx, _)| n != req_num && idx > s_idx)
+                        .map(|&(_, idx, _)| idx)
+                        .min()
+                        .unwrap_or(doc_lines.len());
+                    let body = doc_lines[s_idx..e_idx].join("\n");
+                    if !contains_file_line_citation(&body) {
+                        defects.push(format!(
+                            "section `{}. {}` asks for `file:line` citations but contains none (cite real `path/file.ext:LINE`)",
+                            req_num, label
+                        ));
+                    }
+                }
+            }
         }
+    }
+    if (global_fl || (sections.is_empty() && !sec_fl.is_empty()))
+        && !contains_file_line_citation(content)
+    {
+        defects.push(
+            "missing required `file:line` citations (cite real `path/file.ext:LINE`)"
+                .to_string(),
+        );
     }
 
     defects
@@ -420,5 +547,34 @@ mod write_truncation_gate_tests {
         let obj = "Synthesize the audit into mission_01_completion_audit.md, ending with the exact line END OF REPORT.\n\nMANDATORY NODE SUCCESS CRITERIA:\nANALYSIS_OK\nWRITE_OK:mission_01_completion_audit.md";
         let complete = "1. Completion decision functions: ok\nEND OF REPORT";
         assert!(super::deliverable_contract_defects(obj, complete).is_empty());
+    }
+
+    #[test]
+    fn deliverable_contract_defects_enforces_file_line_per_section() {
+        let obj = concat!(
+            "Synthesize into out.md. The report must include:\n",
+            "1. Files inspected: list files.\n",
+            "2. Mechanism comparison: modeled in code (file:line).\n",
+            "3. Concrete failure scenarios: file:line evidence.\n",
+            "End with: END OF REPORT"
+        );
+        let miss3 = concat!(
+            "## 1. Files Inspected\n- a.rs\n",
+            "## 2. Mechanism Comparison\n- `verifier.rs:255`\n",
+            "## 3. Concrete Failure Scenarios\n- `critic.rs` gap\n",
+            "END OF REPORT"
+        );
+        let d = super::deliverable_contract_defects(obj, miss3);
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert!(d[0].contains("3. Concrete failure scenarios"));
+        let ok = concat!(
+            "## 1. Files Inspected\n- a.rs\n",
+            "## 2. Mechanism Comparison\n- `verifier.rs:255`\n",
+            "## 3. Concrete Failure Scenarios\n- `critic.rs:118`\n",
+            "END OF REPORT"
+        );
+        assert!(super::deliverable_contract_defects(obj, ok).is_empty());
+        assert!(!super::contains_file_line_citation("127.0.0.1:8080"));
+        assert!(!super::contains_file_line_citation("file.rs:line"));
     }
 }

@@ -156,10 +156,10 @@ impl UniversalProvider {
                         payload["reasoning_effort"] = json!("high");
                     } else if model_lc.starts_with("poolside/") {
                         if model.to_lowercase().contains("minimax") {
-                        payload["reasoning_effort"] = json!("high");
-                    } else {
-                        payload["reasoning_effort"] = json!("none");
-                    }
+                            payload["reasoning_effort"] = json!("high");
+                        } else {
+                            payload["reasoning_effort"] = json!("none");
+                        }
                         payload["chat_template_kwargs"] = json!({
                             "enable_thinking": false,
                             "clear_thinking": true,

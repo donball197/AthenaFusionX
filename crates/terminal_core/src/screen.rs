@@ -17,9 +17,7 @@ pub struct CellStyle {
 
 impl CellStyle {
     pub fn to_ratatui(self) -> Style {
-        let mut style = Style::default()
-            .fg(self.fg.to_ratatui())
-            .bg(self.bg.to_ratatui());
+        let mut style = Style::default().fg(self.fg.to_ratatui()).bg(self.bg.to_ratatui());
         if self.bold {
             style = style.add_modifier(Modifier::BOLD);
         }
@@ -47,10 +45,7 @@ pub struct Cell {
 
 impl Default for Cell {
     fn default() -> Self {
-        Self {
-            ch: ' ',
-            style: CellStyle::default(),
-        }
+        Self { ch: ' ', style: CellStyle::default() }
     }
 }
 
@@ -165,13 +160,7 @@ impl ScreenBuffer {
     }
 
     fn blank_cell(&self) -> Cell {
-        Cell {
-            ch: ' ',
-            style: CellStyle {
-                bg: self.style.bg,
-                ..CellStyle::default()
-            },
-        }
+        Cell { ch: ' ', style: CellStyle { bg: self.style.bg, ..CellStyle::default() } }
     }
 
     fn blank_row(&self, cols: u16) -> Vec<Cell> {
@@ -237,10 +226,7 @@ impl ScreenBuffer {
         let r = self.cursor_row as usize;
         let c = self.cursor_col as usize;
         if let Some(cell) = self.grid.get_mut(r).and_then(|row| row.get_mut(c)) {
-            *cell = Cell {
-                ch,
-                style: self.style,
-            };
+            *cell = Cell { ch, style: self.style };
         }
         if self.cursor_col + 1 >= self.cols {
             if self.auto_wrap {
@@ -338,11 +324,7 @@ impl ScreenBuffer {
     pub fn move_cursor_to(&mut self, row_1based: u16, col_1based: u16) {
         self.pending_wrap = false;
         let base_row = if self.origin_mode { self.scroll_top } else { 0 };
-        let max_row = if self.origin_mode {
-            self.scroll_bottom
-        } else {
-            self.rows - 1
-        };
+        let max_row = if self.origin_mode { self.scroll_bottom } else { self.rows - 1 };
         let target_row = base_row.saturating_add(row_1based.saturating_sub(1));
         self.cursor_row = target_row.min(max_row);
         self.cursor_col = col_1based.saturating_sub(1).min(self.cols - 1);
@@ -350,16 +332,9 @@ impl ScreenBuffer {
 
     pub fn move_cursor_rel(&mut self, d_row: i32, d_col: i32) {
         self.pending_wrap = false;
-        let min_r = if self.origin_mode {
-            self.scroll_top as i32
-        } else {
-            0
-        };
-        let max_r = if self.origin_mode {
-            self.scroll_bottom as i32
-        } else {
-            (self.rows - 1) as i32
-        };
+        let min_r = if self.origin_mode { self.scroll_top as i32 } else { 0 };
+        let max_r =
+            if self.origin_mode { self.scroll_bottom as i32 } else { (self.rows - 1) as i32 };
         let r = (self.cursor_row as i32 + d_row).clamp(min_r, max_r);
         let c = (self.cursor_col as i32 + d_col).clamp(0, (self.cols - 1) as i32);
         self.cursor_row = r as u16;
@@ -503,11 +478,7 @@ impl ScreenBuffer {
     }
 
     pub fn restore_cursor(&mut self) {
-        let snap = if self.in_alt_screen {
-            self.saved_alt
-        } else {
-            self.saved_primary
-        };
+        let snap = if self.in_alt_screen { self.saved_alt } else { self.saved_primary };
         self.cursor_row = snap.row.min(self.rows - 1);
         self.cursor_col = snap.col.min(self.cols - 1);
         self.style = snap.style;
@@ -520,12 +491,8 @@ impl ScreenBuffer {
             return;
         }
         if save_cursor_pos {
-            self.alt_entry_cursor = Some((
-                self.cursor_row,
-                self.cursor_col,
-                self.style,
-                self.pending_wrap,
-            ));
+            self.alt_entry_cursor =
+                Some((self.cursor_row, self.cursor_col, self.style, self.pending_wrap));
         }
         let old = std::mem::replace(
             &mut self.grid,
@@ -546,9 +513,7 @@ impl ScreenBuffer {
             return;
         }
         if let Some(mut primary) = self.alt_grid.take() {
-            primary.resize_with(self.rows as usize, || {
-                vec![Cell::default(); self.cols as usize]
-            });
+            primary.resize_with(self.rows as usize, || vec![Cell::default(); self.cols as usize]);
             for row in &mut primary {
                 row.resize(self.cols as usize, Cell::default());
             }
@@ -602,13 +567,7 @@ impl ScreenBuffer {
     pub fn row_text(&self, row: usize) -> String {
         self.grid
             .get(row)
-            .map(|r| {
-                r.iter()
-                    .map(|c| c.ch)
-                    .collect::<String>()
-                    .trim_end()
-                    .to_string()
-            })
+            .map(|r| r.iter().map(|c| c.ch).collect::<String>().trim_end().to_string())
             .unwrap_or_default()
     }
 

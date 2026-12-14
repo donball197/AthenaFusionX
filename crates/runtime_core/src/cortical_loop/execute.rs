@@ -597,8 +597,12 @@ impl CorticalLoop {
                         && !objective.to_ascii_lowercase().contains("failing test")
                         && !objective.to_ascii_lowercase().contains("xfail")
                     {
+                        let use_lf = super::strategize::should_use_pytest_last_failed(
+                            &session.local_evidence,
+                        );
                         if let Some(Err(raw)) =
-                            super::strategize::run_delegated_python_test_check_raw(p).await
+                            super::strategize::run_delegated_python_test_check_with_lf(p, use_lf)
+                                .await
                         {
                             defects.push(format!(
                                 "pytest check failed: {}",
@@ -942,6 +946,18 @@ impl CorticalLoop {
                                 .collect();
                             collapsed.push_str("[PRIOR_CONFORMANCE_FAILED]");
                             collapsed.push_str(&summary);
+                            if !summary.contains(" passed") {
+                                if let Some((f, p)) =
+                                    super::strategize::latest_pytest_pass_fail(line)
+                                {
+                                    if p >= 10 && p > f {
+                                        collapsed.push_str(&format!(
+                                            " [FULL_COUNTS: {} failed, {} passed]",
+                                            f, p
+                                        ));
+                                    }
+                                }
+                            }
                             collapsed.push('\n');
                             continue;
                         }
@@ -1085,12 +1101,8 @@ impl CorticalLoop {
                     } else {
                         "write_file"
                     };
-                    let conds: Vec<String> = session
-                        .contract
-                        .conditions
-                        .iter()
-                        .map(|c| format!("{:?}", c))
-                        .collect();
+                    let conds: Vec<String> =
+                        session.contract.conditions.iter().map(|c| format!("{:?}", c)).collect();
                     crate::episodic::record_outcome_with_signature(
                         &self.client,
                         "http://127.0.0.1:9380/v1/embeddings",
@@ -1119,8 +1131,7 @@ impl CorticalLoop {
                 };
                 let stalled_conformance_fails =
                     ev_lines[last_progress_idx..].iter().filter(|l| is_fail_line(l)).count();
-                let total_conformance_fails =
-                    ev_lines.iter().filter(|l| is_fail_line(l)).count();
+                let total_conformance_fails = ev_lines.iter().filter(|l| is_fail_line(l)).count();
 
                 if stalled_conformance_fails >= 15 || total_conformance_fails >= 40 {
                     session.local_evidence.push_str(
@@ -1204,12 +1215,8 @@ impl CorticalLoop {
                     py_paths.join(", "),
                     next_instruction
                 ));
-                let conds: Vec<String> = session
-                    .contract
-                    .conditions
-                    .iter()
-                    .map(|c| format!("{:?}", c))
-                    .collect();
+                let conds: Vec<String> =
+                    session.contract.conditions.iter().map(|c| format!("{:?}", c)).collect();
                 let pass_strat = if latest_evidence.contains("[PATCH_FUNCTION_OK]") {
                     "patch_function"
                 } else if latest_evidence.contains("[DIFF_PATCH_OK]") {
@@ -1401,6 +1408,7 @@ fn sanitize_single_line(s: &str, max_chars: usize) -> String {
 fn summarize_conf_reason(details: &str) -> String {
     let mut failed_test: Option<String> = None;
     let mut assertion_or_err: Option<String> = None;
+    let mut extra_detail: Option<String> = None;
     let mut tb_loc: Option<String> = None;
     let mut saw_header_block = false;
 
@@ -1419,7 +1427,8 @@ fn summarize_conf_reason(details: &str) -> String {
             }
             continue;
         }
-        if t.starts_with("===") && (t.contains("short test summary") || assertion_or_err.is_some()) {
+        if t.starts_with("===") && (t.contains("short test summary") || assertion_or_err.is_some())
+        {
             break;
         }
         if failed_test.is_some() && assertion_or_err.is_some() && t.starts_with("FAILED ") {
@@ -1441,6 +1450,18 @@ fn summarize_conf_reason(details: &str) -> String {
                 || t.contains("RuntimeError:"))
         {
             assertion_or_err = Some(t.to_string());
+        } else if assertion_or_err.is_some() && extra_detail.is_none() {
+            if let Some(rest) = t.strip_prefix("E   ") {
+                let r = rest.trim();
+                if r.starts_with("Greatest absolute difference:")
+                    || r.starts_with("Mismatched elements:")
+                    || r.starts_with("Actual message:")
+                    || r.starts_with("+  where ")
+                    || r.starts_with("+ where ")
+                {
+                    extra_detail = Some(r.to_string());
+                }
+            }
         }
         if let Some(pos) = t.find(".py:") {
             let start =
@@ -1458,7 +1479,11 @@ fn summarize_conf_reason(details: &str) -> String {
         parts.push(ft);
     }
     if let Some(ae) = assertion_or_err {
-        parts.push(ae);
+        if let Some(ed) = extra_detail {
+            parts.push(format!("{} ({})", ae, ed));
+        } else {
+            parts.push(ae);
+        }
     }
     if let Some(loc) = tb_loc {
         parts.push(format!("at {}", loc));
@@ -1495,6 +1520,62 @@ fn find_python_def_block(lines: &[&str], def_idx: usize) -> usize {
     end_idx
 }
 
+fn python_decorator_start(lines: &[&str], def_idx: usize) -> usize {
+    let def_indent = lines[def_idx].len() - lines[def_idx].trim_start().len();
+    let mut start = def_idx;
+    while start > 0 {
+        let prev = lines[start - 1];
+        let tr = prev.trim();
+        let indent = prev.len() - prev.trim_start().len();
+        if tr.starts_with('@') && indent == def_indent {
+            start -= 1;
+            continue;
+        }
+        if tr.ends_with(')') || tr.ends_with(']') || tr.ends_with('}') {
+            let floor = start.saturating_sub(60);
+            let mut matched_at = None;
+            for cand in (floor..start).rev() {
+                let cl = lines[cand];
+                let c_ind = cl.len() - cl.trim_start().len();
+                let c_tr = cl.trim();
+                if c_ind <= def_indent
+                    && (c_tr.starts_with("def ")
+                        || c_tr.starts_with("async def ")
+                        || c_tr.starts_with("class "))
+                {
+                    break;
+                }
+                if c_tr.starts_with('@') && c_ind == def_indent {
+                    let mut depth = 0i32;
+                    let mut saw_open = false;
+                    for line in &lines[cand..start] {
+                        for ch in line.chars() {
+                            match ch {
+                                '(' | '[' | '{' => {
+                                    depth += 1;
+                                    saw_open = true;
+                                }
+                                ')' | ']' | '}' => depth -= 1,
+                                _ => {}
+                            }
+                        }
+                    }
+                    if saw_open && depth == 0 {
+                        matched_at = Some(cand);
+                    }
+                    break;
+                }
+            }
+            if let Some(cand) = matched_at {
+                start = cand;
+                continue;
+            }
+        }
+        break;
+    }
+    start
+}
+
 fn format_range_with_header_and_hit(
     lines: &[&str],
     def_idx: usize,
@@ -1502,11 +1583,8 @@ fn format_range_with_header_and_hit(
     hit_line_1based: Option<usize>,
 ) -> Vec<(usize, String)> {
     let mut out = Vec::new();
-    let span = end_idx.saturating_sub(def_idx);
-    let mut start = def_idx;
-    while start > 0 && lines[start - 1].trim_start().starts_with('@') {
-        start -= 1;
-    }
+    let start = python_decorator_start(lines, def_idx);
+    let span = end_idx.saturating_sub(start);
     if span <= 48 {
         for idx in start..end_idx {
             let mark = if hit_line_1based == Some(idx + 1) { ">" } else { " " };
@@ -1821,10 +1899,7 @@ fn extract_python_defs_by_name(
         }) else {
             continue;
         };
-        let mut start = def_idx;
-        while start > 0 && lines[start - 1].trim_start().starts_with('@') {
-            start -= 1;
-        }
+        let start = python_decorator_start(&lines, def_idx);
         let end_idx = find_python_def_block(&lines, def_idx).min(start + 28);
         for idx in start..end_idx {
             out.push(format!("  {:4} | {}", idx + 1, lines[idx]));
@@ -2031,7 +2106,162 @@ fn enrich_conformance_slice_with_context(
         parts.push(tb_blocks.join("\n"));
     }
 
+    let import_hints = extract_import_export_hints(details, path);
+    if !import_hints.is_empty() {
+        parts.push(import_hints.join("\n"));
+    }
+
     parts.join("\n")
+}
+
+fn find_symbol_in_py_dir(dir: &std::path::Path, sym: &str) -> Option<String> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten().take(24) {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if !fname.ends_with(".py") || fname == "__init__.py" || fname.starts_with("test_") {
+            continue;
+        }
+        let Ok(src) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        let p_def = format!("def {}(", sym);
+        let p_cls1 = format!("class {}(", sym);
+        let p_cls2 = format!("class {}:", sym);
+        let p_eq = format!("{} =", sym);
+        if src.lines().any(|l| {
+            !l.starts_with(' ')
+                && !l.starts_with('\t')
+                && (l.starts_with(&p_def)
+                    || l.starts_with(&p_cls1)
+                    || l.starts_with(&p_cls2)
+                    || l.starts_with(&p_eq))
+        }) {
+            return Some(p.to_string_lossy().into_owned());
+        }
+    }
+    None
+}
+
+fn extract_import_export_hints(details: &str, test_path: &str) -> Vec<String> {
+    let mut hints: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut init_shown: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let test_p = std::path::Path::new(test_path);
+
+    for line in details.lines() {
+        if hints.len() >= 6 {
+            break;
+        }
+        let t = line.trim();
+        if let Some(idx) = t.find("cannot import name '") {
+            let after = &t[idx + "cannot import name '".len()..];
+            if let Some(q1) = after.find('\'') {
+                let sym = &after[..q1];
+                if let Some(fpos) = after[q1..].find("from '") {
+                    let pkg_part = &after[q1 + fpos + "from '".len()..];
+                    if let Some(q2) = pkg_part.find('\'') {
+                        let pkg = &pkg_part[..q2];
+                        let init_path = pkg_part[q2..]
+                            .find('(')
+                            .and_then(|op| {
+                                let rp = &pkg_part[q2 + op + 1..];
+                                rp.find(')').map(|cl| &rp[..cl])
+                            })
+                            .unwrap_or("");
+                        let pkg_dir = if !init_path.is_empty() {
+                            std::path::Path::new(init_path).parent().map(|p| p.to_path_buf())
+                        } else {
+                            test_p
+                                .parent()
+                                .and_then(|d| d.parent())
+                                .map(|r| r.join(pkg.replace('.', "/")))
+                        };
+                        if let Some(dir) = pkg_dir {
+                            if let Some(df) = find_symbol_in_py_dir(&dir, sym) {
+                                let stem = std::path::Path::new(&df)
+                                    .file_stem()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("");
+                                let key = format!("{}:{}:{}", pkg, stem, sym);
+                                if seen.insert(key) && !stem.is_empty() {
+                                    hints.push(format!(
+                                        concat!(
+                                            "# Export hint: `{}` is in `{}` ",
+                                            "(use `from {}.{} import {}`)"
+                                        ),
+                                        sym, df, pkg, stem, sym
+                                    ));
+                                }
+                            }
+                            let init_f = dir.join("__init__.py");
+                            let init_key = init_f.to_string_lossy().into_owned();
+                            if init_f.is_file() && init_shown.insert(init_key.clone()) {
+                                if let Ok(src) = std::fs::read_to_string(&init_f) {
+                                    let preview: Vec<&str> = src
+                                        .lines()
+                                        .filter(|l| {
+                                            let lt = l.trim();
+                                            !lt.is_empty() && !lt.starts_with('#')
+                                        })
+                                        .take(25)
+                                        .collect();
+                                    if !preview.is_empty() {
+                                        hints.push(format!(
+                                            "# Exports in {}:\n{}",
+                                            init_key,
+                                            preview.join("\n")
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if let Some(idx) = t.find("NameError: name '") {
+            let after = &t[idx + "NameError: name '".len()..];
+            if let Some(q1) = after.find('\'') {
+                let sym = &after[..q1];
+                if let Some(root) = test_p.parent().and_then(|d| d.parent()) {
+                    if let Ok(subs) = std::fs::read_dir(root) {
+                        for sub in subs.flatten().take(10) {
+                            let sd = sub.path();
+                            let sname = sd.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                            if !sd.is_dir()
+                                || sname.starts_with('.')
+                                || sname == "tests"
+                                || sname == "__pycache__"
+                            {
+                                continue;
+                            }
+                            if let Some(df) = find_symbol_in_py_dir(&sd, sym) {
+                                let stem = std::path::Path::new(&df)
+                                    .file_stem()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("");
+                                let key = format!("ne:{}:{}", sname, sym);
+                                if seen.insert(key) && !stem.is_empty() {
+                                    hints.push(format!(
+                                        concat!(
+                                            "# Missing import hint: `{}` is ",
+                                            "in `{}` (`from {}.{} import {}`)"
+                                        ),
+                                        sym, df, sname, stem, sym
+                                    ));
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    hints
 }
 
 #[cfg(test)]
@@ -2053,6 +2283,19 @@ glm53_flash/vision.py:330: ValueError
         assert!(r.contains("test_fwd"));
         assert!(r.contains("ValueError"));
         assert!(r.contains("glm53_flash/vision.py:330"));
+    }
+
+    #[test]
+    fn summarize_conf_reason_keeps_tensor_diff_detail() {
+        let details = concat!(
+            "FAILED tests/t.py::test_proj\n",
+            "E   AssertionError: Tensor-likes are not close!\n",
+            "E   Greatest absolute difference: 0.42 at index (0, 3)\n",
+            "tests/t.py:42: AssertionError\n",
+        );
+        let r = summarize_conf_reason(details);
+        assert!(r.contains("0.42 at index (0, 3)"), "got: {r}");
+        assert!(r.contains("tests/t.py:42"), "got: {r}");
     }
 
     #[test]
@@ -2132,6 +2375,44 @@ line4 = 4
         assert!(blocks[0].contains("[TRACEBACK_SOURCE]"));
         assert!(blocks[0].contains(">   3 | raise ValueError('bad shape')"));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn enclosing_failing_tests_includes_multiline_parametrize_decorator() {
+        let src = concat!(
+            "@pytest.mark.parametrize(\n",
+            "    \"x,y\",\n",
+            "    [\n",
+            "        (1, 2),\n",
+            "    ],\n",
+            ")\n",
+            "def test_param_case(x, y):\n",
+            "    assert x == y\n"
+        );
+        let details = concat!(
+            "FAILED tests/test_p.py::test_param_case[1-2]\n",
+            "tests/test_p.py:8: AssertionError\n"
+        );
+        let sliced = extract_enclosing_failing_tests(src, details, "tests/test_p.py");
+        assert!(sliced.contains("@pytest.mark.parametrize("), "got: {sliced}");
+        assert!(sliced.contains("(1, 2)"), "got: {sliced}");
+    }
+
+    #[test]
+    fn import_export_hints_locate_submodule_definition() {
+        let dir = std::env::temp_dir().join(format!("athena_imp_hint_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("mypkg")).unwrap();
+        std::fs::create_dir_all(dir.join("tests")).unwrap();
+        std::fs::write(dir.join("mypkg/__init__.py"), "from .sub import A\n").unwrap();
+        std::fs::write(dir.join("mypkg/sub.py"), "class B:\n    pass\n").unwrap();
+        let init_p = dir.join("mypkg/__init__.py").to_string_lossy().into_owned();
+        let test_p = dir.join("tests/test_x.py").to_string_lossy().into_owned();
+        let details = format!("E   ImportError: cannot import name 'B' from 'mypkg' ({init_p})");
+        let hints = super::extract_import_export_hints(&details, &test_p);
+        let joined = hints.join("\n");
+        assert!(joined.contains("from mypkg.sub import B"), "got: {joined}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -31,13 +31,11 @@ pub struct ReportedIssue {
 }
 
 pub struct CodeAnalysisAgent {
-    #[allow(dead_code)]
     orchestrator: Arc<Orchestrator>,
     client: Client,
     api_key: String,
     repo_path: PathBuf,
     model_name: String, // Dynamically pulled from config, NEVER hardwired.
-    #[allow(dead_code)]
     max_iterations: u32,
 }
 

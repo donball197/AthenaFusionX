@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 //! Secret-material path guard and private-host check for ScrapeUrl.
 //!
 //! SCOPE AND LIMITS (read before extending):

@@ -89,7 +89,6 @@ enum CortexState {
         /// `session.local_evidence` instead of this field (see the
         /// `CortexState::Fail` arm in `ignite_with_evidence`), so it is
         /// retained for constructors but never read.
-        #[allow(dead_code)]
         evidence: String,
     },
 }
@@ -408,12 +407,8 @@ impl CorticalLoop {
 
         self.log("\x1b[36m>> [CORTEX] Generating competing strategies...\x1b[0m".to_string());
         session.budget.record_call();
-        let sig_conds: Vec<String> = session
-            .contract
-            .conditions
-            .iter()
-            .map(|c| format!("{:?}", c))
-            .collect();
+        let sig_conds: Vec<String> =
+            session.contract.conditions.iter().map(|c| format!("{:?}", c)).collect();
         let contract_sig = crate::episodic::contract_signature(&sig_conds);
         let hypotheses = EpistemicEngine::generate_hypotheses_with_signature(
             &self.client,

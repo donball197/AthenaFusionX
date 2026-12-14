@@ -356,9 +356,7 @@ fn inspect_episodes(path: &Path) -> EpisodeAuditStats {
 }
 
 fn write_research_report(research_dir: &Path, filename: &str, body: &str) -> Result<String> {
-    if !filename
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    if !filename.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
         || filename.contains("..")
     {
         bail!("invalid report filename: {}", filename);
@@ -418,11 +416,7 @@ pub fn audit_mission_diagnostics_to(
         let Ok(src) = fs::read_to_string(&file) else {
             continue;
         };
-        let rel = file
-            .strip_prefix(workspace_root)
-            .unwrap_or(&file)
-            .display()
-            .to_string();
+        let rel = file.strip_prefix(workspace_root).unwrap_or(&file).display().to_string();
         semantic_defects.extend(scan_rust_semantic_defects(&rel, &src));
     }
 
@@ -470,10 +464,7 @@ pub fn audit_mission_diagnostics_to(
         episode_stats.blank_signatures,
         episode_stats.empty_embeddings
     ));
-    md.push_str(&format!(
-        "- Production Rust Semantic Stubs: {}\n\n",
-        semantic_defects.len()
-    ));
+    md.push_str(&format!("- Production Rust Semantic Stubs: {}\n\n", semantic_defects.len()));
 
     md.push_str("## Failure Clusters (Log Tail)\n\n");
     if failure_clusters.is_empty() {
@@ -494,10 +485,7 @@ pub fn audit_mission_diagnostics_to(
     if !semantic_defects.is_empty() {
         md.push_str("\n## Semantic Stub Defects\n\n");
         for d in semantic_defects.iter().take(25) {
-            md.push_str(&format!(
-                "- `{}:{}` [{}] `{}`\n",
-                d.path, d.line, d.kind, d.snippet
-            ));
+            md.push_str(&format!("- `{}:{}` [{}] `{}`\n", d.path, d.line, d.kind, d.snippet));
         }
     }
 
@@ -509,11 +497,7 @@ pub fn audit_mission_diagnostics_to(
     }
 
     let report_path = if write_report {
-        Some(write_research_report(
-            research_dir,
-            "SELF_AUDIT_REPORT.md",
-            &md,
-        )?)
+        Some(write_research_report(research_dir, "SELF_AUDIT_REPORT.md", &md)?)
     } else {
         None
     };
@@ -535,13 +519,7 @@ fn sanitize_repo_slug(raw: &str) -> Result<String> {
     let stem = tail.strip_suffix(".git").unwrap_or(tail);
     let slug: String = stem
         .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
         .collect();
     if slug.is_empty() || slug.chars().all(|c| c == '_') {
         bail!("cannot derive valid repository name from '{}'", raw);
@@ -609,11 +587,23 @@ fn classify_domain(rel_path_lower: &str, line_lower: &str) -> &'static str {
         "tools_mcp"
     } else if hay.contains("sandbox") || hay.contains("worktree") || hay.contains("wasm") {
         "sandbox_isolation"
-    } else if hay.contains("memory") || hay.contains("embed") || hay.contains("vector") || hay.contains("rag") {
+    } else if hay.contains("memory")
+        || hay.contains("embed")
+        || hay.contains("vector")
+        || hay.contains("rag")
+    {
         "memory_retrieval"
-    } else if hay.contains("graph") || hay.contains("workflow") || hay.contains("dag") || hay.contains("agent") {
+    } else if hay.contains("graph")
+        || hay.contains("workflow")
+        || hay.contains("dag")
+        || hay.contains("agent")
+    {
         "workflow_dag"
-    } else if hay.contains("verify") || hay.contains("eval") || hay.contains("critic") || hay.contains("audit") {
+    } else if hay.contains("verify")
+        || hay.contains("eval")
+        || hay.contains("critic")
+        || hay.contains("audit")
+    {
         "verification_eval"
     } else if hay.contains("provider") || hay.contains("model") || hay.contains("router") {
         "provider_routing"
@@ -629,12 +619,13 @@ fn ident_after(line: &str, kw: &str) -> Option<String> {
     if !rest.chars().next().is_some_and(|c| c.is_whitespace()) {
         return None;
     }
-    let ident: String = rest
-        .trim_start()
-        .chars()
-        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-        .collect();
-    if ident.is_empty() { None } else { Some(ident) }
+    let ident: String =
+        rest.trim_start().chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+    if ident.is_empty() {
+        None
+    } else {
+        Some(ident)
+    }
 }
 
 fn collect_cargo_deps(cargo_toml: &Path, deps: &mut BTreeSet<String>) {
@@ -757,11 +748,7 @@ pub fn examine_external_repo_with_roots(
     let mut domain_counts = BTreeMap::new();
 
     for file in &files {
-        let rel = file
-            .strip_prefix(&repo_dir)
-            .unwrap_or(file)
-            .display()
-            .to_string();
+        let rel = file.strip_prefix(&repo_dir).unwrap_or(file).display().to_string();
         let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if name == "Cargo.toml" {
             collect_cargo_deps(file, &mut deps);
@@ -794,8 +781,20 @@ pub fn examine_external_repo_with_roots(
             && (b.name.to_ascii_lowercase().contains(&focus_lower)
                 || b.file.to_ascii_lowercase().contains(&focus_lower)
                 || b.domain.contains(&focus_lower));
-        let a_pri = if a.kind == "trait" { 0 } else if a.kind == "struct" || a.kind == "class" { 1 } else { 2 };
-        let b_pri = if b.kind == "trait" { 0 } else if b.kind == "struct" || b.kind == "class" { 1 } else { 2 };
+        let a_pri = if a.kind == "trait" {
+            0
+        } else if a.kind == "struct" || a.kind == "class" {
+            1
+        } else {
+            2
+        };
+        let b_pri = if b.kind == "trait" {
+            0
+        } else if b.kind == "struct" || b.kind == "class" {
+            1
+        } else {
+            2
+        };
         b_focus
             .cmp(&a_focus)
             .then_with(|| a_pri.cmp(&b_pri))
@@ -824,11 +823,8 @@ pub fn examine_external_repo_with_roots(
         focus.trim().to_string()
     };
 
-    let sample_files: Vec<String> = symbols
-        .iter()
-        .take(3)
-        .map(|s| format!("{}/{}", repo_dir.display(), s.file))
-        .collect();
+    let sample_files: Vec<String> =
+        symbols.iter().take(3).map(|s| format!("{}/{}", repo_dir.display(), s.file)).collect();
     let sample_list = if sample_files.is_empty() {
         repo_dir.display().to_string()
     } else {
@@ -913,11 +909,8 @@ impl Drop for WorktreeGuard {
         if self.worktree_dir.exists() {
             let _ = fs::remove_dir_all(&self.worktree_dir);
         }
-        let _ = Command::new("git")
-            .arg("-C")
-            .arg(&self.repo_root)
-            .args(["worktree", "prune"])
-            .output();
+        let _ =
+            Command::new("git").arg("-C").arg(&self.repo_root).args(["worktree", "prune"]).output();
     }
 }
 
@@ -949,16 +942,11 @@ pub fn verify_in_shadow_worktree(
         .context("failed to run git worktree add")?;
 
     if !add_out.status.success() {
-        bail!(
-            "git worktree add failed: {}",
-            String::from_utf8_lossy(&add_out.stderr)
-        );
+        bail!("git worktree add failed: {}", String::from_utf8_lossy(&add_out.stderr));
     }
 
-    let _guard = WorktreeGuard {
-        repo_root: repo_root.to_path_buf(),
-        worktree_dir: shadow_dir.clone(),
-    };
+    let _guard =
+        WorktreeGuard { repo_root: repo_root.to_path_buf(), worktree_dir: shadow_dir.clone() };
 
     let mut stub_defects = Vec::new();
     for rel in overlay_rel_paths {
@@ -983,14 +971,12 @@ pub fn verify_in_shadow_worktree(
     }
 
     let (args, command_label): (Vec<String>, String) = match &cmd {
-        ShadowVerifyCommand::CargoCheckWorkspace => (
-            vec!["check".into(), "--workspace".into()],
-            "cargo check --workspace".into(),
-        ),
-        ShadowVerifyCommand::CargoCheckPackage(pkg) => (
-            vec!["check".into(), "-p".into(), pkg.clone()],
-            format!("cargo check -p {}", pkg),
-        ),
+        ShadowVerifyCommand::CargoCheckWorkspace => {
+            (vec!["check".into(), "--workspace".into()], "cargo check --workspace".into())
+        }
+        ShadowVerifyCommand::CargoCheckPackage(pkg) => {
+            (vec!["check".into(), "-p".into(), pkg.clone()], format!("cargo check -p {}", pkg))
+        }
         ShadowVerifyCommand::CargoTestLibPackage(pkg) => (
             vec!["test".into(), "-p".into(), pkg.clone(), "--lib".into()],
             format!("cargo test -p {} --lib", pkg),
@@ -1089,14 +1075,10 @@ mod tests {
                 + "\n",
         )
         .unwrap();
-        fs::write(
-            root.join("crates/sample/src/lib.rs"),
-            "pub fn bad() { unimplemented!() }\n",
-        )
-        .unwrap();
+        fs::write(root.join("crates/sample/src/lib.rs"), "pub fn bad() { unimplemented!() }\n")
+            .unwrap();
 
-        let report =
-            audit_mission_diagnostics_to(root, &root.join("research"), true).unwrap();
+        let report = audit_mission_diagnostics_to(root, &root.join("research"), true).unwrap();
         assert_eq!(report.failure_clusters.get("PARSE_FAULT"), Some(&1));
         assert_eq!(report.failure_clusters.get("STRATEGY_VIOLATION"), Some(&1));
         assert_eq!(report.episode_stats.stalled, 1);
@@ -1113,7 +1095,8 @@ mod tests {
         let research = tmp.path().join("research");
         fs::create_dir_all(ws.join("crates/runtime_core")).unwrap();
         fs::create_dir_all(ext.join("src")).unwrap();
-        fs::write(ext.join("Cargo.toml"), "[dependencies]\ntokio = \"1\"\nrmcp = \"0.1\"\n").unwrap();
+        fs::write(ext.join("Cargo.toml"), "[dependencies]\ntokio = \"1\"\nrmcp = \"0.1\"\n")
+            .unwrap();
         fs::write(
             ext.join("src/mcp_bridge.rs"),
             "pub trait ToolExecutor {}\npub struct McpBridge;\n",

@@ -1,0 +1,15 @@
+[workspace]
+
+[package]
+name = "external_code_intelligence"
+version = "0.1.0"
+edition = "2021"
+description = "Low-memory ARM64-safe static code intelligence scanner for external Rust AI frameworks"
+
+[lib]
+name = "external_code_intelligence"
+path = "src/lib.rs"
+
+[[bin]]
+name = "external-code-intelligence"
+path = "src/main.rs"

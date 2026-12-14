@@ -121,14 +121,9 @@ pub fn extract_observed_evidence_corpus(ev: &str) -> String {
     corpus
 }
 
-pub fn ungrounded_paths_on_disk_with_evidence(
-    report: &str,
-    evidence: &str,
-) -> Vec<String> {
+pub fn ungrounded_paths_on_disk_with_evidence(report: &str, evidence: &str) -> Vec<String> {
     let obs = extract_observed_evidence_corpus(evidence);
-    ungrounded_paths(report, |p| {
-        std::path::Path::new(p).exists() || obs.contains(p)
-    })
+    ungrounded_paths(report, |p| std::path::Path::new(p).exists() || obs.contains(p))
 }
 
 #[cfg(test)]

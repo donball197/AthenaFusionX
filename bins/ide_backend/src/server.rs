@@ -131,20 +131,14 @@ pub async fn self_audit_handler(
                 rep.semantic_defects.len(),
                 rep.report_path.as_deref().unwrap_or("none")
             );
-            let _ = state.tx.send(
-                serde_json::json!({ "type": "LOG_EVENT", "payload": summary }).to_string(),
-            );
+            let _ = state
+                .tx
+                .send(serde_json::json!({ "type": "LOG_EVENT", "payload": summary }).to_string());
             (StatusCode::OK, Json(json!(rep))).into_response()
         }
-        Ok(Err(e)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
+        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })))
             .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })))
             .into_response(),
     }
 }
@@ -177,9 +171,9 @@ pub async fn adopt_examine_handler(
                 rep.top_symbols.len(),
                 rep.report_path.as_deref().unwrap_or("none")
             );
-            let _ = state.tx.send(
-                serde_json::json!({ "type": "LOG_EVENT", "payload": summary }).to_string(),
-            );
+            let _ = state
+                .tx
+                .send(serde_json::json!({ "type": "LOG_EVENT", "payload": summary }).to_string());
             if should_dispatch {
                 let directive = rep.recommended_directive.clone();
                 let s = state.clone();
@@ -218,12 +212,10 @@ pub async fn adopt_examine_handler(
             }
             (StatusCode::OK, Json(json!(rep))).into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() })))
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
+        Ok(Err(e)) => {
+            (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })))
             .into_response(),
     }
 }
