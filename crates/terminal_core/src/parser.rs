@@ -126,7 +126,7 @@ impl TerminalParser {
                 0x07 => {}
                 0x08 => screen.backspace(),
                 0x09 => screen.tab(),
-                0x0A | 0x0B | 0x0C => screen.line_feed(),
+                0x0A..=0x0C => screen.line_feed(),
                 0x0D => screen.carriage_return(),
                 0x20..=0x7E => screen.put_char(b as char),
                 _ => {}
@@ -221,7 +221,7 @@ impl TerminalParser {
         match b {
             0x08 => screen.backspace(),
             0x09 => screen.tab(),
-            0x0A | 0x0B | 0x0C => screen.line_feed(),
+            0x0A..=0x0C => screen.line_feed(),
             0x0D => screen.carriage_return(),
             b'?' | b'>' | b'<' | b'='
                 if self.csi_buf.is_empty() && self.private_prefix.is_none() =>
@@ -340,10 +340,9 @@ impl TerminalParser {
                 screen.carriage_return();
             }
             b'G' | b'`' => {
-                let (r, _) = screen.cursor();
+                let (_, c) = screen.cursor();
                 let col = Self::param_or(&params, 0, 1);
-                let row_1 = if screen.origin_mode { r + 1 } else { r + 1 };
-                screen.move_cursor_to(row_1, col);
+                screen.move_cursor_rel(0, i32::from(col) - 1 - i32::from(c));
             }
             b'd' => {
                 let (_, c) = screen.cursor();

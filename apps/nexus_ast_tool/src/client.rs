@@ -756,11 +756,6 @@ rows, _ := db.Query("SELECT * FROM users WHERE email = '" + email + "'")
         Ok(model)
     }
 
-    fn extract_text(response: ureq::Response) -> Result<String> {
-        let json: serde_json::Value = response.into_json()?;
-        Self::extract_text_from_value(&json)
-    }
-
     fn extract_text_from_value(json: &serde_json::Value) -> Result<String> {
         let msg = &json["choices"][0]["message"];
 

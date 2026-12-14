@@ -282,7 +282,7 @@ impl App {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                     tab.parser.feed(&mut tab.screen, &bytes);
                     if !tab.screen.outgoing_replies.is_empty() {
-                        let replies: Vec<Vec<u8>> = tab.screen.outgoing_replies.drain(..).collect();
+                        let replies: Vec<Vec<u8>> = std::mem::take(&mut tab.screen.outgoing_replies);
                         for reply in replies {
                             let _ = tab.pty.write_all(&reply);
                         }
@@ -1252,7 +1252,7 @@ impl App {
                             .visible_rows()
                             .into_iter()
                             .map(|row| {
-                                let s: String = row.into_iter().map(|c| c.ch).collect();
+                                let s: String = row.iter().map(|c| c.ch).collect();
                                 s.trim_end().to_string()
                             })
                             .collect()
@@ -1388,7 +1388,7 @@ fn extract_screen_selection(screen: &ScreenBuffer, a: (u16, u16), b: (u16, u16))
         let col_start = if r == sr { sc as usize } else { 0 };
         let col_end = if r == er { (ec as usize) + 1 } else { row.len() };
         let s: String = row
-            .into_iter()
+            .iter()
             .enumerate()
             .filter(|(c, _)| *c >= col_start && *c < col_end)
             .map(|(_, cell)| cell.ch)
@@ -1403,7 +1403,7 @@ fn extract_screen_selection(screen: &ScreenBuffer, a: (u16, u16), b: (u16, u16))
 
 fn base64_encode(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let b0 = chunk[0] as u32;
         let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
@@ -1454,7 +1454,7 @@ fn render_screen_lines(
         let mut spans: Vec<Span<'static>> = Vec::new();
         let mut cur_key: Option<(CellStyle, bool)> = None;
         let mut run = String::new();
-        for (c_idx, cell) in row.into_iter().enumerate() {
+        for (c_idx, cell) in row.iter().enumerate() {
             let selected = cell_in_term_sel(c_idx as u16, r_idx as u16, term_sel);
             let key = (cell.style, selected);
             if cur_key == Some(key) {

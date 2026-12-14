@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
-use syn::{Item, ItemFn, ItemStruct, ItemTrait};
+use syn::Item;
 use tree_sitter::{Language, Parser, Query, QueryCursor};
 
 #[derive(Serialize)]

@@ -205,14 +205,6 @@ pub fn load(dir: &Path, id: &str) -> Result<Hold> {
     Ok(serde_json::from_str(&data)?)
 }
 
-fn target(h: &Hold, rel: &Path) -> PathBuf {
-    if h.single_file {
-        h.authoritative_root.clone()
-    } else {
-        h.authoritative_root.join(rel)
-    }
-}
-
 /// entries: (authoritative file, sandbox file, findings fixed in it)
 pub fn create(
     dir: &Path,

@@ -67,25 +67,22 @@ pub fn spawn_daemon_bridge(cfg: DaemonConfig, tx: UnboundedSender<DaemonEvent>) 
     tokio::spawn(async move {
         loop {
             let ws_url = ws_cfg.ws_url();
-            match connect_async(&ws_url).await {
-                Ok((mut stream, _)) => {
-                    let _ = ws_tx.send(DaemonEvent::LogLine {
-                        tag: "UPLINK".into(),
-                        message: "Telemetry WebSocket connected.".into(),
-                    });
-                    while let Some(item) = stream.next().await {
-                        match item {
-                            Ok(tokio_tungstenite::tungstenite::Message::Text(text)) => {
-                                if let Ok(v) = serde_json::from_str::<Value>(&text) {
-                                    handle_ws_json(&v, &ws_tx);
-                                }
+            if let Ok((mut stream, _)) = connect_async(&ws_url).await {
+                let _ = ws_tx.send(DaemonEvent::LogLine {
+                    tag: "UPLINK".into(),
+                    message: "Telemetry WebSocket connected.".into(),
+                });
+                while let Some(item) = stream.next().await {
+                    match item {
+                        Ok(tokio_tungstenite::tungstenite::Message::Text(text)) => {
+                            if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                                handle_ws_json(&v, &ws_tx);
                             }
-                            Ok(tokio_tungstenite::tungstenite::Message::Close(_)) | Err(_) => break,
-                            _ => {}
                         }
+                        Ok(tokio_tungstenite::tungstenite::Message::Close(_)) | Err(_) => break,
+                        _ => {}
                     }
                 }
-                Err(_) => {}
             }
             tokio::time::sleep(Duration::from_secs(3)).await;
         }
