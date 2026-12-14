@@ -7,7 +7,7 @@ use crate::cortical_loop::CorticalLoop;
 pub(crate) enum AntiLoopOutcome {
     Proceed(Vec<AgentAction>),
     NeedsStrategize,
-    StuckNodeFailed { belief: f32, evidence: String },
+    StuckNodeFailed { belief: f32 },
 }
 
 impl CorticalLoop {
@@ -340,8 +340,6 @@ impl CorticalLoop {
                 );
                 return AntiLoopOutcome::StuckNodeFailed {
                     belief: session.graph.best_hypothesis_belief(),
-                    evidence: "Stuck: repeated duplicate proposals with no new evidence."
-                        .to_string(),
                 };
             }
 
