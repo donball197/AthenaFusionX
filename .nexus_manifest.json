@@ -19,12 +19,6 @@
   },
   {
     "provider": "Google",
-    "name": "deep-research-max-preview-04-2026",
-    "context": "1.0M in / 65.5K out",
-    "category": "GENERAL"
-  },
-  {
-    "provider": "Google",
     "name": "gemini-2.5-computer-use-preview-10-2025",
     "context": "131.1K in / 65.5K out",
     "category": "GENERAL"
@@ -295,6 +289,12 @@
   },
   {
     "provider": "Google",
+    "name": "lyria-4",
+    "context": "1.0M in / 65.5K out",
+    "category": "GENERAL"
+  },
+  {
+    "provider": "Google",
     "name": "nano-banana-pro-preview",
     "context": "131.1K in / 32.8K out",
     "category": "PRO"
@@ -328,12 +328,6 @@
     "name": "minimaxai/minimax-m3.1-flash",
     "context": "Unknown",
     "category": "FLASH"
-  },
-  {
-    "provider": "Nvidia",
-    "name": "mistralai/mistral-large-4-1t-a52b",
-    "context": "128K in / 4K out",
-    "category": "MISTRAL"
   },
   {
     "provider": "Nvidia",
@@ -409,9 +403,9 @@
   },
   {
     "provider": "Nvidia",
-    "name": "nvidia/nemotron-3.5-content-safety",
+    "name": "nvidia/nemotron-3.5-decision-8b",
     "context": "4K in / 4K out",
-    "category": "SAFETY"
+    "category": "NEMOTRON"
   },
   {
     "provider": "Nvidia",
@@ -464,6 +458,12 @@
   {
     "provider": "Nvidia",
     "name": "poolside/laguna-xs-2.1",
+    "context": "Unknown",
+    "category": "GENERAL"
+  },
+  {
+    "provider": "Nvidia",
+    "name": "qwen/qwen4-35b-a3b",
     "context": "Unknown",
     "category": "GENERAL"
   },
