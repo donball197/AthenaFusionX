@@ -264,7 +264,15 @@ pub async fn fs_write_handler(
     Json(payload): Json<serde_json::Value>,
 ) -> impl IntoResponse {
     let user_path = payload["path"].as_str().unwrap_or_default();
-    let content = payload["content"].as_str().unwrap_or_default();
+    let Some(content) =
+        payload.get("content").and_then(|v| v.as_str())
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "CONTENT_MISSING" })),
+        )
+            .into_response();
+    };
     match safe_path(&state.workspace_root, user_path) {
         Err(e) => e.into_response(),
         Ok(safe) => {
