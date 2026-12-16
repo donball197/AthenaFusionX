@@ -1,9 +1,5 @@
-//! Full Gemma4DecoderLayer sandwich: 4 RMSNorms, self-attention setup, MLP,
+//! Full Gemma4DecoderLayer sandwich: 4 RMSNorms, MQA self-attention, MLP,
 //! PLE stage 2 injection, layer_scalar.
-//!
-//! NOTE: the actual QK^T / softmax / *V attention score computation is not
-//! yet implemented -- that's the next roadmap milestone. Until it exists,
-//! the attention branch's contribution is a placeholder zero vector.
 
 use crate::attention::{rms_norm_in_place, AttentionBlock};
 use crate::kv_cache::StaticKVCache;
@@ -98,9 +94,6 @@ impl DecoderLayer {
             self.attn.project_q_only(&x, weights.q_proj, weights.q_norm, position)
         };
 
-        // TODO(roadmap item 2): compute_attention_output(&_q, kv_cache) ->
-        // [num_heads*head_dim] via softmax(QK^T/sqrt(head_dim))*V, then
-        // o_proj back to HIDDEN_SIZE. Placeholder zero vector until then.
         let mut attn_out = self.attn.compute_attention_output(&q, weights.o_proj, kv_cache);
 
         rms_norm_in_place(&mut attn_out, weights.post_attention_layernorm);

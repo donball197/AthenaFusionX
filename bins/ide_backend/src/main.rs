@@ -106,18 +106,13 @@ use nexus_substrate::memory::MemoryPalace;
 use secrecy::SecretString;
 
 mod auth;
-mod broker;
 mod cluster_api;
 mod dream_cycle;
-mod edge_worker;
-mod fs_watcher;
-mod gateway_trait;
 mod heartbeat;
 mod logger;
 mod security;
 mod self_healing_engine;
 mod server;
-mod server_terminal;
 mod telemetry_bridge;
 mod thermal_governor;
 mod vitals_handler;

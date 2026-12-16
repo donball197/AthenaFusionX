@@ -2,7 +2,6 @@ pub mod error;
 pub mod safe_buffer;
 pub mod safe_kernel;
 pub mod safe_vmo;
-pub mod temp_vmo;
 
 use dashmap::DashMap;
 use once_cell::sync::Lazy;
