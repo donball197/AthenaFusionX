@@ -130,3 +130,7 @@ nexus_heal_sandbox_*
 /tmp/nexus_heal_sandbox_*
 .nexus/holds/
 .athena/episodes.jsonl
+
+# Benchmark result outputs
+model_stress_v31_results.json
+tools/retrieval_bench/*_results.json
