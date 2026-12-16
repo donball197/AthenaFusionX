@@ -169,6 +169,7 @@ echo -e "\x1b[36m[2/3] Initializing Background Daemon (Port 3000)...\x1b[0m"
 ls -lh --time-style=full-iso "${TARGET_DIR}/nexus-ide-backend" "${TARGET_DIR}/nexus-cli"
 sha256sum "${TARGET_DIR}/nexus-ide-backend" "${TARGET_DIR}/nexus-cli"
 if [ -f daemon.log ]; then mv daemon.log "daemon.$(date +%s).log"; fi
+ls -1t daemon.[0-9]*.log 2>/dev/null | tail -n +6 | xargs -r rm -f || true
 stdbuf -oL -eL "${TARGET_DIR}/nexus-ide-backend" 9>&- > daemon.log 2>&1 &
 DAEMON_PID=$!
 
@@ -198,4 +199,7 @@ fi
 
 # --- 8. Launch Interactive CLI Client ---
 echo -e "\x1b[36m[3/3] Launching Interactive CLI Client...\x1b[0m"
+if [ -f mission.log ] && [ "$(wc -c < mission.log)" -gt 10485760 ]; then
+    mv -f mission.log mission.prev.log
+fi
 "${TARGET_DIR}/nexus-cli" 9>&- | tee -a mission.log
