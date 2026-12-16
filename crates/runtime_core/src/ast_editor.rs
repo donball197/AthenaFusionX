@@ -1,39 +1,51 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
+#[cfg(feature = "ast-mutation")]
+use anyhow::Context;
+#[cfg(feature = "ast-mutation")]
 use nexus_ast_tool::mutation::{MutationStrategy, ReplaceFunctionBody};
+#[cfg(feature = "ast-mutation")]
 use nexus_ast_tool::polyglot::SupportedLanguage;
-use std::fs;
-use std::path::Path;
 
 pub struct AstEditor;
 
 impl AstEditor {
-    /// AST-aware function patching powered by nexus_ast_tool's ReplaceFunctionBody.
-    /// Safely replaces the body of the target function or impl method while
-    /// preserving external comments, visibility, attributes, and file formatting.
-    pub fn update_function(path: &str, function_name: &str, new_body: &str) -> Result<String> {
-        let source = fs::read_to_string(path)
-            .with_context(|| format!("AstEditor failed to read source file at '{}'", path))?;
-
-        let target_path = Path::new(path);
+    #[cfg(feature = "ast-mutation")]
+    pub fn update_function(
+        path: &str,
+        function_name: &str,
+        new_body: &str,
+    ) -> Result<String> {
+        let source = std::fs::read_to_string(path).with_context(|| {
+            format!("AstEditor failed to read source at '{}'", path)
+        })?;
+        let target_path = std::path::Path::new(path);
         let patched = if SupportedLanguage::from_path(target_path).is_some() {
-            ReplaceFunctionBody::apply_for_path(target_path, &source, function_name, new_body)
+            ReplaceFunctionBody::apply_for_path(
+                target_path, &source, function_name, new_body,
+            )
         } else {
             ReplaceFunctionBody.apply(&source, function_name, new_body)
         }
         .map_err(|e| {
             anyhow::anyhow!(
-                "AstEditor failed to patch function '{}' in '{}': {}",
-                function_name,
-                path,
-                e
+                "AstEditor failed '{}' in '{}': {}",
+                function_name, path, e,
             )
         })?;
-
         Ok(patched)
+    }
+
+    #[cfg(not(feature = "ast-mutation"))]
+    pub fn update_function(
+        _path: &str,
+        _function_name: &str,
+        _new_body: &str,
+    ) -> Result<String> {
+        anyhow::bail!("AstEditor requires ast-mutation feature")
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "ast-mutation"))]
 mod tests {
     use super::AstEditor;
     use std::io::Write;

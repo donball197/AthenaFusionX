@@ -1596,16 +1596,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "evolution_engine"
-version = "3.0.0"
-dependencies = [
- "anyhow",
- "hex",
- "rand 0.8.8",
- "serde",
-]
-
-[[package]]
 name = "execution_auditor"
 version = "0.1.0"
 dependencies = [
@@ -3232,6 +3222,7 @@ name = "mutation_planner"
 version = "3.0.0"
 dependencies = [
  "dotenvy",
+ "nexus_model_hub",
  "reqwest",
  "serde",
  "serde_json",
@@ -3484,6 +3475,7 @@ dependencies = [
  "anyhow",
  "dotenvy",
  "half",
+ "nexus_cli_utils",
  "nexus_runtime_core",
  "serde",
  "serde_json",
@@ -3497,13 +3489,6 @@ name = "nexus_evidence_requirements"
 version = "0.1.0"
 
 [[package]]
-name = "nexus_executive_cortex"
-version = "0.1.0"
-dependencies = [
- "nexus_runtime_core",
-]
-
-[[package]]
 name = "nexus_ide_backend"
 version = "0.1.0"
 dependencies = [
@@ -3515,6 +3500,7 @@ dependencies = [
  "jsonwebtoken",
  "libc",
  "mime_guess",
+ "nexus_cli_utils",
  "nexus_model_hub",
  "nexus_runtime_core",
  "nexus_substrate",

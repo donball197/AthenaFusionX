@@ -226,18 +226,21 @@ pub struct FsQuery {
 }
 
 fn safe_path(
-    workspace_root: &Path,
+    ws: &Path,
     user_path: &str,
 ) -> Result<PathBuf, (StatusCode, Json<serde_json::Value>)> {
-    if user_path.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, Json(json!({ "error": "PATH_EMPTY" }))));
+    use nexus_cli_utils::{resolve_workspace_path, PathScopeError};
+    match resolve_workspace_path(ws, user_path, false) {
+        Ok(p) => Ok(p),
+        Err(PathScopeError::Empty) => Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "PATH_EMPTY" })),
+        )),
+        Err(PathScopeError::TraversalDenied) => Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "PATH_TRAVERSAL_DENIED" })),
+        )),
     }
-    let path = std::path::Path::new(user_path);
-    if path.is_absolute() || path.components().any(|c| matches!(c, std::path::Component::ParentDir))
-    {
-        return Err((StatusCode::FORBIDDEN, Json(json!({ "error": "PATH_TRAVERSAL_DENIED" }))));
-    }
-    Ok(workspace_root.join(path))
 }
 
 pub async fn fs_read_handler(

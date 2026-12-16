@@ -2592,7 +2592,7 @@ mod extract_json_block_tests {
     #[test]
     fn inline_analysis_skips_write_ok_deliverable_nodes() {
         let write_node =
-            concat!("ANALYSIS_OK\nWRITE_OK: mission_02.md\n", "Inspect fn evaluate_contract().");
+            concat!("ANALYSIS_OK\nWRITE_OK: audit_report.md\n", "Inspect fn evaluate_contract().");
         assert!(!super::is_inline_analysis_hypothesis(write_node));
         let inline_node =
             concat!("ANALYSIS_OK\nAnalyze this snippet:\n", "fn add(a: i32) -> i32 { a + 1 }");

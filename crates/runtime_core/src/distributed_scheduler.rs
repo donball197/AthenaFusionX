@@ -21,6 +21,18 @@ pub struct DistributedScheduler {
 }
 
 impl DistributedScheduler {
+    fn parse_node_auth_token(val: Option<&str>) -> Result<String> {
+        val.map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| anyhow!("NEXUS_NODE_AUTH_TOKEN not set"))
+    }
+
+    fn node_auth_token() -> Result<String> {
+        let v = std::env::var("NEXUS_NODE_AUTH_TOKEN").ok();
+        Self::parse_node_auth_token(v.as_deref())
+    }
+
     pub fn new(mesh: Arc<ClusterMesh>) -> Self {
         let (tx, _) = broadcast::channel(128);
         Self { mesh, file_shift_tx: tx }
@@ -67,10 +79,11 @@ impl DistributedScheduler {
             error: Option<String>,
         }
 
+        let token = Self::node_auth_token()?;
         let url = format!("http://{}:{}/api/cluster/forge", host, port);
         let res = reqwest::Client::new()
             .post(&url)
-            .header("Authorization", "SOVEREIGN")
+            .header("Authorization", format!("Bearer {}", token))
             .json(&Req { code })
             .send()
             .await?;
@@ -119,10 +132,11 @@ impl DistributedScheduler {
             error: Option<String>,
         }
 
+        let token = Self::node_auth_token()?;
         let url = format!("http://{}:{}/api/cluster/run", host, port);
         let res = reqwest::Client::new()
             .post(&url)
-            .header("Authorization", "SOVEREIGN")
+            .header("Authorization", format!("Bearer {}", token))
             .json(&Req { wasm_b64: general_purpose::STANDARD.encode(&wasm), func_name, input })
             .send()
             .await?;
@@ -133,5 +147,20 @@ impl DistributedScheduler {
         } else {
             Err(anyhow!(reply.error.unwrap_or_else(|| "remote error".into())))
         }
+    }
+}
+
+#[cfg(test)]
+mod node_auth_tests {
+    use super::DistributedScheduler;
+
+    #[test]
+    fn token_requires_non_empty_value() {
+        assert!(DistributedScheduler::parse_node_auth_token(None).is_err());
+        assert!(DistributedScheduler::parse_node_auth_token(Some("   ")).is_err());
+        assert_eq!(
+            DistributedScheduler::parse_node_auth_token(Some(" tok ")).unwrap(),
+            "tok"
+        );
     }
 }

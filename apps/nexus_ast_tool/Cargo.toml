@@ -14,7 +14,7 @@ serde_json = "1.0"
 toml = "0.8"
 walkdir = "2.4"
 dotenvy = "0.15"
-ureq = { version = "2.9", features = ["json"] }
+ureq = { workspace = true }
 sha2 = "0.10"
 regex = "1.13.2"
 ratatui = "0.30.2"

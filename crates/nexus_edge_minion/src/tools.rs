@@ -8,16 +8,15 @@ use std::path::{Path, PathBuf};
 /// Resolves a user-supplied relative path against the workspace root,
 /// refusing absolute paths and `..` traversal. Mirrors the safe_path()
 /// pattern already used in bins/ide_backend/src/server.rs.
-fn safe_path(workspace_root: &Path, user_path: &str) -> Result<PathBuf, String> {
-    if user_path.is_empty() || user_path == "." {
-        return Ok(workspace_root.to_path_buf());
+fn safe_path(ws: &Path, user_path: &str) -> Result<PathBuf, String> {
+    use nexus_cli_utils::{resolve_workspace_path, PathScopeError};
+    match resolve_workspace_path(ws, user_path, true) {
+        Ok(p) => Ok(p),
+        Err(PathScopeError::Empty) => Ok(ws.to_path_buf()),
+        Err(PathScopeError::TraversalDenied) => {
+            Err("PATH_TRAVERSAL_DENIED".to_string())
+        }
     }
-    let path = Path::new(user_path);
-    if path.is_absolute() || path.components().any(|c| matches!(c, std::path::Component::ParentDir))
-    {
-        return Err("PATH_TRAVERSAL_DENIED".to_string());
-    }
-    Ok(workspace_root.join(path))
 }
 
 /// Returns the OpenAI-compatible `tools` schema array to send with each

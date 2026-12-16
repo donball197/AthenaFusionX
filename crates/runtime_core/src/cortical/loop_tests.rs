@@ -66,6 +66,7 @@ async fn classify_patch_action_detects_real_mutation() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(feature = "ast-mutation")]
 #[tokio::test]
 async fn classify_patch_action_detects_idempotent_body() {
     let dir = std::env::temp_dir().join(format!("nexus_test_idempotent_{}", std::process::id()));

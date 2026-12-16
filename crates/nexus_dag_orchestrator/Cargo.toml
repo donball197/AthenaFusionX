@@ -8,17 +8,15 @@ version.workspace = true
 anyhow.workspace = true
 dotenvy.workspace = true
 nexus_runtime_core = { path = "../runtime_core" }
-regex = "1.13.1"
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-ureq = { version = "2", features = ["json"] }
+ureq = { workspace = true }
 
 [lints]
 workspace = true
 
-[[bin]]
-name = "nexus-dag-orchestrator"
-path = "src/main.rs"
+[dev-dependencies]
+regex = "1.13.1"
 
 [[bin]]
 name = "nexus-orchestrator"

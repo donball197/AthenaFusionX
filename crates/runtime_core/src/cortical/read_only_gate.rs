@@ -1139,6 +1139,6 @@ mod heredoc_gate_tests {
 
     #[test]
     fn heredoc_redirect_write_is_not_read_only() {
-        assert!(!is_read_only_safe_command("cat <<EOF > mission_02_x.md\nbody\nEOF"));
+        assert!(!is_read_only_safe_command("cat <<EOF > sample_out.md\nbody\nEOF"));
     }
 }

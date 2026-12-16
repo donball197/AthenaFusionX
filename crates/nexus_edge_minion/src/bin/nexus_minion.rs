@@ -85,22 +85,15 @@ async fn main() {
     } else {
         println!(">> [CLOUD ROUTE] NEXUS_CACHE_DIR not set. Dispatching to API Gateway...");
 
-        let cascade_env = if tier == "heavy" {
-            env::var("NEXUS_HEAVY_CASCADE")
-                .or_else(|_| env::var("NEXUS_HEAVY_MODEL"))
-                .unwrap_or_default()
+        let cascade: Vec<String> = if tier == "heavy" {
+            nexus_runtime_core::provider::get_heavy_models()
         } else {
-            env::var("NEXUS_LIGHT_CASCADE")
-                .or_else(|_| env::var("NEXUS_LIGHT_MODEL"))
-                .or_else(|_| env::var("NEXUS_PLANNER_MODEL"))
-                .unwrap_or_default()
+            let mut m = nexus_runtime_core::provider::get_light_models();
+            if m.is_empty() {
+                m = nexus_runtime_core::provider::get_planner_models();
+            }
+            m
         };
-
-        let cascade: Vec<String> = cascade_env
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
         if cascade.is_empty() {
             eprintln!(
                 ">> [CONFIG ERROR] No {} models configured -- set NEXUS_{}_MODEL / NEXUS_{}_CASCADE in .env.",

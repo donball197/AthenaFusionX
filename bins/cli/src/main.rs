@@ -73,7 +73,21 @@ fn split_heredoc_delimiter(line: &str) -> Option<String> {
 async fn main() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
     if std::env::args().skip(1).any(|a| a == "--tui") {
-        return terminal_core::tui::run_tui(Default::default()).await;
+        use terminal_core::tui::{
+            parse_tui_args, print_tui_help, run_tui, TuiArgResult,
+        };
+        let rest = std::env::args().skip(1).filter(|a| a != "--tui");
+        return match parse_tui_args(rest) {
+            TuiArgResult::Help => {
+                print_tui_help();
+                Ok(())
+            }
+            TuiArgResult::Version => {
+                println!("nexus-tui {}", env!("CARGO_PKG_VERSION"));
+                Ok(())
+            }
+            TuiArgResult::Run(cfg) => run_tui(cfg).await,
+        };
     }
     println!("\x1b[36m==================================================\x1b[0m");
     println!("\x1b[1;36m>> NEXUS SINGULARITY v4.0 — THIN CLIENT ONLINE\x1b[0m");

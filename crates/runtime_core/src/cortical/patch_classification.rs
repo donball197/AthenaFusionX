@@ -15,6 +15,23 @@ pub(crate) async fn classify_patch_action(action: &AgentAction) -> anyhow::Resul
         return Ok(PatchClass::NotPatch);
     };
 
+    #[cfg(not(feature = "ast-mutation"))]
+    {
+        let original = tokio::fs::read_to_string(path).await?;
+        Ok(if original == *new_body {
+            PatchClass::Idempotent {
+                path: path.clone(),
+                function_name: function_name.clone(),
+            }
+        } else {
+            PatchClass::Mutation {
+                path: path.clone(),
+                function_name: function_name.clone(),
+            }
+        })
+    }
+    #[cfg(feature = "ast-mutation")]
+    {
     let original = tokio::fs::read_to_string(path).await?;
     let patched = nexus_ast_tool::mutation::ReplaceFunctionBody::apply_for_path(
         std::path::Path::new(path),
@@ -24,10 +41,17 @@ pub(crate) async fn classify_patch_action(action: &AgentAction) -> anyhow::Resul
     )?;
 
     Ok(if patched != original {
-        PatchClass::Mutation { path: path.clone(), function_name: function_name.clone() }
+        PatchClass::Mutation {
+            path: path.clone(),
+            function_name: function_name.clone(),
+        }
     } else {
-        PatchClass::Idempotent { path: path.clone(), function_name: function_name.clone() }
+        PatchClass::Idempotent {
+            path: path.clone(),
+            function_name: function_name.clone(),
+        }
     })
+    }
 }
 
 pub(crate) fn normalized_code_eq(a: &str, b: &str) -> bool {
@@ -52,18 +76,26 @@ pub(crate) async fn patch_action_changes_only_comments(action: &AgentAction) -> 
     else {
         return false;
     };
-    let Ok(original) = tokio::fs::read_to_string(path).await else {
-        return false;
-    };
-    let Ok(patched) = nexus_ast_tool::mutation::ReplaceFunctionBody::apply_for_path(
-        std::path::Path::new(path),
-        &original,
-        function_name,
-        new_body,
-    ) else {
-        return false;
-    };
-    patched != original && normalized_code_eq(&original, &patched)
+    #[cfg(not(feature = "ast-mutation"))]
+    {
+        let _ = (path, function_name, new_body);
+        false
+    }
+    #[cfg(feature = "ast-mutation")]
+    {
+        let Ok(original) = tokio::fs::read_to_string(path).await else {
+            return false;
+        };
+        let Ok(patched) = nexus_ast_tool::mutation::ReplaceFunctionBody::apply_for_path(
+            std::path::Path::new(path),
+            &original,
+            function_name,
+            new_body,
+        ) else {
+            return false;
+        };
+        patched != original && normalized_code_eq(&original, &patched)
+    }
 }
 
 #[cfg(test)]

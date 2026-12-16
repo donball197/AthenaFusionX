@@ -2,7 +2,32 @@
 //! Consolidated from the 2026-11-09 workspace audit.
 
 use anyhow::Context;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathScopeError {
+    Empty,
+    TraversalDenied,
+}
+
+pub fn resolve_workspace_path(
+    workspace_root: &Path,
+    user_path: &str,
+    allow_dot: bool,
+) -> Result<PathBuf, PathScopeError> {
+    if user_path.is_empty() {
+        return Err(PathScopeError::Empty);
+    }
+    if allow_dot && user_path == "." {
+        return Ok(workspace_root.to_path_buf());
+    }
+    let path = Path::new(user_path);
+    let parent = |c| matches!(c, std::path::Component::ParentDir);
+    if path.is_absolute() || path.components().any(parent) {
+        return Err(PathScopeError::TraversalDenied);
+    }
+    Ok(workspace_root.join(path))
+}
 
 /// Scan `args` for any of `flags`, returning the following argument.
 /// Matches the first flag in `flags` order. Refuses to treat a
@@ -111,5 +136,30 @@ mod tests {
         std::env::set_current_dir(cwd).unwrap();
         result.unwrap();
         assert!(tmp.path().join("out.json").exists());
+    }
+
+    #[test]
+    fn resolve_workspace_path_checks_scope() {
+        let root = Path::new("/ws");
+        assert_eq!(
+            resolve_workspace_path(root, "", true),
+            Err(PathScopeError::Empty)
+        );
+        assert_eq!(
+            resolve_workspace_path(root, ".", true),
+            Ok(root.to_path_buf())
+        );
+        assert_eq!(
+            resolve_workspace_path(root, "../x", true),
+            Err(PathScopeError::TraversalDenied)
+        );
+        assert_eq!(
+            resolve_workspace_path(root, "/etc/passwd", false),
+            Err(PathScopeError::TraversalDenied)
+        );
+        assert_eq!(
+            resolve_workspace_path(root, "src/lib.rs", false),
+            Ok(root.join("src/lib.rs"))
+        );
     }
 }

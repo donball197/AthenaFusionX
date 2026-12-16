@@ -25,7 +25,7 @@ wasmtime-wasi = "48.0.4"
 
 nexus_substrate = { path = "../nexus_substrate" }
 nexus_model_hub = { path = "../nexus_model_hub" }
-nexus_ast_tool = { version = "0.1.0", path = "../../apps/nexus_ast_tool" }
+nexus_ast_tool = { version = "0.1.0", path = "../../apps/nexus_ast_tool", optional = true }
 nexus_strategy_algorithms = { path = "../../algorithms/strategy" }
 nexus_reconnaissance_algorithms = { path = "../../algorithms/reconnaissance" }
 nexus_action_identity_algorithms = { path = "../../algorithms/action_identity" }
@@ -37,7 +37,8 @@ regex = "1"
 workspace = true
 
 [features]
-default = []
+default = ["ast-mutation"]
+ast-mutation = ["dep:nexus_ast_tool"]
 cognition_v5 = []
 
 [package.metadata.cargo-machete]

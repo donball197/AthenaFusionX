@@ -8,6 +8,7 @@ default = []
 local_edge = []
 
 [dependencies]
+nexus_cli_utils = { path = "../nexus_cli_utils" }
 nexus_runtime_core = { path = "../runtime_core" }
 anyhow = "1.0"
 
@@ -15,7 +16,7 @@ tokio = { version = "1.0", features = ["full"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 half = "2.3"
-ureq = { version = "2", features = ["json"] }
+ureq = { workspace = true }
 dotenvy.workspace = true
 tokenizers = "0.20"
 

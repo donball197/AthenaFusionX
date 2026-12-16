@@ -68,13 +68,6 @@ You MUST synthesize your final findings strictly as a JSON array of objects.",
         debug!("Target path: {}", self.repo_path.display());
         debug!("Dynamic model override: {}", self.model_name);
 
-        // Build the context packet using the dynamic model and our isolated prompt
-        let _ctx = ContextPacket {
-            system_prompt: Some(self.compile_system_prompt()),
-            model_override: Some(self.model_name.clone()),
-            ..Default::default()
-        };
-
         // Formulate the mission directive for the Executive Cortex
         let mut repo_contents = String::new();
         for entry in WalkDir::new(&self.repo_path).into_iter().filter_map(|e| e.ok()) {
@@ -118,68 +111,85 @@ Do NOT wrap the final JSON array in markdown formatting like ```json.",
             repo_contents
         );
 
-        // Direct API Dispatch (Bypassing orchestrator tool-loop friction for Code Auditor)
-        let endpoint = if self.model_name.starts_with("nvidia/")
-            || self.model_name.starts_with("deepseek-ai/")
-        {
-            "https://integrate.api.nvidia.com/v1/chat/completions"
-        } else {
-            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
-            // or standard Gemini endpoint
-        };
-
-        let body = serde_json::json!({
-            "model": self.model_name,
-            "messages": [
-                {"role": "system", "content": self.compile_system_prompt()},
-                {"role": "user", "content": mission_prompt}
-            ],
-            "temperature": 0.1,
-            "max_tokens": 4096
-        });
-
-        let res = self
-            .client
-            .post(endpoint)
-            .header("Authorization", format!("Bearer {}", self.api_key))
-            .header("Content-Type", "application/json")
-            .json(&body)
-            .send()
-            .await
-            .context("Failed to send request to LLM provider")?;
-
-        let status = res.status();
-        let resp_text = res.text().await.context("Failed to read LLM response body")?;
-
-        if !status.is_success() {
-            anyhow::bail!("API error (status {}): {}", status, resp_text);
+        // Execute the audit through the Nexus Orchestrator.
+        // Retry malformed model output, bounded by max_iterations.
+        if self.max_iterations == 0 {
+            anyhow::bail!("max_iterations must be greater than zero");
         }
 
-        // Parse OpenAI/NVIDIA compatible chat completion response
-        let v: serde_json::Value =
-            serde_json::from_str(&resp_text).context("Failed to parse chat completion JSON")?;
+        let mut current_prompt = mission_prompt.clone();
+        let mut last_parse_error = None;
 
-        let raw_response = v["choices"][0]["message"]["content"]
-            .as_str()
-            .ok_or_else(|| {
-                anyhow::anyhow!("Response missing choices[0].message.content: {}", resp_text)
-            })?
-            .to_string();
+        for attempt in 1..=self.max_iterations {
+            let ctx = ContextPacket {
+                system_prompt: Some(self.compile_system_prompt()),
+                model_override: Some(self.model_name.clone()),
+                ..Default::default()
+            };
 
-        // Extract and sanitize the JSON (in case the model disobeys formatting rules)
+            debug!(
+                "Orchestrator audit attempt {}/{}",
+                attempt,
+                self.max_iterations
+            );
 
-        println!("\n=== [DEBUG] RAW ORCHESTRATOR RESPONSE ===");
-        println!("{}", raw_response);
-        println!("===========================================\n");
+            let raw_response = self
+                .orchestrator
+                .run(
+                    current_prompt,
+                    ctx,
+                    &self.client,
+                    &self.api_key,
+                    None,
+                )
+                .await
+                .map_err(anyhow::Error::msg)
+                .context("Nexus Orchestrator audit execution failed")?;
 
-        let clean_json = self.extract_json(&raw_response);
+            println!("\n=== [DEBUG] RAW ORCHESTRATOR RESPONSE ===");
+            println!("{}", raw_response);
+            println!("===========================================\n");
 
-        // Deserialize the LLM output directly into the structs required by main.rs
-        let issues: Vec<ReportedIssue> = serde_json::from_str(&clean_json).context(
-            "Failed to deserialize LLM output. Model may have hallucinated the JSON schema.",
-        )?;
+            let clean_json = self.extract_json(&raw_response);
 
-        Ok(issues)
+            match serde_json::from_str::<Vec<ReportedIssue>>(&clean_json)
+                .context("Model response did not match the ReportedIssue JSON schema")
+            {
+                Ok(issues) => return Ok(issues),
+                Err(error) => {
+                    let error_message = error.to_string();
+                    last_parse_error = Some(error_message.clone());
+
+                    if attempt == self.max_iterations {
+                        break;
+                    }
+
+                    // Bound the feedback size so repeated retries cannot
+                    // grow the prompt without limit.
+                    let previous_response: String =
+                        raw_response.chars().take(4000).collect();
+
+                    current_prompt = format!(
+                        "{}\n\n\
+                         RETRY REQUIREMENT:\n\
+                         Your previous response was invalid.\n\
+                         Parsing error: {}\n\
+                         Return ONLY a valid JSON array matching the \
+                         required ReportedIssue schema.\n\
+                         Previous response (truncated if necessary):\n{}",
+                        mission_prompt,
+                        error_message,
+                        previous_response
+                    );
+                }
+            }
+        }
+
+        anyhow::bail!(
+            "Audit failed after {} attempts. Last JSON parsing error: {}",
+            self.max_iterations,
+            last_parse_error.unwrap_or_else(|| "unknown error".to_string())
+        );
     }
 
     /// Strips markdown fences if the model aggressively formats the JSON output.

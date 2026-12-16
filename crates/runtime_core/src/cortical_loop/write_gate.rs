@@ -888,9 +888,9 @@ mod write_truncation_gate_tests {
         let obj = concat!(
             "OBJECTIVE: Read and analyze completion_engine.rs.\n",
             "MANDATORY NODE SUCCESS CRITERIA:\n",
-            "- WRITE_OK:mission_02_success_vs_completion.md\n\n",
+            "- WRITE_OK:audit_report.md\n\n",
             "ROOT DIRECTIVE CONTEXT:\n",
-            "Write `mission_02_success_vs_completion.md` containing:\n",
+            "Write `audit_report.md` containing:\n",
             "1. Files inspected.\n",
             "2. Mechanism comparison (`file:line`).\n",
             "3. Concrete failure scenarios (`file:line`).\n",

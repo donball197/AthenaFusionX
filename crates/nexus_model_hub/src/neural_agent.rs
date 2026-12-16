@@ -84,16 +84,9 @@ impl MicroAgent {
         context: ContextPacket,
     ) -> Result<(String, u128)> {
         let start = Instant::now();
-        let default_model = std::env::var("NEXUS_HEAVY_CASCADE")
-            .ok()
-            .and_then(|cascade| {
-                cascade
-                    .split(',')
-                    .map(str::trim)
-                    .find(|model| !model.is_empty())
-                    .map(str::to_string)
-            })
-            .or_else(|| std::env::var("NEXUS_HEAVY_MODEL").ok())
+        let default_model = crate::routing::get_heavy_models()
+            .into_iter()
+            .next()
             .unwrap_or_default();
 
         let model = context.model_override.as_deref().unwrap_or(&default_model);
@@ -120,94 +113,61 @@ impl MicroAgent {
             "parts": [{"text": enriched}]
         }));
 
-        // 3. Now branch on API Provider with `history` fully available
-        let is_reflection = model.to_ascii_lowercase().contains("beam")
-            || model.to_ascii_lowercase().contains("reflection");
-        let is_gemini = model.contains("gemini") || model.contains("gemma");
-        let (url, req_payload) = if is_gemini {
-            let u = format!(
-                "https://generativelanguage.googleapis.com/v1beta/models/{}:streamGenerateContent?alt=sse&key={}",
-                model,
-                api_key.trim()
-            );
-            let p = json!({
-                "contents": history,
-                "generationConfig": { "maxOutputTokens": 8192, "temperature": 0.15 }
-            });
-            (u, p)
-        } else {
-            let u = if is_reflection {
-                let base = std::env::var("REFLECTION_BASE_URL")
-                    .unwrap_or_else(|_| "https://api.reflection.ai/openai/v1".to_string());
-                let clean = base.trim_end_matches('/');
-                if clean.ends_with("/chat/completions") {
-                    clean.to_string()
-                } else {
-                    format!("{}/chat/completions", clean)
-                }
-            } else {
-                "https://integrate.api.nvidia.com/v1/chat/completions".to_string()
-            };
-
-            let mut messages = Vec::new();
-            if let Some(sys) = &context.system_prompt {
-                messages.push(json!({"role": "system", "content": sys}));
-            }
-            for msg in &history {
-                if let Some(role) = msg.get("role").and_then(|r| r.as_str()) {
-                    if let Some(text) = msg.pointer("/parts/0/text").and_then(|t| t.as_str()) {
-                        let mapped_role = if role == "model" { "assistant" } else { "user" };
-                        messages.push(json!({"role": mapped_role, "content": text}));
-                    }
+        let resolved = crate::routing::resolve_provider(model);
+        let mut messages = Vec::new();
+        if let Some(sys) = &context.system_prompt {
+            messages.push(json!({"role": "system", "content": sys}));
+        }
+        for msg in &history {
+            if let Some(role) = msg.get("role").and_then(|r| r.as_str()) {
+                if let Some(text) = msg.pointer("/parts/0/text")
+                    .and_then(|t| t.as_str())
+                {
+                    let mr = if role == "model" { "assistant" } else { "user" };
+                    messages.push(json!({"role": mr, "content": text}));
                 }
             }
-
-            let mut p = json!({
-                "model": model,
-                "messages": messages,
-                "temperature": 0.15,
-                "max_tokens": 8192,
-                "stream": true
-            });
-
+        }
+        let mut req_payload = json!({
+            "model": model,
+            "messages": messages,
+            "temperature": 0.15,
+            "max_tokens": 8192,
+            "stream": true
+        });
+        if resolved.provider_name == "nvidia" {
             let ml = model.to_ascii_lowercase();
-            if model.starts_with("z-ai/") {
-                p["reasoning_effort"] = json!("low");
-            } else if !is_gemini && !is_reflection {
+            if ml.starts_with("z-ai/") {
+                req_payload["reasoning_effort"] = json!("low");
+            } else {
                 if ml.starts_with("poolside/") {
-                    if model.to_lowercase().contains("minimax") {
-                        p["reasoning_effort"] = json!("high");
-                    } else {
-                        p["reasoning_effort"] = json!("none");
-                    }
+                    let eff = if ml.contains("minimax") { "high" } else { "none" };
+                    req_payload["reasoning_effort"] = json!(eff);
                 }
                 if ml.starts_with("qwen/") {
-                    p["chat_template_kwargs"] = json!({
+                    req_payload["chat_template_kwargs"] = json!({
                         "enable_thinking": false
                     });
                 } else {
-                    p["chat_template_kwargs"] = json!({
+                    req_payload["chat_template_kwargs"] = json!({
                         "enable_thinking": false,
                         "clear_thinking": true,
                         "thinking": false
                     });
                 }
             }
-
-            (u, p)
-        };
-
-        let mut rb = client.post(&url).json(&req_payload);
-        if is_reflection {
-            let key = std::env::var("REFLECTION_API_KEY").unwrap_or_else(|_| api_key.to_string());
-            if key.trim().is_empty() {
-                anyhow::bail!("REFLECTION_API_KEY is missing for the selected Beam model");
-            }
-            rb = rb.bearer_auth(key.trim());
-        } else if !is_gemini {
-            let key = std::env::var("NVIDIA_API_KEY").unwrap_or_else(|_| api_key.to_string());
-            rb = rb.bearer_auth(key.trim());
         }
+        let auth_key = if !api_key.trim().is_empty() {
+            api_key.trim().to_string()
+        } else {
+            resolved.api_key
+        };
+        if resolved.provider_name == "reflection" && auth_key.is_empty() {
+            anyhow::bail!("REFLECTION_API_KEY missing for Beam model");
+        }
+        let rb = client.post(&resolved.endpoint)
+            .bearer_auth(&auth_key)
+            .json(&req_payload);
         let response = rb.send().await.context("API request failed")?;
 
         if !response.status().is_success() {

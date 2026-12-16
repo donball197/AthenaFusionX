@@ -20,6 +20,7 @@ use tokio::sync::Mutex;
 // --- State Management ---
 struct NodeState {
     vmo_registry: Mutex<HashMap<u32, SafeVmo>>,
+    auth_token: String,
 }
 
 #[derive(Deserialize)]
@@ -74,12 +75,34 @@ struct VmoEntropyRes {
 }
 
 // --- Middleware: Sovereign Guard ---
-async fn auth_guard(req: Request<Body>, next: axum::middleware::Next) -> impl IntoResponse {
-    let auth_header = req.headers().get("Authorization").and_then(|v| v.to_str().ok());
-    if auth_header == Some("SOVEREIGN") {
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+async fn auth_guard(
+    State(state): State<Arc<NodeState>>,
+    req: Request<Body>,
+    next: axum::middleware::Next,
+) -> impl IntoResponse {
+    let hdr = req.headers().get("Authorization")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim);
+    let tok = hdr.map(|h| h.strip_prefix("Bearer ").unwrap_or(h).trim());
+    if matches!(
+        tok,
+        Some(t) if !t.is_empty()
+            && constant_time_eq(t.as_bytes(), state.auth_token.as_bytes())
+    ) {
         next.run(req).await
     } else {
-        (StatusCode::UNAUTHORIZED, "Access Denied: SOVEREIGN token required").into_response()
+        (StatusCode::UNAUTHORIZED, "Unauthorized").into_response()
     }
 }
 
@@ -259,7 +282,22 @@ async fn execute_physical(Json(action): Json<AgentAction>) -> impl IntoResponse 
 async fn main() {
     dotenvy::dotenv().ok();
     tracing_subscriber::fmt::init();
-    let state = Arc::new(NodeState { vmo_registry: Mutex::new(HashMap::new()) });
+    let auth_token = match std::env::var("NEXUS_NODE_AUTH_TOKEN") {
+        Ok(t) if !t.trim().is_empty() => t.trim().to_string(),
+        _ => {
+            tracing::error!("NEXUS_NODE_AUTH_TOKEN must be set");
+            std::process::exit(1);
+        }
+    };
+    let bind_addr = std::env::var("NEXUS_NODE_BIND")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "127.0.0.1:8080".to_string());
+    let state = Arc::new(NodeState {
+        vmo_registry: Mutex::new(HashMap::new()),
+        auth_token,
+    });
 
     let app = Router::new()
         .route("/api/vmo/create", post(create_vmo))
@@ -270,10 +308,22 @@ async fn main() {
         .route("/api/forge/synthesize", post(synthesize_wasm))
         .route("/api/forge/execute", post(execute_wasm))
         .route("/", get(|| async { "Sovereign Muscle Node Online" }))
-        .layer(axum::middleware::from_fn(auth_guard))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            auth_guard,
+        ))
         .with_state(state);
 
-    let listener = tokio::net::TcpListener::bind("0.0.0.0:8080").await.unwrap();
-    tracing::info!(">> [NODE] Sovereign Muscle active on port 8080");
-    axum::serve(listener, app).await.unwrap();
+    let listener = match tokio::net::TcpListener::bind(&bind_addr).await {
+        Ok(l) => l,
+        Err(e) => {
+            tracing::error!("Bind {} failed: {}", bind_addr, e);
+            std::process::exit(1);
+        }
+    };
+    tracing::info!(">> [NODE] Muscle active on {}", bind_addr);
+    if let Err(e) = axum::serve(listener, app).await {
+        tracing::error!("Server error: {}", e);
+        std::process::exit(1);
+    }
 }

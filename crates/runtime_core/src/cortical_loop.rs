@@ -32,6 +32,8 @@ mod critic;
 mod evaluate;
 mod execute;
 mod parse_recovery;
+mod preflight;
+mod recovery_gates;
 pub(crate) mod strategize;
 mod write_gate;
 

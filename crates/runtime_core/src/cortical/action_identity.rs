@@ -1,33 +1,31 @@
-//! Runtime adapter for the independent action-identity algorithm.
-//!
-//! AgentAction remains owned by runtime_core. The extracted algorithm
-//! receives only the fields that define canonical identity. Variants that
-//! historically used the Debug fallback preserve that exact behavior.
-
 use crate::agent_protocol::AgentAction;
-use nexus_action_identity_algorithms::{action_key as calculate_action_key, ActionIdentityInput};
+use nexus_action_identity_algorithms::{
+    action_key as calculate_action_key, ActionIdentityInput,
+};
 
-/// Canonical anti-loop key for an action.
-///
-/// Two actions with the same key are treated as duplicates. For
-/// `PatchFunction`, the key includes a hash of `new_body` so a
-/// corrective retry on the same symbol with a different body is not
-/// filtered as a repeat of an already-executed attempt.
-///
-/// `reasoning` is excluded from identity for every variant except
-/// `Halt`, whose answer text IS its content: a revised halt after a
-/// rejection must not be filtered as a duplicate, so halt identity is
-/// a hash of its full Debug text (which includes `reasoning`). This
-/// exception is deliberate.
 pub(crate) fn action_key(action: &AgentAction) -> String {
     let input = match action {
-        AgentAction::ReadFile { path, .. } => Some(ActionIdentityInput::ReadFile { path }),
-        AgentAction::ReadFunction { path, function_name, .. } => {
-            Some(ActionIdentityInput::ReadFunction { path, function_name })
+        AgentAction::ReadFile { path, .. } => {
+            Some(ActionIdentityInput::ReadFile { path })
         }
-        AgentAction::ReadFileChunk { path, start_line, .. } => {
-            Some(ActionIdentityInput::ReadFileChunk { path, start_line: *start_line })
-        }
+        AgentAction::ReadFunction {
+            path,
+            function_name,
+            ..
+        } => Some(ActionIdentityInput::ReadFunction {
+            path,
+            function_name,
+        }),
+        AgentAction::ReadFileChunk {
+            path,
+            start_line,
+            max_lines,
+            ..
+        } => Some(ActionIdentityInput::ReadFileChunk {
+            path,
+            start_line: *start_line,
+            max_lines: *max_lines,
+        }),
         AgentAction::SearchCode { path, query, .. } => {
             Some(ActionIdentityInput::SearchCode { path, query })
         }
@@ -37,61 +35,49 @@ pub(crate) fn action_key(action: &AgentAction) -> String {
         AgentAction::WriteFile { path, content, .. } => {
             Some(ActionIdentityInput::WriteFile { path, content })
         }
-        AgentAction::DiffPatch { path, .. } => Some(ActionIdentityInput::DiffPatch { path }),
-        AgentAction::PatchFunction { path, function_name, new_body, .. } => {
-            Some(ActionIdentityInput::PatchFunction { path, function_name, new_body })
-        }
+        AgentAction::DiffPatch {
+            path,
+            search,
+            replace,
+            ..
+        } => Some(ActionIdentityInput::DiffPatch {
+            path,
+            search,
+            replace,
+        }),
+        AgentAction::ReplaceLines {
+            path,
+            start_line,
+            end_line,
+            replacement,
+            ..
+        } => Some(ActionIdentityInput::ReplaceLines {
+            path,
+            start_line: *start_line,
+            end_line: *end_line,
+            replacement,
+        }),
+        AgentAction::PatchFunction {
+            path,
+            function_name,
+            new_body,
+            ..
+        } => Some(ActionIdentityInput::PatchFunction {
+            path,
+            function_name,
+            new_body,
+        }),
         AgentAction::SynthesizeReport { output_path, .. } => {
             Some(ActionIdentityInput::SynthesizeReport { output_path })
         }
         AgentAction::ExecuteCommand { command, .. } => {
             Some(ActionIdentityInput::ExecuteCommand { command })
         }
+        AgentAction::Halt { reasoning, .. } => {
+            Some(ActionIdentityInput::Halt { reasoning })
+        }
         _ => None,
     };
-
-    // A halt carries its answer in `reasoning`. Key on a hash of the
-    // text so a revised halt after a rejection is not a "duplicate".
-    if let AgentAction::Halt { .. } = action {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        format!("{:?}", action).hash(&mut h);
-        return format!("halt:{:016x}", h.finish());
-    }
-
-    if let AgentAction::DiffPatch { path, search, replace, .. } = action {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        let norm = |s: &str, hasher: &mut std::collections::hash_map::DefaultHasher| {
-            for line in s.lines() {
-                let t = line.trim();
-                if t.is_empty() || t.starts_with('#') || t.starts_with("//") {
-                    continue;
-                }
-                let code = t.split('#').next().unwrap_or(t).trim_end();
-                if !code.is_empty() {
-                    code.hash(hasher);
-                }
-            }
-        };
-        norm(search, &mut h);
-        "|".hash(&mut h);
-        norm(replace, &mut h);
-        return format!("diff_patch:{}:{:016x}", path, h.finish());
-    }
-
-    if let AgentAction::ReadFileChunk { path, start_line, max_lines, .. } = action {
-        return format!("read_file_chunk:{}:{}:{}", path, start_line, max_lines);
-    }
-
-    if let AgentAction::ReplaceLines { path, start_line, end_line, replacement, .. } = action {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        start_line.hash(&mut h);
-        end_line.hash(&mut h);
-        replacement.hash(&mut h);
-        return format!("replace_lines:{}:{}-{}:{:016x}", path, start_line, end_line, h.finish());
-    }
 
     match input {
         Some(input) => calculate_action_key(input),

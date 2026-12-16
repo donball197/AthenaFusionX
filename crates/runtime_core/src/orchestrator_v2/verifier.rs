@@ -10,52 +10,6 @@ pub enum VerificationResult {
 
 pub struct Verifier;
 
-fn read_evidence_matches_path(evidence: &str, expected_path: &str) -> bool {
-    evidence.lines().any(|line| {
-        if let Some(path) = line.strip_prefix("[READ_OK]") {
-            return crate::evidence_paths::paths_equivalent(path.trim(), expected_path);
-        }
-
-        if let Some(rest) = line.strip_prefix("[READ_CHUNK_OK] File: ") {
-            return rest
-                .split(" | ")
-                .next()
-                .map(|p| crate::evidence_paths::paths_equivalent(p, expected_path))
-                .unwrap_or(false);
-        }
-
-        // A path-qualified read failure (e.g. ENOENT) or a path-scoped
-        // search that found nothing is still a completed, evidenced
-        // inspection of the target location -- the location was checked
-        // and found empty/absent. This node-level DAG verifier is a
-        // separate, independent copy of the same READ_OK matching logic
-        // already extended in outcome_verifier.rs's ReadPathAcquired
-        // check and cortical_loop.rs's confirmed-absence terminal check;
-        // without this, the cortex can correctly complete a node on
-        // confirmed-absence evidence, only for this sibling verifier to
-        // immediately reject the same evidence as insufficient.
-        if let Some(rest) = line.strip_prefix("[ACTION FAILED] path=") {
-            // CONFIRMED-ABSENCE ONLY (see evidence_paths::is_confirmed_absence).
-            return rest
-                .split(" OS rejected action")
-                .next()
-                .map(|p| crate::evidence_paths::paths_equivalent(p, expected_path))
-                .unwrap_or(false)
-                && crate::evidence_paths::is_confirmed_absence(rest);
-        }
-
-        if let Some(rest) = line.strip_prefix("[SEARCH_CODE_OK] Path: ") {
-            return rest
-                .split(" | ")
-                .next()
-                .map(|p| crate::evidence_paths::paths_equivalent(p, expected_path))
-                .unwrap_or(false);
-        }
-
-        false
-    })
-}
-
 impl Verifier {
     /// LocalDiagnosis Layer: Cheap, deterministic heuristic matching.
     pub fn diagnose_output(stderr: &str, stdout: &str) -> VerificationResult {
@@ -186,7 +140,7 @@ impl Verifier {
             let satisfied = if criterion == "NODE_OBJECTIVE_EXECUTED_AND_VERIFIED" {
                 false
             } else if let Some(path) = criterion.strip_prefix("READ_OK:") {
-                read_evidence_matches_path(evidence, path.trim())
+                crate::evidence_paths::read_path_satisfied(evidence, path.trim())
             } else if let Some(target) = criterion.strip_prefix("READ_FUNCTION_OK:") {
                 let mut parts = target.splitn(2, ':');
                 let path = parts.next().unwrap_or("").trim();

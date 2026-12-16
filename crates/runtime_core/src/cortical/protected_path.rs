@@ -16,11 +16,16 @@ const MUTATING_KINDS: &[&str] =
 const PATH_KEYS: &[&str] = &["path", "file_path", "filepath", "file", "target_path", "target"];
 
 fn normalize_path(p: &str) -> String {
-    let mut s = p.trim().replace('\\', "/");
-    while let Some(r) = s.strip_prefix("./") {
-        s = r.to_string();
+    let slashed = p.trim().replace('\\', "/");
+    if slashed == ".." || slashed == "../" {
+        return "..".to_string();
     }
-    s
+    let norm = crate::evidence_paths::normalize_path(&slashed);
+    if norm.is_empty() && !slashed.is_empty() {
+        ".".to_string()
+    } else {
+        norm
+    }
 }
 
 /// True when `path` is inside a protected tree, spelled relative or absolute.
@@ -108,7 +113,11 @@ fn rel_to_cwd(n: &str) -> String {
 }
 
 fn is_removal_root(path: &str) -> bool {
-    let unquoted = path.trim_matches(|c| c == '"' || c == '\'');
+    let unquoted = path.trim_matches(|c| c == '"' || c == '\'').trim();
+    let raw_low = unquoted.to_ascii_lowercase();
+    if matches!(raw_low.as_str(), "~" | "$home" | "${home}") {
+        return true;
+    }
     let mut n = rel_to_cwd(&normalize_path(unquoted));
     for suffix in ["/*", "/."] {
         if let Some(r) = n.strip_suffix(suffix) {
@@ -224,6 +233,8 @@ mod removal_tests {
             "bash -c \"rm -rf tests\"",
             "FOO=1 rm -rf docs",
             "rm -rf lib/*",
+            "rm -rf crates/../lib",
+            "rm -rf ./..",
         ] {
             assert!(removal_violation_target(cmd).is_some(), "should refuse: {cmd}");
         }
@@ -317,6 +328,27 @@ mod protected_path_tests {
         assert!(check(v(), &["vendor/openfang/NOTES.md"]).is_none());
         assert!(check(v(), &["./vendor/openfang/NOTES.md"]).is_none());
         assert!(check(v(), &["vendor/openfang/OTHER.md"]).is_some());
+    }
+
+    #[test]
+    fn blocks_dotdot_and_backslash_traversal() {
+        assert!(check(
+            json!({"type":"write_file",
+                   "path":"foo/../vendor/openfang/a.rs",
+                   "content":"x"}),
+            &[],
+        ).is_some());
+        assert!(check(
+            json!({"type":"diff_patch",
+                   "path":"a\\..\\third_party\\b.c"}),
+            &[],
+        ).is_some());
+        assert!(check(
+            json!({"type":"write_file",
+                   "path":"crates/../vendor/x.rs",
+                   "content":"x"}),
+            &[],
+        ).is_some());
     }
 
     #[test]

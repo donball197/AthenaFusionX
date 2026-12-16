@@ -114,7 +114,6 @@ mod fs_watcher;
 mod gateway_trait;
 mod heartbeat;
 mod logger;
-mod scheduler;
 mod security;
 mod self_healing_engine;
 mod server;

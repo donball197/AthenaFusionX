@@ -38,15 +38,10 @@ async fn main() -> Result<()> {
     let target_path = PathBuf::from(&args.target);
     let model_name = args.model.clone();
 
-    // Dynamic Provider Routing (Modular Customer Support)
-    let (api_key, provider) =
-        if model_name.starts_with("nvidia/") || model_name.starts_with("deepseek-ai/") {
-            (std::env::var("NVIDIA_API_KEY").unwrap_or_default(), "NVIDIA NIM Cloud")
-        } else {
-            (std::env::var("GEMINI_API_KEY").unwrap_or_default(), "Google AI Studio")
-        };
+    let res = nexus_model_hub::routing::resolve_provider(&model_name);
+    let (api_key, provider) = (res.api_key, res.provider_name);
 
-    if api_key.is_empty() {
+    if api_key.is_empty() && provider != "nexus" {
         anyhow::bail!("Missing API key for provider '{}'. Please export it.", provider);
     }
 

@@ -533,31 +533,35 @@ fn try_one_shot_fault_injection(
         1,
     );
 
-    let corrupted = match nexus_ast_tool::mutation::ReplaceFunctionBody::apply_for_path(
+    #[cfg(feature = "ast-mutation")]
+    let corrupted_opt: Option<String> = match nexus_ast_tool::mutation::ReplaceFunctionBody::apply_for_path(
         safe_path,
         patched,
         function_name,
         &corrupted_payload,
     ) {
-        Ok(c) if c != patched => c,
+        Ok(c) if c != patched => Some(c),
         Ok(_) => {
             tracing::warn!(
-                "[FAULT INJECTION] apply_for_path produced identical source for {}:{}; not consuming one-shot",
-                safe_path.display(),
-                function_name,
+                "[FAULT INJECTION] identical source for {}:{}",
+                safe_path.display(), function_name,
             );
-            return None;
+            None
         }
         Err(e) => {
             tracing::warn!(
-                "[FAULT INJECTION] apply_for_path rejected injection for {}:{}: {}; not consuming one-shot",
-                safe_path.display(),
-                function_name,
-                e,
+                "[FAULT INJECTION] rejected {}:{}: {}",
+                safe_path.display(), function_name, e,
             );
-            return None;
+            None
         }
     };
+    #[cfg(not(feature = "ast-mutation"))]
+    let corrupted_opt: Option<String> = {
+        let _ = (safe_path, patched, function_name, &corrupted_payload);
+        None
+    };
+    let corrupted = corrupted_opt?;
 
     // Only now, with a proven, distinct corrupted source in hand, do we
     // atomically consume the one-shot. If another caller won the race,
@@ -864,10 +868,21 @@ impl RoboticExecutor {
             MotorAction::ReadFunction { path, function_name } => {
                 let safe_path = sanitize(&path)?;
 
-                let source = nexus_ast_tool::agent::RefactorAgent::read_function_source(
-                    &safe_path,
-                    &function_name,
-                )?;
+                let source_res: anyhow::Result<String> = {
+                    #[cfg(feature = "ast-mutation")]
+                    {
+                        nexus_ast_tool::agent::RefactorAgent::
+                            read_function_source(&safe_path, &function_name)
+                    }
+                    #[cfg(not(feature = "ast-mutation"))]
+                    {
+                        let _ = (&safe_path, &function_name);
+                        Err(anyhow!(
+                            "ReadFunction requires ast-mutation feature"
+                        ))
+                    }
+                };
+                let source = source_res?;
 
                 let snippet: String = source.chars().take(4000).collect();
 
@@ -1357,13 +1372,27 @@ impl RoboticExecutor {
                 // the same AST mutation path used by nexus_ast_tool itself.
                 let source = tokio::fs::read_to_string(&safe_path).await?;
 
-                let patched = nexus_ast_tool::mutation::ReplaceFunctionBody::apply_for_path(
-                    &safe_path,
-                    &source,
-                    &function_name,
-                    &new_body,
-                )
-                .map_err(|e| anyhow!("PatchFunction failed for '{}': {}", function_name, e))?;
+                let patched_res: anyhow::Result<String> = {
+                    #[cfg(feature = "ast-mutation")]
+                    {
+                        nexus_ast_tool::mutation::ReplaceFunctionBody::
+                            apply_for_path(
+                                &safe_path, &source, &function_name, &new_body,
+                            )
+                            .map_err(|e| anyhow!(
+                                "PatchFunction failed for '{}': {}",
+                                function_name, e
+                            ))
+                    }
+                    #[cfg(not(feature = "ast-mutation"))]
+                    {
+                        let _ = (&safe_path, &source, &function_name, &new_body);
+                        Err(anyhow!(
+                            "PatchFunction requires ast-mutation feature"
+                        ))
+                    }
+                };
+                let patched = patched_res?;
 
                 // The requested patch is already physically satisfied.
                 // This is success, but it is NOT a mutation: do not rewrite
