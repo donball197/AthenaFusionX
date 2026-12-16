@@ -610,6 +610,47 @@ impl CorticalLoop {
                             ));
                         }
                     }
+                    // Opt-in reference-coverage gate (NEXUS_REF_GATE=1). Runs only after
+                    // pytest is green. Fails open: any gate error/exit!=1 is ignored.
+                    if defects.is_empty()
+                        && std::env::var("NEXUS_REF_GATE").ok().as_deref() == Some("1")
+                        && crate::cortical::python_conformance::is_python_test_file(p)
+                        && p.contains("test_vision_unit")
+                    {
+                        let script = std::env::var("NEXUS_REF_GATE_SCRIPT")
+                            .unwrap_or_else(|_| "check_ref_coverage.py".to_string());
+                        if let Ok(out) = tokio::process::Command::new("python3")
+                            .arg(&script)
+                            .arg("--feedback")
+                            .arg(p)
+                            .output()
+                            .await
+                        {
+                            if out.status.code() == Some(1) {
+                                let stdout = String::from_utf8_lossy(&out.stdout);
+                                let missing: Vec<&str> = stdout
+                                    .lines()
+                                    .filter_map(|l| l.trim().strip_prefix("MISS "))
+                                    .filter_map(|r| r.split_whitespace().next())
+                                    .collect();
+                                let repair = stdout
+                                    .lines()
+                                    .find_map(|l| l.trim().strip_prefix("REPAIR:"))
+                                    .unwrap_or("")
+                                    .trim()
+                                    .replace('\n', " ");
+                                let missing_part = if missing.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" missing hard symbols: {}.", missing.join(", "))
+                                };
+                                defects.push(format!(
+                                    "reference coverage gate failed.{} {}",
+                                    missing_part, repair
+                                ));
+                            }
+                        }
+                    }
                 } else {
                     // Cheap stub gate for non-Python source deliverables:
                     // empty / near-empty / pure-TODO files must not satisfy WRITE_OK.
