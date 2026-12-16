@@ -1,15 +1,21 @@
 use axum::{routing::get, Router};
-use std::net::SocketAddr;
+fn resolve_bind() -> String {
+    std::env::var("NEXUS_HEALTH_BIND")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "127.0.0.1:7000".to_string())
+}
 
 #[tokio::main]
 async fn main() {
     let app = Router::new().route("/health", get(health_check));
-    let addr = SocketAddr::from(([0, 0, 0, 0], 7000));
+    let addr = resolve_bind();
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
-        .expect("Failed to initialize health_api bind address");
+        .expect("Failed to bind health_api listener");
     println!("Listening on {}", addr);
-    axum::serve(listener, app).await.expect("Failed to initialize health_api bind address");
+    axum::serve(listener, app).await.expect("health_api server failed");
 }
 
 async fn health_check() -> &'static str {

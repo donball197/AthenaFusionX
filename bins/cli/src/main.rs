@@ -4,6 +4,43 @@ use std::io::{self, Write};
 use std::process::Command;
 use tokio_tungstenite::connect_async;
 
+fn daemon_urls_from_env(
+    api_url: Option<&str>,
+    bind: Option<&str>,
+) -> (String, String) {
+    let base = api_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.trim_end_matches('/').to_string())
+        .unwrap_or_else(|| {
+            let b = bind
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("127.0.0.1:3000");
+            if b.starts_with("http://") || b.starts_with("https://") {
+                b.trim_end_matches('/').to_string()
+            } else if let Some(rest) = b.strip_prefix("0.0.0.0:") {
+                format!("http://127.0.0.1:{}", rest)
+            } else {
+                format!("http://{}", b)
+            }
+        });
+    let ws = if let Some(rest) = base.strip_prefix("https://") {
+        format!("wss://{}", rest)
+    } else if let Some(rest) = base.strip_prefix("http://") {
+        format!("ws://{}", rest)
+    } else {
+        format!("ws://{}", base)
+    };
+    (base, ws)
+}
+
+fn resolve_daemon_urls() -> (String, String) {
+    let api = std::env::var("NEXUS_API_URL").ok();
+    let bind = std::env::var("NEXUS_BIND").ok();
+    daemon_urls_from_env(api.as_deref(), bind.as_deref())
+}
+
 /// Detect a bash heredoc opener on this line and return its delimiter.
 /// Recognizes `<<WORD`, `<<'WORD'`, `<<"WORD"`, and `<<-WORD`. Skips
 /// here-strings (`<<<`), shift-assign (`<<=`), and arithmetic shifts
@@ -98,11 +135,11 @@ async fn main() -> anyhow::Result<()> {
         .trim()
         .to_string();
 
-    let ws_url: &'static str = Box::leak(
-        format!("ws://127.0.0.1:3000/ws/telemetry?token={}", token.trim()).into_boxed_str(),
-    );
+    let (api_base, ws_base) = resolve_daemon_urls();
+    let task_url = format!("{}/api/task", api_base);
+    let ws_url = format!("{}/ws/telemetry?token={}", ws_base, token);
 
-    let ws_stream = match connect_async(ws_url).await {
+    let ws_stream = match connect_async(ws_url.as_str()).await {
         Ok((stream, _)) => Some(stream),
         Err(_) => {
             println!("\x1b[31m>> [ERROR] Could not connect to Daemon. Is it running?\x1b[0m");
@@ -215,8 +252,8 @@ async fn main() -> anyhow::Result<()> {
             break;
         }
 
-        if directive.starts_with("/mutate ") {
-            let rest = directive.strip_prefix("/mutate ").unwrap().trim();
+        if let Some(raw_rest) = directive.strip_prefix("/mutate ") {
+            let rest = raw_rest.trim();
             let mut parts = rest.splitn(2, |c: char| c == '\n' || c.is_whitespace());
             let target_func = parts.next().unwrap_or("").trim();
             let instruction_raw = parts.next().unwrap_or("").trim();
@@ -310,7 +347,7 @@ async fn main() -> anyhow::Result<()> {
 
                             println!("\x1b[36m>> [ORCHESTRATOR] Fusing Surgical Prompt with Impact Foresight...\x1b[0m");
                             let _res = client
-                                .post("http://127.0.0.1:3000/api/task")
+                                .post(&task_url)
                                 .header("Authorization", format!("Bearer {}", token))
                                 .json(&serde_json::json!({ "directive": prompt }))
                                 .send()
@@ -337,7 +374,7 @@ async fn main() -> anyhow::Result<()> {
 
         // Default routing for non-/mutate commands
         let _res = client
-            .post("http://127.0.0.1:3000/api/task")
+            .post(&task_url)
             .header("Authorization", format!("Bearer {}", token))
             .json(&serde_json::json!({ "directive": directive }))
             .send()
@@ -388,5 +425,32 @@ mod heredoc_delimiter_tests {
         assert_eq!(d("x <<= 2"), None);
         assert_eq!(d("use <<end for lowercase"), None);
         assert_eq!(d("no opener here"), None);
+    }
+}
+
+#[cfg(test)]
+mod daemon_url_tests {
+    use super::daemon_urls_from_env;
+
+    #[test]
+    fn maps_default_bind_and_https() {
+        assert_eq!(
+            daemon_urls_from_env(None, None),
+            (
+                "http://127.0.0.1:3000".into(),
+                "ws://127.0.0.1:3000".into()
+            )
+        );
+        assert_eq!(
+            daemon_urls_from_env(None, Some("0.0.0.0:3001")),
+            (
+                "http://127.0.0.1:3001".into(),
+                "ws://127.0.0.1:3001".into()
+            )
+        );
+        assert_eq!(
+            daemon_urls_from_env(Some("https://host:8443/"), None),
+            ("https://host:8443".into(), "wss://host:8443".into())
+        );
     }
 }

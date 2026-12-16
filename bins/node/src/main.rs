@@ -206,9 +206,23 @@ async fn execute_physical(Json(action): Json<AgentAction>) -> impl IntoResponse 
     );
 
     // Mock up the substrate dependencies for the edge node
-    let memory = Arc::new(nexus_runtime_core::memory_cortex::MemoryCortex::new(Arc::new(
-        nexus_substrate::memory::MemoryPalace::new(":memory:").await.unwrap(),
-    )));
+    let palace = match nexus_substrate::memory::MemoryPalace::new(
+        ":memory:",
+    )
+    .await
+    {
+        Ok(p) => Arc::new(p),
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("MEMORY_INIT_FAILED: {}", e),
+            )
+                .into_response();
+        }
+    };
+    let memory = Arc::new(
+        nexus_runtime_core::memory_cortex::MemoryCortex::new(palace),
+    );
     let vmo_state = Arc::new(Mutex::new(nexus_runtime_core::shared_state::VmoState::default()));
     let dist = Arc::new(nexus_runtime_core::distributed_scheduler::DistributedScheduler::new(
         Arc::new(nexus_runtime_core::cluster::ClusterMesh::new()),
