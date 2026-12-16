@@ -1307,6 +1307,7 @@ pub(crate) fn python_test_reference_defects(
 
     let lines: Vec<&str> = content.lines().collect();
     let mut ref_names: Vec<String> = Vec::new();
+    let mut ref_bodies: Vec<(String, String)> = Vec::new();
     let mut trivial_refs: Vec<String> = Vec::new();
     let mut idx = 0usize;
     while idx < lines.len() {
@@ -1354,6 +1355,29 @@ pub(crate) fn python_test_reference_defects(
                     .collect();
 
                 let mut body_lines: Vec<String> = Vec::new();
+                if let Some(inline) = sig_buf.find('(').and_then(|o| {
+                    let mut depth = 0usize;
+                    for (off, ch) in sig_buf[o..].char_indices() {
+                        match ch {
+                            '(' => depth += 1,
+                            ')' => {
+                                depth = depth.saturating_sub(1);
+                                if depth == 0 {
+                                    let ap = &sig_buf[o + off + 1..];
+                                    let (_, t) = ap.split_once(':')?;
+                                    let ts = t.trim();
+                                    let ok = !ts.is_empty()
+                                        && !ts.starts_with('#');
+                                    return ok.then(|| ts.to_string());
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    None
+                }) {
+                    body_lines.push(inline);
+                }
                 let mut in_docstring: Option<&str> = None;
                 let mut k = sig_end + 1;
                 while k < lines.len() {
@@ -1385,6 +1409,26 @@ pub(crate) fn python_test_reference_defects(
                 }
 
                 let body_joined = body_lines.join("\n");
+                let math_body = [
+                    "torch.manual_seed",
+                    "torch.cuda.manual_seed",
+                    "torch.no_grad",
+                    "torch.inference_mode",
+                    "torch.enable_grad",
+                    "torch.set_grad_enabled",
+                    "torch.device",
+                    "torch.dtype",
+                    "torch.float",
+                    "torch.bfloat16",
+                    "torch.int",
+                    "torch.long",
+                    "torch.bool",
+                    "torch.Tensor",
+                    "torch.Size",
+                    "torch.nn.",
+                ]
+                .iter()
+                .fold(body_joined.clone(), |acc, b| acc.replace(b, ""));
                 let has_math_or_weights = [
                     ".weight",
                     ".bias",
@@ -1418,13 +1462,39 @@ pub(crate) fn python_test_reference_defects(
                     "_ref",
                 ]
                 .iter()
-                .any(|tok| body_joined.contains(tok));
+                .any(|tok| math_body.contains(tok));
                 let calls_param_directly = params.iter().any(|p| {
                     body_joined.contains(&format!("{}(", p))
                         || body_joined.contains(&format!("{}.forward(", p))
                 });
-                let is_trivial = (!has_math_or_weights && body_lines.len() <= 3)
-                    || (calls_param_directly && !has_math_or_weights);
+                let calls_local_inst = body_lines.iter().any(|l| {
+                    let Some((lhs, rhs)) = l.split_once('=') else {
+                        return false;
+                    };
+                    let lhs = lhs.trim();
+                    let rhs = rhs.trim();
+                    if lhs.is_empty()
+                        || !lhs.chars().all(|c| {
+                            c.is_ascii_alphanumeric() || c == '_'
+                        })
+                        || rhs.starts_with('=')
+                    {
+                        return false;
+                    }
+                    let callee = rhs.split('(').next().unwrap_or("").trim();
+                    let cls = callee.rsplit('.').next().unwrap_or(callee);
+                    let is_cls = cls
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_uppercase())
+                        && rhs.contains('(');
+                    is_cls
+                        && (body_joined.contains(&format!("{lhs}("))
+                            || body_joined.contains(&format!("{lhs}.forward(")))
+                });
+                let is_trivial = (!has_math_or_weights && body_lines.len() <= 5)
+                    || ((calls_param_directly || calls_local_inst)
+                        && !has_math_or_weights);
 
                 if is_trivial {
                     if !trivial_refs.iter().any(|n| n == name) {
@@ -1432,6 +1502,7 @@ pub(crate) fn python_test_reference_defects(
                     }
                 } else if !ref_names.iter().any(|n| n == name) {
                     ref_names.push(name.to_string());
+                    ref_bodies.push((name.to_string(), body_joined));
                 }
                 idx = k;
                 continue;
@@ -1456,7 +1527,18 @@ pub(crate) fn python_test_reference_defects(
         return defects;
     }
 
+    let calls_ident = |hay: &str, ident: &str| -> bool {
+        let bytes = hay.as_bytes();
+        let is_id = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+        hay.match_indices(ident).any(|(pos, _)| {
+            let left_ok = pos == 0 || !is_id(bytes[pos - 1]);
+            let end = pos + ident.len();
+            let right_ok = end == bytes.len() || !is_id(bytes[end]);
+            left_ok && right_ok
+        })
+    };
     let mut tests_using_ref = 0usize;
+    let mut reachable_refs: Vec<String> = Vec::new();
     let mut i = 0usize;
     while i < lines.len() {
         let raw = lines[i];
@@ -1475,12 +1557,40 @@ pub(crate) fn python_test_reference_defects(
                 body.push('\n');
                 j += 1;
             }
-            if ref_names.iter().any(|r| body.contains(r.as_str())) {
+            let mut used = false;
+            for r in &ref_names {
+                if calls_ident(&body, r) {
+                    used = true;
+                    if !reachable_refs.iter().any(|x| x == r) {
+                        reachable_refs.push(r.clone());
+                    }
+                }
+            }
+            if used {
                 tests_using_ref += 1;
             }
             i = j;
         } else {
             i += 1;
+        }
+    }
+    loop {
+        let mut changed = false;
+        for (caller, rbody) in &ref_bodies {
+            if !reachable_refs.iter().any(|x| x == caller) {
+                continue;
+            }
+            for r in &ref_names {
+                if !reachable_refs.iter().any(|x| x == r)
+                    && calls_ident(rbody, r)
+                {
+                    reachable_refs.push(r.clone());
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
         }
     }
     if tests_using_ref < 2 {
@@ -1489,6 +1599,17 @@ pub(crate) fn python_test_reference_defects(
             ref_names.len(),
             ref_names.join(", "),
             tests_using_ref
+        ));
+    }
+    let unused_refs: Vec<String> = ref_names
+        .iter()
+        .filter(|r| !reachable_refs.iter().any(|x| x == *r))
+        .cloned()
+        .collect();
+    if !unused_refs.is_empty() {
+        defects.push(format!(
+            "reference helper(s) {} are defined but never called by any `def test_*`; invoke them to verify seeded module outputs or remove dead stubs",
+            unused_refs.join(", ")
         ));
     }
 
@@ -1810,6 +1931,38 @@ def test_rmsnorm():
         );
         let d = python_test_reference_defects(OBJ, "tests/test_t.py", bad);
         assert!(d.iter().any(|x| x.contains("trivial pass-through")), "{d:?}");
+    }
+
+    #[test]
+    fn rejects_seeded_local_class_wrapper_with_no_grad() {
+        let bad = concat!(
+            "import torch\n",
+            "def _ref_linear(x, m):\n",
+            "    return x @ m.weight.t()\n",
+            "def _ref_vision(cfg, images):\n",
+            "    torch.manual_seed(42)\n",
+            "    enc = MiniGLMVisionEncoder(cfg, 16)\n",
+            "    with torch.no_grad():\n",
+            "        return enc(images)\n",
+            "def test_a(): assert _ref_linear is not None\n",
+            "def test_b(): assert _ref_vision is not None\n",
+        );
+        let d = python_test_reference_defects(OBJ, "tests/test_v.py", bad);
+        assert!(d.iter().any(|x| x.contains("_ref_vision")), "{d:?}");
+    }
+
+    #[test]
+    fn rejects_unused_ref_helper_when_two_tests_use_others() {
+        let bad = concat!(
+            "import torch\n",
+            "def _ref_a(x, m): return x @ m.weight.t()\n",
+            "def _ref_b(x, m): return x + m.bias\n",
+            "def _ref_unused(x, m): return x @ m.weight.t()\n",
+            "def test_a(): assert _ref_a is not None\n",
+            "def test_b(): assert _ref_b is not None\n",
+        );
+        let d = python_test_reference_defects(OBJ, "tests/test_v.py", bad);
+        assert!(d.iter().any(|x| x.contains("_ref_unused") && x.contains("never called")), "{d:?}");
     }
 }
 

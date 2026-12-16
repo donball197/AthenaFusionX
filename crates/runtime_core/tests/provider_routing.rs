@@ -27,6 +27,18 @@ fn nemotron_hits_nvidia() {
 }
 
 #[test]
+fn qwen_hits_nvidia() {
+    let r = resolve_provider("qwen/qwen4-35b-a3b");
+    assert!(
+        r.endpoint.contains("integrate.api.nvidia.com"),
+        "Qwen must hit NVIDIA NIM, got {}",
+        r.endpoint
+    );
+    assert_eq!(r.provider_name, "nvidia");
+    assert_eq!(r.auth, AuthStyle::Bearer);
+}
+
+#[test]
 fn deepseek_hits_nvidia() {
     let r = resolve_provider("deepseek-ai/deepseek-routing-test");
     assert!(

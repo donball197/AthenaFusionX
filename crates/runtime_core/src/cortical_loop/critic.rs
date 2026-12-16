@@ -225,16 +225,15 @@ impl CorticalLoop {
                 );
                 // conformance_guard: in repair mode, skip anti-redundant-read veto so
                 // the strategist can re-read source to understand APIs
-                if session.local_evidence.contains("CORTEX SURGICAL REPAIR")
-                    || session.local_evidence.contains("WRITE_CONFORMANCE_FAILED")
-                    || session.local_evidence.contains("Pytest conformance failed")
+                let stripped_ev = crate::cortical::util::strip_read_bodies_for_markers(
+                    &session.local_evidence,
+                );
+                if stripped_ev.contains("CORTEX SURGICAL REPAIR")
+                    || stripped_ev.contains("Pytest conformance failed")
                 {
                     // In surgical repair mode, allow re-reading source files
                     // to understand APIs for test fixes
-                } else if crate::cortical::util::strip_read_bodies_for_markers(
-                    &session.local_evidence,
-                )
-                .contains("[WRITE_CONFORMANCE_FAILED]")
+                } else if stripped_ev.contains("[WRITE_CONFORMANCE_FAILED]")
                 {
                     self.log("\x1b[1;33m>> [CRITIC FORCED] Previous write failed conformance; LLM critic review required.\x1b[0m".to_string());
                     // fall through to LLM critic
@@ -1458,6 +1457,14 @@ impl CorticalLoop {
                 return Ok(CortexState::Execute { actions, proposal, belief });
             }
         }
+        if is_write_phase_citation_lookup(session, &actions) {
+            self.log(
+                "\x1b[1;36m>> [CRITIC BYPASS] Write-phase citation lookup; LLM critic skipped.\x1b[0m"
+                    .to_string(),
+            );
+            session.last_critic_rejected_actions = None;
+            return Ok(CortexState::Execute { actions, proposal, belief });
+        }
 
         self.log("\x1b[31m>> [RED TEAM] Criticizing proposal...\x1b[0m".to_string());
         session.budget.record_call();
@@ -2596,6 +2603,138 @@ mod citation_sanitizer_tests {
             "sanitizer introduced \"lines\" where input had none: {}",
             output
         );
+    }
+}
+
+pub(crate) fn is_write_phase_citation_lookup(
+    session: &EpistemicSession,
+    actions: &[AgentAction],
+) -> bool {
+    if session.contract.required_artifact_paths.is_empty()
+        || actions.len() != 1
+    {
+        return false;
+    }
+    let cleaned = super::strategize::strip_read_bodies_for_markers(
+        &session.local_evidence,
+    );
+    let since = cleaned.rfind("[WRITE_OK]").unwrap_or(0);
+    let tail = &cleaned[since..];
+    let has_fb = tail.contains("[WRITE_TRUNCATION]") || tail.contains("[CRITIC_VETO]");
+    has_fb
+        && match &actions[0] {
+            AgentAction::ReadFileChunk { _thought_process: None, path, start_line, .. } => {
+                std::path::Path::new(path).exists()
+                    && !session.local_evidence.contains(&format!(
+                        "[READ_CHUNK_OK] File: {} | Lines {}-",
+                        path, start_line
+                    ))
+            }
+            AgentAction::ReadFunction { _thought_process: None, path, .. }
+            | AgentAction::SearchCode { _thought_process: None, path, .. } => {
+                std::path::Path::new(path).exists()
+            }
+            AgentAction::ExecuteCommand { _thought_process: None, command, .. } => {
+                let cmd = command.trim();
+                let lc = cmd.to_ascii_lowercase();
+                crate::cortical::read_only_gate::is_read_only_safe_command(cmd)
+                    && (lc.contains("grep ")
+                        || lc.starts_with("rg ")
+                        || lc.contains(" rg ")
+                        || lc.starts_with("nl ")
+                        || lc.starts_with("sed -n"))
+                    && !session.local_evidence.contains(&format!(
+                        "[CMD_OK] Command: {}", cmd
+                    ))
+            }
+            _ => false,
+        }
+}
+
+#[cfg(test)]
+mod citation_lookup_bypass_tests {
+    use super::is_write_phase_citation_lookup;
+    use crate::agent_protocol::AgentAction;
+    use crate::cognition::epistemic_session::EpistemicSession;
+
+    #[test]
+    fn bypasses_fresh_lookup_and_blocks_dups_or_writes() {
+        let tmp = std::env::temp_dir().join(format!(
+            "af_crit_lk_{}.rs", std::process::id()));
+        let _ = std::fs::write(&tmp, "fn ok() {}\n");
+        let p = tmp.to_string_lossy().to_string();
+        let mut s = EpistemicSession::new("Read src/lib.rs and write audit.md");
+        let mk_chunk = || AgentAction::ReadFileChunk {
+            _thought_process: None,
+            path: p.clone(),
+            start_line: 1,
+            max_lines: 20,
+            reasoning: "check".into(),
+        };
+        let mk_grep = || AgentAction::ExecuteCommand {
+            _thought_process: None,
+            command: format!("grep -n ok {}", p),
+            reasoning: "line".into(),
+            confidence: 0.9,
+        };
+        let search = AgentAction::SearchCode {
+            _thought_process: None,
+            path: p.clone(),
+            query: "ok".into(),
+            reasoning: "find".into(),
+        };
+        let bad = AgentAction::ExecuteCommand {
+            _thought_process: None,
+            command: "cat << 'EOF' > audit.md".into(),
+            reasoning: "bad".into(),
+            confidence: 0.9,
+        };
+        let write = AgentAction::WriteFile {
+            _thought_process: None,
+            path: "audit.md".into(),
+            content: "x".into(),
+            reasoning: "w".into(),
+            confidence: 0.9,
+        };
+        assert!(!is_write_phase_citation_lookup(&s, &[mk_grep()]));
+        s.local_evidence.push_str("\n[CRITIC_VETO] fix lines\n");
+        assert!(is_write_phase_citation_lookup(&s, &[mk_chunk()]));
+        assert!(is_write_phase_citation_lookup(&s, &[search]));
+        assert!(is_write_phase_citation_lookup(&s, &[mk_grep()]));
+        assert!(!is_write_phase_citation_lookup(&s, &[bad]));
+        assert!(!is_write_phase_citation_lookup(&s, &[write]));
+        assert!(!is_write_phase_citation_lookup(
+            &s, &[mk_chunk(), mk_grep()]));
+        s.local_evidence.push_str(&format!(
+            "\n[READ_CHUNK_OK] File: {} | Lines 1-20\n", p));
+        assert!(!is_write_phase_citation_lookup(&s, &[mk_chunk()]));
+        s.local_evidence.push_str(&format!(
+            "\n[CMD_OK] Command: grep -n ok {}\n", p));
+        assert!(!is_write_phase_citation_lookup(&s, &[mk_grep()]));
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn requires_artifact_and_resets_after_clean_write() {
+        let tmp = std::env::temp_dir().join(format!(
+            "af_crit_rst_{}.rs", std::process::id()));
+        let _ = std::fs::write(&tmp, "fn ok() {}\n");
+        let p = tmp.to_string_lossy().to_string();
+        let mk_grep = || AgentAction::ExecuteCommand {
+            _thought_process: None,
+            command: format!("grep -n ok {}", p),
+            reasoning: "line".into(),
+            confidence: 0.9,
+        };
+        let mut ro = EpistemicSession::new("Read-only audit of src/lib.rs");
+        ro.local_evidence.push_str("\n[WRITE_TRUNCATION] bad\n");
+        assert!(!is_write_phase_citation_lookup(&ro, &[mk_grep()]));
+        let mut s = EpistemicSession::new("Read src/lib.rs and write audit.md");
+        s.local_evidence.push_str("\n[WRITE_TRUNCATION] bad\n");
+        assert!(is_write_phase_citation_lookup(&s, &[mk_grep()]));
+        s.local_evidence.push_str("\n[WRITE_OK] audit.md\n");
+        assert!(!is_write_phase_citation_lookup(&s, &[mk_grep()]));
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 

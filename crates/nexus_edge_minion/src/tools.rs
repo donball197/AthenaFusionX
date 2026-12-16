@@ -141,7 +141,7 @@ pub fn execute_tool(workspace_root: &Path, name: &str, arguments: &Value) -> Str
                     // Strip fence residue (```lang, bare `python` tag, trailing ```)
                     let cleaned = strip_fence_residue(raw);
                     // Validate Python syntax before writing .py files
-                    if target.extension().map_or(false, |e| e == "py") {
+                    if target.extension().is_some_and(|e| e == "py") {
                         if let Err(e) = validate_python_syntax(&cleaned) {
                             return json!({ "error": format!("WRITE_REJECTED: {}", e) })
                                 .to_string();
@@ -192,7 +192,7 @@ pub fn execute_tool(workspace_root: &Path, name: &str, arguments: &Value) -> Str
                             result.extend(lines[end_clamped..].iter().map(|s| s.to_string()));
                             let joined = result.join("\n") + "\n";
                             // Validate Python after edit
-                            if target.extension().map_or(false, |e| e == "py") {
+                            if target.extension().is_some_and(|e| e == "py") {
                                 if let Err(e) = validate_python_syntax(&joined) {
                                     return json!({
                                         "error": format!("EDIT_REJECTED: replacement would produce invalid Python: {}", e)
@@ -233,10 +233,10 @@ fn strip_fence_residue(content: &str) -> String {
         }
     }
     // Strip trailing blank lines then closing fence
-    while lines.last().map_or(false, |l| l.trim().is_empty()) {
+    while lines.last().is_some_and(|l| l.trim().is_empty()) {
         lines.pop();
     }
-    if lines.last().map_or(false, |l| l.trim() == "```") {
+    if lines.last().is_some_and(|l| l.trim() == "```") {
         lines.pop();
     }
     let mut out = lines.join("\n");

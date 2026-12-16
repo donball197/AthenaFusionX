@@ -306,12 +306,16 @@ impl EpistemicEngine {
                                     "enable_thinking": false,
                                     "clear_thinking": true
                                 });
-                            } else {
-                                p["chat_template_kwargs"] = serde_json::json!({
-                                    "enable_thinking": false,
-                                    "clear_thinking": true
-                                });
-                            }
+                              } else if ep_lower.starts_with("qwen/") {
+                                  p["chat_template_kwargs"] = serde_json::json!({
+                                      "enable_thinking": false
+                                  });
+                              } else {
+                                  p["chat_template_kwargs"] = serde_json::json!({
+                                      "enable_thinking": false,
+                                      "clear_thinking": true
+                                  });
+                              }
                         }
                         (resolved.endpoint.clone(), p)
                     }

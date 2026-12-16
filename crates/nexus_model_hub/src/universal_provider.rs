@@ -29,6 +29,12 @@ impl ProviderKind {
             return ProviderKind::OpenAiCompatible;
         }
 
+        // Qwen NIM models use NVIDIA's provider-specific request payload.
+        // Explicit NEXUS_PROVIDER overrides above still take precedence.
+        if model.starts_with("qwen/") {
+            return ProviderKind::Nvidia;
+        }
+
         // AthenaFusionX local S23 / LiteRT-LM models are served
         // through the existing OpenAI-compatible local gateway.
         if model.contains("e4b") || model.contains("litert") || model == "nexus" {
@@ -150,7 +156,11 @@ impl UniversalProvider {
 
                 if kind == ProviderKind::Nvidia {
                     let model_lc = model.to_ascii_lowercase();
-                    if model.starts_with("z-ai/") {
+                    if model_lc.starts_with("qwen/") {
+                        payload["chat_template_kwargs"] = json!({
+                            "enable_thinking": false
+                        });
+                    } else if model.starts_with("z-ai/") {
                         payload["reasoning_effort"] = json!("low");
                     } else if model_lc.starts_with("minimaxai/") {
                         payload["reasoning_effort"] = json!("high");

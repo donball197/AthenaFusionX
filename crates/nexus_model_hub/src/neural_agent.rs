@@ -181,11 +181,17 @@ impl MicroAgent {
                         p["reasoning_effort"] = json!("none");
                     }
                 }
-                p["chat_template_kwargs"] = json!({
-                    "enable_thinking": false,
-                    "clear_thinking": true,
-                    "thinking": false
-                });
+                if ml.starts_with("qwen/") {
+                    p["chat_template_kwargs"] = json!({
+                        "enable_thinking": false
+                    });
+                } else {
+                    p["chat_template_kwargs"] = json!({
+                        "enable_thinking": false,
+                        "clear_thinking": true,
+                        "thinking": false
+                    });
+                }
             }
 
             (u, p)

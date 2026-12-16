@@ -168,10 +168,11 @@ impl CorticalLoop {
             }
             Ok(eval) => {
                 if is_halt_action
-                    && session
-                        .local_evidence
-                        .lines()
-                        .any(|line| line.starts_with("[WRITE_CONFORMANCE_FAILED]"))
+                    && crate::cortical::util::strip_read_bodies_for_markers(
+                        &session.local_evidence,
+                    )
+                    .lines()
+                    .any(|line| line.starts_with("[WRITE_CONFORMANCE_FAILED]"))
                 {
                     self.log(
                         "\x1b[1;33m>> [CORTEX] HALT rejected: unresolved Python write-conformance failure.\x1b[0m"
@@ -277,13 +278,8 @@ impl CorticalLoop {
                 {
                     eval.confidence_modifier = 0.0;
                 }
-                let is_read_or_search_only = (ev_trim.starts_with("[READ_OK]")
-                    || ev_trim.starts_with("[READ_CHUNK_OK]")
-                    || ev_trim.starts_with("[READ_FUNCTION_OK]")
-                    || ev_trim.starts_with("[SEARCH_CODE_OK]"))
-                    && !evidence.contains("[CMD_OK]")
-                    && !evidence.contains("[WRITE_OK]")
-                    && !evidence.contains("[WRITE_ACCEPTED]");
+                let is_read_or_search_only =
+                    is_read_or_search_only_evidence(&evidence);
                 if is_read_or_search_only
                     && session.contract.is_mutation_task
                     && eval.confidence_modifier > 0.15
@@ -294,7 +290,8 @@ impl CorticalLoop {
                     ));
                     eval.confidence_modifier = 0.15;
                 }
-                if ev_trim.contains("[WRITE_CONFORMANCE_FAILED]") && eval.confidence_modifier > 0.0
+                if current_evidence_has_conformance_failure(&evidence)
+                    && eval.confidence_modifier > 0.0
                 {
                     self.log(format!(
                         "\x1b[1;33m>> [EVAL CALIBRATION]\x1b[0m Clamped modifier after conformance failure: {:.2} -> 0.00",
@@ -858,10 +855,7 @@ impl CorticalLoop {
                 }
 
                 // Generic harness: unresolved conformance must not leave high belief.
-                if session.local_evidence.contains("[WRITE_CONFORMANCE_FAILED]")
-                    && !session.local_evidence
-                        [session.local_evidence.rfind("[WRITE_CONFORMANCE_FAILED]").unwrap_or(0)..]
-                        .contains("[CONFORMANCE_PASSED]")
+                if has_unresolved_conformance_failure(&session.local_evidence)
                 {
                     if let Some(n) = session.graph.nodes.get_mut(&h_id) {
                         if n.belief_score > 0.45 {
@@ -924,6 +918,95 @@ fn append_eval_journal(
 
 fn journal_node_id(h_id: Option<Uuid>) -> String {
     h_id.map(|id| format!("{:?}", id)).unwrap_or_else(|| "none".to_string())
+}
+
+fn evidence_has_line_marker(clean: &str, marker: &str) -> bool {
+    clean.lines().any(|l| l.trim_start().starts_with(marker))
+}
+
+fn is_read_or_search_only_evidence(evidence: &str) -> bool {
+    let t = evidence.trim_start();
+    let is_ro = t.starts_with("[READ_OK]")
+        || t.starts_with("[READ_CHUNK_OK]")
+        || t.starts_with("[READ_FUNCTION_OK]")
+        || t.starts_with("[SEARCH_CODE_OK]");
+    if !is_ro {
+        return false;
+    }
+    let clean = crate::cortical::util::strip_read_bodies_for_markers(evidence);
+    !evidence_has_line_marker(&clean, "[CMD_OK]")
+        && !evidence_has_line_marker(&clean, "[WRITE_OK]")
+        && !evidence_has_line_marker(&clean, "[WRITE_ACCEPTED]")
+}
+
+fn current_evidence_has_conformance_failure(evidence: &str) -> bool {
+    if is_read_or_search_only_evidence(evidence) {
+        return false;
+    }
+    let clean = crate::cortical::util::strip_read_bodies_for_markers(evidence);
+    evidence_has_line_marker(&clean, "[WRITE_CONFORMANCE_FAILED]")
+        || evidence_has_line_marker(
+            &clean,
+            ">> [WRITE CONFORMANCE] [WRITE_CONFORMANCE_FAILED]",
+        )
+}
+
+fn has_unresolved_conformance_failure(local_evidence: &str) -> bool {
+    let clean =
+        crate::cortical::util::strip_read_bodies_for_markers(local_evidence);
+    let mut last_fail: Option<usize> = None;
+    let mut last_pass: Option<usize> = None;
+    for (idx, line) in clean.lines().enumerate() {
+        let t = line.trim_start();
+        if t.starts_with("[WRITE_CONFORMANCE_FAILED]")
+            || t.starts_with(">> [WRITE CONFORMANCE] [WRITE_CONFORMANCE_FAILED]")
+        {
+            last_fail = Some(idx);
+        } else if t.starts_with("[CONFORMANCE_PASSED]") {
+            last_pass = Some(idx);
+        }
+    }
+    match (last_fail, last_pass) {
+        (Some(f), Some(p)) => f > p,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod eval_calibration_tests {
+    use super::*;
+
+    #[test]
+    fn read_body_with_conformance_text_is_not_flagged_as_failure() {
+        let ev = concat!(
+            "[READ_OK] crates/runtime_core/src/outcome_verifier.rs\n",
+            "FULL FILE CONTENT:\n",
+            "[WRITE_CONFORMANCE_FAILED] inside file\n",
+            "    // mentions [WRITE_OK] and [CMD_OK]\n",
+            "    let _ = s.contains(\"[WRITE_CONFORMANCE_FAILED]\");\n",
+        );
+        assert!(is_read_or_search_only_evidence(ev));
+        assert!(!current_evidence_has_conformance_failure(ev));
+        assert!(!has_unresolved_conformance_failure(ev));
+    }
+
+    #[test]
+    fn real_patch_failure_after_chunk_clears_on_pass() {
+        let fail_ev = concat!(
+            "[READ_CHUNK_OK] File: tests/t.py | Lines 1-10 of 20\n",
+            "CONTENT:\n",
+            "def test_a(): pass\n",
+            "[PATCH_FUNCTION_OK] tests/t.py:test_a\n",
+            "[WRITE_CONFORMANCE_FAILED] tests/t.py: pytest failed\n",
+        );
+        assert!(has_unresolved_conformance_failure(fail_ev));
+        let pass_ev = format!("{fail_ev}[CONFORMANCE_PASSED] tests/t.py\n");
+        assert!(!has_unresolved_conformance_failure(&pass_ev));
+        assert!(current_evidence_has_conformance_failure(
+            "[WRITE_OK] t.py\n[WRITE_CONFORMANCE_FAILED] t.py: err\n"
+        ));
+    }
 }
 
 #[cfg(test)]

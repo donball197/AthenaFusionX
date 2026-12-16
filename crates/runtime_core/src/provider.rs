@@ -83,8 +83,9 @@ pub fn resolve_provider(model_name: &str) -> ProviderResolved {
         };
     }
 
-    // 3. NVIDIA NIM Cloud (nvidia/*, meta/*, deepseek/*, google/*)
-    if model.starts_with("z-ai/")
+    // 3. NVIDIA NIM Cloud (including Qwen)
+    if model.starts_with("qwen/")
+        || model.starts_with("z-ai/")
         || model.starts_with("moonshotai/")
         || model.starts_with("openai/")
         || model.starts_with("mistralai/")

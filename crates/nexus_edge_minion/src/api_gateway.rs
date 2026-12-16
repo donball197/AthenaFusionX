@@ -233,12 +233,8 @@ fn parse_text_tool_calls(text: &str) -> Vec<(String, String)> {
         // Collect all <arg_key>...</arg_key><arg_value>...</arg_value> pairs
         let mut args = serde_json::Map::new();
         let mut scan = &after[name_end..];
-        loop {
-            // Find <arg_key>
-            let key_start = match scan.find("<arg_key>") {
-                Some(k) => k + "<arg_key>".len(),
-                None => break,
-            };
+        while let Some(k) = scan.find("<arg_key>") {
+            let key_start = k + "<arg_key>".len();
             let key_end = match scan[key_start..].find("</arg_key>") {
                 Some(e) => key_start + e,
                 None => break,

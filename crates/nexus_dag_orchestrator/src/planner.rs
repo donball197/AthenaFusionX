@@ -67,12 +67,18 @@ impl DagPlanner {
                         } else {
                             payload["reasoning_effort"] = json!("none");
                         }
-                    } else if resolved.provider_name == "nvidia" {
-                        payload["chat_template_kwargs"] = json!({
-                            "enable_thinking": false,
-                            "clear_thinking": true
-                        });
-                    }
+                      } else if resolved.provider_name == "nvidia" {
+                          if model.to_ascii_lowercase().starts_with("qwen/") {
+                              payload["chat_template_kwargs"] = json!({
+                                  "enable_thinking": false
+                              });
+                          } else {
+                              payload["chat_template_kwargs"] = json!({
+                                  "enable_thinking": false,
+                                  "clear_thinking": true
+                              });
+                          }
+                      }
                 }
 
                 let resp = match agent

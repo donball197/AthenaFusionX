@@ -138,7 +138,8 @@ pub(crate) fn extract_required_command(objective: &str) -> Option<String> {
 
             if boundary_before && !is_negated_before(&lower, verb_start) {
                 let tail = &objective[verb_end..];
-                let line = tail.lines().next().unwrap_or("");
+                let line_owned = take_balanced_lines(tail);
+                let line = line_owned.as_str();
                 let first_word = line.split_whitespace().next().unwrap_or("");
 
                 if KNOWN_BINARIES.iter().any(|binary| first_word.eq_ignore_ascii_case(binary)) {
@@ -171,7 +172,8 @@ pub(crate) fn extract_required_command(objective: &str) -> Option<String> {
                 .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '-'));
             if boundary_before && !is_negated_before(&lower, verb_start) {
                 let tail = &objective[verb_end..];
-                let line = tail.lines().next().unwrap_or("");
+                let line_owned = take_balanced_lines(tail);
+                let line = line_owned.as_str();
                 let trimmed = line.trim_start();
                 let tl = trimmed.to_ascii_lowercase();
                 let is_runner = (tl.starts_with("pytest ")
@@ -362,16 +364,29 @@ fn is_negated_before(lower: &str, pos: usize) -> bool {
 /// First line of `text`, extended across following lines while single or
 /// double quotes are unbalanced, so a command whose `printf '%s\n'` became a
 /// real newline is not cut at the first line. Falls back to the first line.
+fn ends_with_line_continuation(line: &str) -> bool {
+    let t = line.trim_end();
+    let bs = t.bytes().rev().take_while(|&b| b == b'\\').count();
+    bs % 2 == 1
+}
+
 fn take_balanced_lines(text: &str) -> String {
     let mut out = String::new();
-    let (mut sq, mut dq) = (false, false);
+    let (mut sq, mut dq, mut cont) = (false, false, false);
     for (i, line) in text.lines().enumerate() {
         if i > 0 {
-            out.push('\n');
+            out.push(if cont { ' ' } else { '\n' });
         }
-        out.push_str(line);
+        let body = if cont { line.trim_start() } else { line };
+        let line_cont = ends_with_line_continuation(body);
+        if line_cont {
+            let t = body.trim_end();
+            out.push_str(t[..t.len() - 1].trim_end());
+        } else {
+            out.push_str(body);
+        }
         let mut prev: Option<char> = None;
-        for c in line.chars() {
+        for c in body.chars() {
             match c {
                 '\'' if !dq => {
                     if sq || single_quote_opens(prev) {
@@ -383,12 +398,16 @@ fn take_balanced_lines(text: &str) -> String {
             }
             prev = Some(c);
         }
-        if !sq && !dq {
+        cont = line_cont;
+        if !sq && !dq && !cont {
             return out;
         }
         if i >= 40 {
             break;
         }
+    }
+    if !sq && !dq && !out.is_empty() {
+        return out;
     }
     text.lines().next().unwrap_or("").to_string()
 }
@@ -501,4 +520,25 @@ fn has_unquoted_prose_colon_cmd(clause: &str) -> bool {
 /// so apostrophes inside prose words ("don't", "it's") never open one.
 fn single_quote_opens(prev: Option<char>) -> bool {
     prev.is_none_or(|p| p.is_whitespace() || p == '(' || p == '=')
+}
+
+#[cfg(test)]
+mod backslash_continuation_tests {
+    use super::extract_required_command;
+
+    #[test]
+    fn joins_multiline_backslash_run_command() {
+        let obj = concat!(
+            "4. After writing the file, run:\n",
+            "   cd repo && source .venv/bin/activate && \\\n",
+            "   python -m pytest tests/test_vision_unit.py -v\n",
+        );
+        assert_eq!(
+            extract_required_command(obj).as_deref(),
+            Some(concat!(
+                "cd repo && source .venv/bin/activate && ",
+                "python -m pytest tests/test_vision_unit.py -v",
+            )),
+        );
+    }
 }

@@ -24,28 +24,70 @@ pub fn normalize_cmd(raw: &str) -> String {
 /// stdout." When the strategy string carries that wrapper, it will not match
 /// the bare command recorded in `[CMD_OK]` evidence. Strip the trailing
 /// report-style phrase before normalizing so both sides converge.
-fn strip_directive_suffix(s: &str) -> &str {
-    let s = s.trim_end_matches(['.', '!', '?']);
-    for suffix in [
-        " and report command and full stdout",
-        " and report full stdout",
-        " and report command",
-        " and report its output",
-        " and report the output verbatim",
-        " and report the output",
-        " and report the result",
-        " and report the results",
-        " and report the findings",
-        " and report findings",
-        " and report stdout",
-        " 2>&1",
-        " 2>/dev/null",
-    ] {
-        if let Some(stripped) = s.strip_suffix(suffix) {
-            return stripped.trim_end();
+fn strip_directive_suffix(mut s: &str) -> &str {
+    loop {
+        let trimmed = s.trim_end_matches(['.', '!', '?']).trim_end();
+        let mut changed = trimmed.len() != s.len();
+        s = trimmed;
+        for suffix in [
+            " and report command and full stdout",
+            " and report full stdout",
+            " and report command",
+            " and report its output",
+            " and report the output verbatim",
+            " and report the output",
+            " and report the result",
+            " and report the results",
+            " and report the findings",
+            " and report findings",
+            " and report stdout",
+            " 2>&1",
+            " 2>/dev/null",
+        ] {
+            if let Some(stripped) = s.strip_suffix(suffix) {
+                s = stripped.trim_end();
+                changed = true;
+                break;
+            }
+        }
+        if !changed {
+            return s;
         }
     }
-    s
+}
+
+fn strip_trailing_display_pipe(mut s: &str) -> &str {
+    loop {
+        s = strip_directive_suffix(s);
+        let Some((lhs, rhs)) = s.rsplit_once('|') else {
+            return s;
+        };
+        let mut parts = rhs.split_whitespace();
+        let is_pager = match parts.next() {
+            Some("cat") => parts.next().is_none(),
+            Some("tail" | "head") => {
+                match (parts.next(), parts.next()) {
+                    (Some("-n"), Some(n)) => {
+                        parts.next().is_none()
+                            && !n.is_empty()
+                            && n.bytes().all(|b| b.is_ascii_digit())
+                    }
+                    (Some(flag), None) => {
+                        let d = flag.strip_prefix('-').unwrap_or("");
+                        !d.is_empty()
+                            && d.bytes().all(|b| b.is_ascii_digit())
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        };
+        if is_pager {
+            s = lhs.trim_end();
+        } else {
+            return s;
+        }
+    }
 }
 
 pub fn cmd_hash(raw: &str) -> String {
@@ -192,8 +234,16 @@ fn cmd_ok_block_matches(want: &str, evidence: &str) -> bool {
             if trimmed.starts_with("Status:") {
                 // A command counts as executed ONLY on a clean exit. A
                 // non-zero status must never satisfy the condition.
-                if status_line_ok(trimmed) && cmd_hash(strip_workspace_cd_prefix(buf)) == want {
-                    return true;
+                if status_line_ok(trimmed) {
+                    let no_cd = strip_workspace_cd_prefix(buf);
+                    let stripped = strip_trailing_display_pipe(
+                        no_cd,
+                    );
+                    if cmd_hash(no_cd) == want
+                        || cmd_hash(stripped) == want
+                    {
+                        return true;
+                    }
                 }
                 capture = None;
             } else if trimmed.starts_with('[') && trimmed.contains(']') {
@@ -233,6 +283,17 @@ mod tests {
         let cmd = "python3 -c 'print(1)'";
         let marker = cmd_hash_marker(cmd);
         assert!(command_condition_met(cmd, &marker));
+    }
+
+    #[test]
+    fn pager_pipe_and_stderr_satisfy_required_command() {
+        let req = "cd repo && python -m pytest tests/t.py -v";
+        let ev = concat!(
+            "[CMD_OK] Command: cd repo && ",
+            "python -m pytest tests/t.py -v 2>&1 | tail -30\n",
+            "Status: exit status: 0\n",
+        );
+        assert!(command_condition_met(req, ev));
     }
 
     /// The deadlock scenario: the [CMD_OK] block is in evidence from an
