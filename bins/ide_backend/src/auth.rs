@@ -19,13 +19,41 @@ pub struct LoginRequest {
     pub password: String,
 }
 
-pub async fn login_handler(Json(payload): Json<LoginRequest>) -> impl IntoResponse {
-    let secret = std::env::var("NEXUS_AUTH_KEY").unwrap_or_default();
-    if payload.password == secret {
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    let max_len = a.len().max(b.len());
+    let mut diff = a.len() ^ b.len();
+    for i in 0..max_len {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        diff |= usize::from(x ^ y);
+    }
+    diff == 0
+}
+
+fn verify_against_secret(password: &str, secret: &str) -> bool {
+    if secret.len() < MIN_KEY_BYTES {
+        return false;
+    }
+    ct_eq(password.as_bytes(), secret.as_bytes())
+}
+
+pub async fn login_handler(
+    Json(payload): Json<LoginRequest>,
+) -> impl IntoResponse {
+    let Ok(secret) = load_key() else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "AUTH_NOT_CONFIGURED" })),
+        )
+            .into_response();
+    };
+    if verify_against_secret(&payload.password, &secret) {
         match issue_sovereign_token() {
-            Ok(token) => {
-                (StatusCode::OK, Json(serde_json::json!({ "token": token }))).into_response()
-            }
+            Ok(token) => (
+                StatusCode::OK,
+                Json(serde_json::json!({ "token": token })),
+            )
+                .into_response(),
             Err(_) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": "TOKEN_GEN_FAIL" })),
@@ -104,5 +132,19 @@ pub fn verify_token_detailed(token: &str) -> Result<TokenVerdict> {
             jsonwebtoken::errors::ErrorKind::ExpiredSignature => Ok(TokenVerdict::Expired),
             _ => Ok(TokenVerdict::InvalidSignature),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_rejects_short_empty_and_mismatch() {
+        let valid = "a".repeat(MIN_KEY_BYTES);
+        assert!(verify_against_secret(&valid, &valid));
+        assert!(!verify_against_secret("", ""));
+        assert!(!verify_against_secret("short", "short"));
+        assert!(!verify_against_secret("wrong", &valid));
     }
 }

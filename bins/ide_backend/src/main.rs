@@ -361,7 +361,7 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
-    tracing::info!(">> Core Subsystems online. Binding Axum API Gateway to 0.0.0.0:3000...");
+    tracing::info!(">> Core Subsystems online. Starting API gateway...");
     server::start_server(state, shutdown_rx).await;
 
     // Also signal workers if the server returns because of an internal error.

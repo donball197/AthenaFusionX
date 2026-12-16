@@ -1,4 +1,4 @@
-use nexus_runtime_core::provider::{get_planner_models, resolve_provider};
+use nexus_runtime_core::provider::{get_planner_models, resolve_provider, AuthStyle};
 use serde::Deserialize;
 use serde_json::json;
 use std::error::Error;
@@ -81,17 +81,23 @@ impl DagPlanner {
                       }
                 }
 
-                let resp = match agent
+                let mut req = agent
                     .post(&resolved.endpoint)
-                    .set("Authorization", &format!("Bearer {}", resolved.api_key))
-                    .set("Content-Type", "application/json")
-                    .send_json(payload)
-                {
+                    .set("Content-Type", "application/json");
+                let (hdr, val) = auth_header(
+                    resolved.auth,
+                    &resolved.api_key,
+                );
+                req = req.set(hdr, &val);
+                let resp = match req.send_json(payload) {
                     Ok(r) => r,
                     Err(ureq::Error::Status(code, r)) => {
                         let body = r.into_string().unwrap_or_default();
-                        last_err =
-                            format!("{} HTTP {}: {}", model, code, &body[..body.len().min(200)]);
+                        let snippet = truncate_chars(&body, 200);
+                        last_err = format!(
+                            "{} HTTP {}: {}",
+                            model, code, snippet
+                        );
                         if !strip_params && (code == 400 || code == 422) {
                             strip_params = true;
                             continue;
@@ -135,5 +141,44 @@ impl DagPlanner {
         }
 
         Err(last_err.into())
+    }
+}
+
+fn auth_header(auth: AuthStyle, api_key: &str) -> (&'static str, String) {
+    match auth {
+        AuthStyle::Bearer => {
+            ("Authorization", format!("Bearer {}", api_key))
+        }
+        AuthStyle::GoogleApiKey => {
+            ("x-goog-api-key", api_key.to_string())
+        }
+    }
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    s.chars().take(max_chars).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auth_header_dispatches_google_and_bearer() {
+        assert_eq!(
+            auth_header(AuthStyle::GoogleApiKey, "gk"),
+            ("x-goog-api-key", "gk".to_string())
+        );
+        assert_eq!(
+            auth_header(AuthStyle::Bearer, "bk"),
+            ("Authorization", "Bearer bk".to_string())
+        );
+    }
+
+    #[test]
+    fn truncate_chars_is_utf8_safe() {
+        let s = "🚀".repeat(250);
+        let out = truncate_chars(&s, 200);
+        assert_eq!(out.chars().count(), 200);
     }
 }

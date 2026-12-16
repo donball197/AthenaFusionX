@@ -6,8 +6,25 @@
 use serde::{Deserialize, Serialize};
 
 /// Bearer token guard: returns true if the Authorization header matches.
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    let max_len = a.len().max(b.len());
+    let mut diff = a.len() ^ b.len();
+    for i in 0..max_len {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        diff |= usize::from(x ^ y);
+    }
+    diff == 0
+}
+
 pub fn check_bearer(auth_header: &str, expected_token: &str) -> bool {
-    auth_header.strip_prefix("Bearer ").map(|t| t.trim() == expected_token).unwrap_or(false)
+    if expected_token.is_empty() {
+        return false;
+    }
+    auth_header
+        .strip_prefix("Bearer ")
+        .map(|t| ct_eq(t.trim().as_bytes(), expected_token.as_bytes()))
+        .unwrap_or(false)
 }
 
 /// Summary of a hold for list views.
@@ -62,6 +79,8 @@ mod tests {
         assert!(!check_bearer("Basic abc", "secret123"));
         assert!(!check_bearer("", "secret123"));
         assert!(!check_bearer("secret123", "secret123"));
+        assert!(!check_bearer("Bearer ", ""));
+        assert!(!check_bearer("Bearer secret123", ""));
     }
 
     #[test]
