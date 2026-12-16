@@ -102,48 +102,6 @@ impl ExecutiveCortex {
         }
     }
 
-    pub async fn evaluate_belief_state(
-        &self,
-        belief_id: uuid::Uuid,
-        confidence: f32,
-    ) -> anyhow::Result<crate::belief_policy::BeliefDecision> {
-        let decision = crate::belief_policy::BeliefDecisionPolicy::evaluate(belief_id, confidence);
-
-        self.memory.store_belief_decision(decision.clone()).await?;
-
-        Ok(decision)
-    }
-
-    pub async fn apply_belief_decision(
-        &mut self,
-        goal_id: uuid::Uuid,
-        decision: crate::belief_policy::BeliefDecision,
-    ) -> anyhow::Result<crate::goal_adaptation::GoalAdaptationDecision> {
-        let adaptation = crate::goal_adaptation::GoalAdaptationEngine::from_belief_action(
-            goal_id,
-            decision.action,
-        );
-
-        match adaptation.action {
-            crate::goal_adaptation::GoalAdaptationAction::PauseGoal => {
-                if let Some(goal) = self.goals.get_mut(&goal_id) {
-                    goal.status = ExecutiveGoalStatus::Suspended;
-                }
-            }
-
-            crate::goal_adaptation::GoalAdaptationAction::TerminateGoal => {
-                if let Some(goal) = self.goals.get_mut(&goal_id) {
-                    goal.status = ExecutiveGoalStatus::Abandoned;
-                }
-            }
-
-            _ => {}
-        }
-
-        self.memory.store_goal_adaptation(adaptation.clone()).await?;
-
-        Ok(adaptation)
-    }
 
     async fn handle_command(&mut self, cmd: ExecutiveCommand) {
         match cmd {
@@ -184,9 +142,6 @@ impl ExecutiveCortex {
     }
 }
 
-pub fn evaluate_causal_memory(memories: Vec<crate::causal_recall::CausalRecall>) -> Vec<String> {
-    memories.iter().map(|m| m.recommendation()).collect()
-}
 
 // v1.9 hard evidence gate:
 // Before marking a GoalNode / strategy as Proven, call:
