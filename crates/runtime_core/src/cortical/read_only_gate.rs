@@ -1131,3 +1131,14 @@ mod report_write_exemption_tests {
         assert!(!is_required_report_write(&w("report.rs"), &rs));
     }
 }
+
+
+#[cfg(test)]
+mod heredoc_gate_tests {
+    use super::*;
+
+    #[test]
+    fn heredoc_redirect_write_is_not_read_only() {
+        assert!(!is_read_only_safe_command("cat <<EOF > mission_02_x.md\nbody\nEOF"));
+    }
+}

@@ -192,8 +192,15 @@ impl CorticalLoop {
             );
         }
 
-        let evidence_history =
-            crate::cortical::util::compress_context(&session.collect_evidence(h_id), 150000);
+        let raw_ev = session.collect_evidence(h_id);
+        let evidence_history = if raw_ev.chars().count() <= 150_000 {
+            raw_ev
+        } else {
+            crate::epistemic_engine::EpistemicEngine::
+                compress_preserving_reads_budget_cap(
+                    &raw_ev, 16_000, 24_000, 190_000, 55_000,
+                )
+        };
 
         // Phase-aware mandate:
         //
@@ -2662,7 +2669,8 @@ impl CorticalLoop {
         // genuinely output-limited model can still terminate.
         if let Some(AgentAction::WriteFile { path, content, .. }) = actions.first_mut() {
             let deliverable = path.ends_with(".md") || path.ends_with(".txt");
-            if deliverable {
+            let allowed_deliverable = is_allowed_deliverable_target(session, path);
+            if deliverable && allowed_deliverable {
                 let mut contract_defects =
                     deliverable_contract_defects(&session.contract.objective, content);
                 let semantic = crate::completion_engine::requires_semantic_verification(
@@ -2727,8 +2735,9 @@ impl CorticalLoop {
                     }
                 }
 
+                let max_rejects = if incomplete || tiny { 3 } else { 5 };
                 if let Some(AgentAction::WriteFile { path, content, .. }) = actions.first() {
-                    if (incomplete || tiny || missing_contract) && prior < 3 {
+                    if (incomplete || tiny || missing_contract) && prior < max_rejects {
                         let mut reasons: Vec<String> = Vec::new();
                         if unclosed_fence {
                             reasons.push("ends inside an unclosed ``` code fence".to_string());
@@ -2950,6 +2959,23 @@ impl CorticalLoop {
             }
         }
 
+        // Contract-first recon: the forced target is authoritative. Do not let the
+        // strategist substitute another path/query.
+        if let Some((fpath, fquery)) =
+            crate::action_gate::forced_search_from_evidence(&session.local_evidence)
+        {
+            let ftarget = format!("{}:{}", fpath, fquery);
+            if !crate::evidence_markers::search_checked_satisfied(&session.local_evidence, &ftarget) {
+                if let Some(AgentAction::SearchCode { path, query, .. }) = actions.first_mut() {
+                    if path.trim() != fpath || !query.trim().eq_ignore_ascii_case(&fquery) {
+                        self.log(format!("[CORTEX] Rewriting search_code to forced target {}", ftarget));
+                        *path = fpath;
+                        *query = fquery;
+                    }
+                }
+            }
+        }
+
         // Compatibility is checked against the strategy the model was
         // actually asked to execute. When write_phase_ready forced a
         // write_file strategy, active_strategy differs from h_content;
@@ -3073,6 +3099,12 @@ impl CorticalLoop {
                     }
                     _ => false,
                 };
+            let citation_verify_recon_ok = is_citation_verify_recon_action(
+                &active_strategy,
+                verify_read_locked,
+                session,
+                first_action,
+            );
             let dir_child_read_ok = is_dir_child_read(&active_strategy, first_action);
             // Multi-file audit nodes: allow read of another path when the pinned
             // strategy is also a read_* action (coverage ledger + critic still apply).
@@ -3271,6 +3303,7 @@ impl CorticalLoop {
                     || stalled_patch_target
                     || (!advances_unmet
                         && !veto_recon_ok
+                        && !citation_verify_recon_ok
                         && !veto_pivot_ok
                         && !dir_child_read_ok
                         && !mandatory_pivot_ok
@@ -3810,44 +3843,10 @@ impl CorticalLoop {
             return None;
         }
 
-        let evidence: String = {
-            let mut prioritized = String::new();
-            let mut in_keep_block = false;
-            for line in session.local_evidence.lines() {
-                let ts = line.trim_start();
-                if ts.starts_with("[CMD_OK]")
-                    || ts.starts_with("[READ_OK]")
-                    || ts.starts_with("[READ_CHUNK_OK]")
-                    || ts.starts_with("[SEARCH_CODE_OK]")
-                    || ts.starts_with("[SEARCH_CHECKED_OK]")
-                    || ts.starts_with("[DAG LINEAGE")
-                    || ts.starts_with("[CONFORMANCE_FILE_SLICE]")
-                {
-                    in_keep_block = true;
-                } else if !ts.starts_with("[CMD_HASH]")
-                    && ts.starts_with('[')
-                    && ts.find(']').is_some_and(|idx| {
-                        idx >= 3
-                            && ts[1..idx].chars().all(|c| {
-                                c.is_ascii_uppercase()
-                                    || c.is_ascii_digit()
-                                    || matches!(c, '_' | ' ' | '-')
-                            })
-                    })
-                {
-                    in_keep_block = false;
-                }
-                if in_keep_block {
-                    prioritized.push_str(line);
-                    prioritized.push('\n');
-                }
-            }
-            if prioritized.trim().is_empty() {
-                session.local_evidence.chars().take(120_000).collect()
-            } else {
-                prioritized.chars().take(130_000).collect()
-            }
-        };
+        let evidence = format_deliverable_evidence(
+            &session.local_evidence,
+            450_000,
+        );
 
         let mut feedback = if first_defects.is_empty() {
             String::new()
@@ -3866,6 +3865,7 @@ impl CorticalLoop {
                  - Output ONLY the file body itself starting with the first heading/line.\n\
                  - Use REAL multi-line newlines (NEVER collapse onto one line and NEVER emit `#n`).\n\
                  - Include EVERY required section and exact terminator requested in OBJECTIVE.\n\
+                 - For every `file:line` citation, use the exact `L<number>:` line number shown in EVIDENCE.\n\
                  - Cite ONLY facts, numbers, paths, and outputs physically present in EVIDENCE.\n\n\
                  OBJECTIVE:\n{obj}\n\n{feedback}\nEVIDENCE:\n{evidence}\n",
                 path = path,
@@ -3926,6 +3926,124 @@ impl CorticalLoop {
         }
         None
     }
+}
+
+fn is_deliverable_keep_header(ts: &str) -> bool {
+    ts.starts_with("[CMD_OK]")
+        || ts.starts_with("[READ_OK]")
+        || ts.starts_with("[READ_CHUNK_OK]")
+        || ts.starts_with("[SEARCH_CODE_OK]")
+        || ts.starts_with("[SEARCH_CHECKED_OK]")
+        || ts.starts_with("[DAG LINEAGE")
+        || ts.starts_with("[CONFORMANCE_FILE_SLICE]")
+}
+
+fn is_deliverable_stop_marker(ts: &str) -> bool {
+    !ts.starts_with("[CMD_HASH]")
+        && ts.starts_with('[')
+        && ts.find(']').is_some_and(|idx| {
+            idx >= 3
+                && ts[1..idx].chars().all(|c| {
+                    c.is_ascii_uppercase()
+                        || c.is_ascii_digit()
+                        || matches!(c, '_' | ' ' | '-')
+                })
+        })
+}
+
+fn parse_chunk_start_line(ts: &str) -> usize {
+    ts.split("| Lines ")
+        .nth(1)
+        .and_then(|rest| rest.split('-').next())
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .unwrap_or(1)
+}
+
+fn format_deliverable_evidence(raw: &str, max_chars: usize) -> String {
+    let mut blocks: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut in_keep = false;
+    let mut next_line: Option<usize> = None;
+    let mut pending_body = false;
+
+    for line in raw.lines() {
+        let ts = line.trim_start();
+        if is_deliverable_keep_header(ts) {
+            if in_keep && !cur.is_empty() {
+                blocks.push(std::mem::take(&mut cur));
+            }
+            in_keep = true;
+            next_line = None;
+            pending_body = ts.starts_with("[READ_OK]")
+                || ts.starts_with("[READ_CHUNK_OK]");
+            if ts.starts_with("[READ_CHUNK_OK]") {
+                next_line = Some(parse_chunk_start_line(ts));
+            } else if ts.starts_with("[READ_OK]") {
+                next_line = Some(1);
+            }
+            cur.push_str(line);
+            cur.push('\n');
+            continue;
+        }
+        if is_deliverable_stop_marker(ts) {
+            if in_keep && !cur.is_empty() {
+                blocks.push(std::mem::take(&mut cur));
+            }
+            in_keep = false;
+            next_line = None;
+            pending_body = false;
+            continue;
+        }
+        if !in_keep {
+            continue;
+        }
+        if pending_body {
+            cur.push_str(line);
+            cur.push('\n');
+            if ts == "FULL FILE CONTENT:" || ts == "CONTENT:" {
+                pending_body = false;
+            } else if ts == "DIRECTORY LISTING:" {
+                pending_body = false;
+                next_line = None;
+            }
+            continue;
+        }
+        if ts.starts_with("[CONTENT TRUNCATED")
+            || ts.starts_with("[INHERITED_EVIDENCE_BODY_")
+        {
+            next_line = None;
+        }
+        if let Some(n) = next_line {
+            cur.push_str(&format!("L{}: {}\n", n, line));
+            next_line = Some(n.saturating_add(1));
+        } else {
+            cur.push_str(line);
+            cur.push('\n');
+        }
+    }
+    if in_keep && !cur.is_empty() {
+        blocks.push(cur);
+    }
+    if blocks.is_empty() {
+        return raw.chars().take(120_000).collect();
+    }
+    let total: usize = blocks.iter().map(String::len).sum();
+    if total <= max_chars {
+        return blocks.concat();
+    }
+    let per_block = (max_chars / blocks.len().max(1)).max(2_000);
+    let mut out = String::with_capacity(max_chars.min(total));
+    for b in blocks {
+        if out.len() >= max_chars {
+            break;
+        }
+        let room = max_chars - out.len();
+        let cap = per_block.min(room);
+        for c in b.chars().take(cap) {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn strip_outer_markdown_fence(raw: &str) -> String {
@@ -6487,6 +6605,119 @@ mod veto_pivot_tests {
             confidence: 0.9,
         };
         assert!(!veto_mandated_pivot_ok(&write, &session));
+    }
+}
+
+pub(crate) fn is_allowed_deliverable_target(
+    session: &EpistemicSession,
+    path: &str,
+) -> bool {
+    !session.contract.read_only
+        || session
+            .contract
+            .required_artifact_paths
+            .iter()
+            .any(|a| crate::evidence_paths::paths_equivalent(&a.path, path))
+}
+
+pub(crate) fn is_citation_verify_recon_action(
+    active_strategy: &str,
+    verify_read_locked: bool,
+    session: &EpistemicSession,
+    action: &AgentAction,
+) -> bool {
+    if !active_strategy.starts_with("write_file:") || verify_read_locked {
+        return false;
+    }
+    let cleaned = strip_read_bodies_for_markers(&session.local_evidence);
+    let since = cleaned.rfind("[WRITE_OK]").unwrap_or(0);
+    let tail = &cleaned[since..];
+    let has_fb = tail.contains("[WRITE_TRUNCATION]") || tail.contains("[CRITIC_VETO]");
+    has_fb
+        && match action {
+            AgentAction::ReadFile { _thought_process: None, .. }
+            | AgentAction::ReadFileChunk { _thought_process: None, .. }
+            | AgentAction::ReadFunction { _thought_process: None, .. }
+            | AgentAction::SearchCode { _thought_process: None, .. } => true,
+            AgentAction::ExecuteCommand { _thought_process: None, command, .. } => {
+                let cmd = command.trim();
+                let lc = cmd.to_ascii_lowercase();
+                crate::cortical::read_only_gate::is_read_only_safe_command(cmd)
+                    && (lc.contains("grep ")
+                        || lc.starts_with("rg ")
+                        || lc.contains(" rg ")
+                        || lc.starts_with("nl ")
+                        || lc.starts_with("sed -n"))
+            }
+            _ => false,
+        }
+}
+
+#[cfg(test)]
+mod citation_recovery_tests {
+    use super::{is_allowed_deliverable_target, is_citation_verify_recon_action};
+    use crate::agent_protocol::AgentAction;
+    use crate::cognition::epistemic_session::EpistemicSession;
+
+    #[test]
+    fn readonly_blocks_unlisted_deliverable_allows_declared() {
+        let mut ro = EpistemicSession::new("Read-only audit of src/lib.rs");
+        ro.contract.read_only = true;
+        assert!(ro.contract.required_artifact_paths.is_empty());
+        assert!(!is_allowed_deliverable_target(&ro, "notes.md"));
+        let mut rep = EpistemicSession::new("Read src/lib.rs and write audit.md");
+        rep.contract.read_only = true;
+        assert!(is_allowed_deliverable_target(&rep, "audit.md"));
+        assert!(!is_allowed_deliverable_target(&rep, "other.md"));
+    }
+
+    #[test]
+    fn citation_verify_recon_tracks_write_feedback() {
+        let mut s = EpistemicSession::new("Read src/lib.rs and write audit.md");
+        let grep = AgentAction::ExecuteCommand {
+            _thought_process: None,
+            command: "grep -n fn src/lib.rs".into(),
+            reasoning: "line".into(),
+            confidence: 0.9,
+        };
+        let chunk = AgentAction::ReadFileChunk {
+            _thought_process: None,
+            path: "src/lib.rs".into(),
+            start_line: 1,
+            max_lines: 40,
+            reasoning: "check".into(),
+        };
+        let mutating = AgentAction::ExecuteCommand {
+            _thought_process: None,
+            command: "cat << 'EOF' > audit.md".into(),
+            reasoning: "bad".into(),
+            confidence: 0.9,
+        };
+        let write = AgentAction::WriteFile {
+            _thought_process: None,
+            path: "audit.md".into(),
+            content: "draft".into(),
+            reasoning: "w".into(),
+            confidence: 0.9,
+        };
+        assert!(!is_citation_verify_recon_action(
+            "write_file:audit.md", false, &s, &grep));
+        s.local_evidence.push_str("\n[WRITE_TRUNCATION] bad\n");
+        assert!(is_citation_verify_recon_action(
+            "write_file:audit.md", false, &s, &grep));
+        assert!(is_citation_verify_recon_action(
+            "write_file:audit.md", false, &s, &chunk));
+        assert!(!is_citation_verify_recon_action(
+            "write_file:audit.md", true, &s, &grep));
+        assert!(!is_citation_verify_recon_action(
+            "read_file:src/lib.rs", false, &s, &grep));
+        assert!(!is_citation_verify_recon_action(
+            "write_file:audit.md", false, &s, &mutating));
+        assert!(!is_citation_verify_recon_action(
+            "write_file:audit.md", false, &s, &write));
+        s.local_evidence.push_str("\n[WRITE_OK] audit.md\n");
+        assert!(!is_citation_verify_recon_action(
+            "write_file:audit.md", false, &s, &grep));
     }
 }
 

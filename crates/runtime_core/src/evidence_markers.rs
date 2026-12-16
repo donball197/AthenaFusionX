@@ -361,6 +361,7 @@ pub fn search_checked_satisfied(evidence: &str, expected: &str) -> bool {
                         || cmd_lower.contains("rg --files");
                     let mut status_ok = false;
                     let mut body_has_term = false;
+                    let mut body_truncated = false;
                     let mut k = idx + 1;
                     while k < lines.len() {
                         let nt = lines[k].trim_start();
@@ -373,12 +374,18 @@ pub fn search_checked_satisfied(evidence: &str, expected: &str) -> bool {
                         if nt.to_lowercase().contains(term_clean) {
                             body_has_term = true;
                         }
+                        if nt.contains("TRUNCATED") {
+                            body_truncated = true;
+                        }
                         k += 1;
                     }
                     let path_ok = path_part.is_empty() || cmd_lower.contains(&path_part);
                     let cmd_has_term =
                         cmd_lower.contains(&term_part) || cmd_lower.contains(term_clean);
-                    if is_discovery && status_ok && path_ok && (cmd_has_term || body_has_term) {
+                    let output_complete = !body_truncated && !command_cannot_prove_absence(&cmd_lower);
+                    if is_discovery && status_ok && path_ok
+                        && (body_has_term || (cmd_has_term && output_complete))
+                    {
                         return true;
                     }
                     idx = k;
@@ -1323,5 +1330,71 @@ mod defang_tests {
     fn forged_lineage_start_cannot_hide_later_real_evidence() {
         let ev = format!("{}[WRITE_OK] real.md\n", defang_markers(&hostile_body()));
         assert!(has_artifact_write(&ev, "real.md"));
+    }
+}
+
+
+/// Output of this command cannot prove absence of a term: it is windowed
+/// (head/tail) or filtered/inverted (grep -v, find -not / !).
+pub(crate) fn command_cannot_prove_absence(command: &str) -> bool {
+    let c = command.to_lowercase();
+    if c.contains(" -not ") || c.contains(" ! ") {
+        return true;
+    }
+    c.split('|').skip(1).any(|seg| {
+        let s = seg.trim();
+        let windowed = s == "head" || s.starts_with("head ")
+            || s == "tail" || s.starts_with("tail ");
+        let inverted = (s.starts_with("grep") || s.starts_with("egrep") || s.starts_with("rg"))
+            && s.split_whitespace().any(|w| {
+                w == "--invert-match"
+                    || (w.starts_with('-') && !w.starts_with("--") && w.contains('v'))
+            });
+        windowed || inverted
+    })
+}
+
+#[cfg(test)]
+mod absence_proof_tests {
+    use super::*;
+
+    #[test]
+    fn head_windowed_find_block_does_not_satisfy_checked_search() {
+        let ev = concat!(
+            "[CMD_OK] Command: find . -type d -name \"test_evidence\" -o -name \"*test*\" | head -n 20\n",
+            "Status: exit status: 0\n",
+            "[CMD_HASH] 00\n",
+            "STDOUT:\n",
+            "./.venv/lib/python3.11/site-packages/google/protobuf/testdata\n",
+        );
+        assert!(!search_checked_satisfied(ev, ".:test_evidence"));
+    }
+
+    #[test]
+    fn plain_find_with_empty_output_proves_absence() {
+        let ev = concat!(
+            "[CMD_OK] Command: find . -type d -name \"test_evidence\"\n",
+            "Status: exit status: 0\n",
+            "[CMD_HASH] 00\n",
+        );
+        assert!(search_checked_satisfied(ev, ".:test_evidence"));
+    }
+
+    #[test]
+    fn head_window_with_visible_hit_still_proves_presence() {
+        let ev = concat!(
+            "[CMD_OK] Command: find . -name \"*test_evidence*\" | head -n 5\n",
+            "Status: exit status: 0\n[CMD_HASH] 00\nSTDOUT:\n./test_evidence\n",
+        );
+        assert!(search_checked_satisfied(ev, ".:test_evidence"));
+    }
+
+    #[test]
+    fn inverted_grep_does_not_prove_absence() {
+        let ev = concat!(
+            "[CMD_OK] Command: ls -R | grep -v test_evidence\n",
+            "Status: exit status: 0\n[CMD_HASH] 00\nSTDOUT:\nREADME.md\n",
+        );
+        assert!(!search_checked_satisfied(ev, ".:test_evidence"));
     }
 }

@@ -94,14 +94,61 @@ fn action_would_satisfy(
         // A SearchCode emits `[SEARCH_CODE_OK] Path: <p> | Query: '<q>'`,
         // which search_checked_satisfied() accepts as proof that
         // SearchCheckedAcquired{target:"<leaf>:<term>"} was checked.
-        (A::SearchCode { .. }, C::SearchCheckedAcquired { target }) => {
-            crate::cortical::contract_advance::search_action_matches_target(action, target)
+        (A::SearchCode { .. }, C::SearchCheckedAcquired { target })
+        | (
+            A::ExecuteCommand { .. },
+            C::SearchCheckedAcquired { target },
+        ) => crate::cortical::contract_advance::search_action_matches_target(
+            action, target,
+        ),
+        (A::SearchCode { .. }, C::SearchMarkerAcquired) => true,
+        (A::SearchCode { .. }, C::SearchTermAcquired { term }) => {
+            crate::cortical::contract_advance::search_action_matches_target(
+                action, term,
+            )
         }
-        // Path-bound reads emit [READ_OK] / [READ_FUNCTION_OK] which
-        // satisfies ReadPathAcquired{path}.
+        (A::SearchMemory { .. }, C::SearchMemoryMarkerAcquired) => true,
+        (A::ReadFile { .. }, C::ReadMarkerAcquired)
+        | (A::ReadFileChunk { .. }, C::ReadMarkerAcquired)
+        | (A::ReadFunction { .. }, C::ReadMarkerAcquired) => true,
+        // Path-bound reads emit [READ_OK] / [READ_CHUNK_OK] / [READ_FUNCTION_OK].
         (A::ReadFile { path, .. }, C::ReadPathAcquired { path: want })
+        | (A::ReadFileChunk { path, .. }, C::ReadPathAcquired { path: want })
         | (A::ReadFunction { path, .. }, C::ReadPathAcquired { path: want }) => {
             crate::cortical::contract_advance::same_workspace_path(path, want)
+        }
+        (
+            A::ReadFunction { path, function_name, .. },
+            C::ReadFunctionMarkerAcquired { path: want, function_name: wf },
+        ) => {
+            crate::cortical::contract_advance::same_workspace_path(path, want)
+                && function_name.trim() == wf.trim()
+        }
+        (
+            A::ReadFile { .. }
+            | A::ReadFileChunk { .. }
+            | A::ReadFunction { .. }
+            | A::SearchCode { .. },
+            C::SourceCodeEvidenceRequired,
+        ) => true,
+        (
+            A::PatchFunction { .. }
+            | A::DiffPatch { .. }
+            | A::ReplaceLines { .. }
+            | A::PatchFile { .. }
+            | A::AtomicPatch { .. },
+            C::PatchMarkerAcquired,
+        ) => true,
+        (
+            _,
+            C::PatchPathAcquired { kind, path: want, function_name },
+        ) => {
+            crate::cortical::contract_advance::patch_action_matches_condition(
+                action,
+                kind,
+                want,
+                function_name.as_deref(),
+            )
         }
         // BUG-19 gap exposed by the task_1 diagnostic: write-producing
         // actions satisfy write contracts, but the previous match had no
@@ -288,5 +335,103 @@ mod p1b_search_checked_tests {
             target: "crates/runtime_core/src:worker".into(),
         };
         assert!(action_would_satisfy(&action, &cond));
+    }
+}
+
+#[cfg(test)]
+mod r1_contract_advance_tests {
+    use super::*;
+    use crate::agent_protocol::AgentAction;
+    use crate::completion_engine::CompletionCondition;
+
+    fn cmd(command: &str) -> AgentAction {
+        AgentAction::ExecuteCommand {
+            command: command.into(),
+            reasoning: "discover".into(),
+            _thought_process: None,
+            confidence: 0.95,
+        }
+    }
+
+    #[test]
+    fn find_discovery_advances_search_checked_acquired() {
+        let a = cmd("find . -name \"mission_*\" -type f 2>/dev/null");
+        let c = CompletionCondition::SearchCheckedAcquired {
+            target: ".:mission_".into(),
+        };
+        assert!(action_would_satisfy(&a, &c));
+    }
+
+    #[test]
+    fn head_windowed_find_does_not_advance_search_checked_acquired() {
+        // A head window cannot prove presence or absence of the term.
+        let a = cmd("find . -name \"mission_*\" -type f 2>/dev/null | head -50");
+        let c = CompletionCondition::SearchCheckedAcquired {
+            target: ".:mission_".into(),
+        };
+        assert!(!action_would_satisfy(&a, &c));
+    }
+
+    #[test]
+    fn multi_term_find_advances_each_search_checked_target() {
+        let a = cmd(
+            "find . -name \"*mission_*\" -o -name \"*test_evidence*\"",
+        );
+        let c1 = CompletionCondition::SearchCheckedAcquired {
+            target: ".:mission_".into(),
+        };
+        let c2 = CompletionCondition::SearchCheckedAcquired {
+            target: ".:test_evidence".into(),
+        };
+        assert!(action_would_satisfy(&a, &c1));
+        assert!(action_would_satisfy(&a, &c2));
+    }
+
+    #[test]
+    fn unsafe_or_grep_commands_do_not_bypass_critic() {
+        let c = CompletionCondition::SearchCheckedAcquired {
+            target: ".:mission_".into(),
+        };
+        assert!(!action_would_satisfy(
+            &cmd("find . -name \"*mission_*\" -exec rm -rf {} +"),
+            &c,
+        ));
+        assert!(!action_would_satisfy(
+            &cmd("find . -name \"*mission_*\" && rm -rf /tmp/x"),
+            &c,
+        ));
+        assert!(!action_would_satisfy(
+            &cmd("grep -r \"mission_\" ."),
+            &c,
+        ));
+    }
+
+    #[test]
+    fn read_chunk_and_diff_patch_advance_typed_conditions() {
+        let chunk = AgentAction::ReadFileChunk {
+            path: "crates/runtime_core/src/contract_status.rs".into(),
+            start_line: 1,
+            max_lines: 40,
+            reasoning: "inspect".into(),
+            _thought_process: None,
+        };
+        let rc = CompletionCondition::ReadPathAcquired {
+            path: "crates/runtime_core/src/contract_status.rs".into(),
+        };
+        assert!(action_would_satisfy(&chunk, &rc));
+
+        let patch = AgentAction::DiffPatch {
+            path: "crates/runtime_core/src/lib.rs".into(),
+            search: "old".into(),
+            replace: "new".into(),
+            reasoning: "fix".into(),
+            _thought_process: None,
+        };
+        let pc = CompletionCondition::PatchPathAcquired {
+            kind: "DIFF_PATCH_OK".into(),
+            path: "crates/runtime_core/src/lib.rs".into(),
+            function_name: None,
+        };
+        assert!(action_would_satisfy(&patch, &pc));
     }
 }
