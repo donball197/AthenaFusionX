@@ -417,6 +417,31 @@ impl CorticalLoop {
                     ));
                     return Ok(CortexState::Strategize);
                 }
+                let conflicts = crate::cortical::halt_claims::write_report_claim_conflicts(
+                    path,
+                    content,
+                    &session.local_evidence,
+                );
+                if !conflicts.is_empty() {
+                    let msg = conflicts.join(" | ");
+                    self.log(format!(
+                        ">> [CONTENT CONSISTENCY GATE] Rejecting report `{}`: claim conflicts with evidence: {}",
+                        path, msg
+                    ));
+                    session.last_critic_rejected_actions = Some(
+                        actions
+                            .iter()
+                            .map(crate::cortical::action_identity::action_key)
+                            .collect::<Vec<_>>(),
+                    );
+                    session.last_critic_rejected_at_evidence_len =
+                        Some(session.local_evidence.len());
+                    session.local_evidence.push_str(&format!(
+                        "\n[CRITIC_VETO] CONTENT CONSISTENCY GATE: report `{}` conflicts with source evidence: {}. Revise the claim to match the source, cite and reconcile the existing tests, or report NO_DEFECT with the ruled-out candidates. [CRITIC_VETO_ACTION] Do not repeat the conflicting claim.\n",
+                        path, msg
+                    ));
+                    return Ok(CortexState::Strategize);
+                }
             }
         }
 

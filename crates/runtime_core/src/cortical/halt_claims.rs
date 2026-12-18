@@ -1770,3 +1770,151 @@ mod code_span_diversity_tests {
         assert!(unsupported_absence_symbols(report, "", "").is_empty());
     }
 }
+
+// ---- Claim-vs-source conflict checks for report artifacts ----
+fn claim_ticked_idents(s: &str) -> Vec<String> {
+    s.split('`')
+        .enumerate()
+        .filter(|(i, _)| i % 2 == 1)
+        .filter_map(|(_, p)| {
+            let last = p.rsplit("::").next().unwrap_or(p);
+            let ok = last.len() >= 4
+                && last.contains('_')
+                && last.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            if ok { Some(last.to_string()) } else { None }
+        })
+        .collect()
+}
+
+fn claim_extract_tests(evidence: &str) -> Vec<(String, String)> {
+    let lines: Vec<&str> = evidence.lines().collect();
+    let mut tests = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if lines[i].trim() == "#[test]" {
+            let mut j = i + 1;
+            while j < lines.len() && j < i + 4 {
+                if let Some(rest) = lines[j].trim_start().strip_prefix("fn ") {
+                    let name: String = rest
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect();
+                    let mut body = String::new();
+                    let mut k = j;
+                    while k < lines.len() && k < j + 40 && !(k > j && lines[k].trim() == "#[test]") {
+                        body.push_str(lines[k]);
+                        body.push('\n');
+                        k += 1;
+                    }
+                    if !name.is_empty() {
+                        tests.push((name, body));
+                    }
+                    break;
+                }
+                j += 1;
+            }
+        }
+        i += 1;
+    }
+    tests
+}
+
+/// Conflicts between a report's claims and the source evidence:
+/// (a) root-cause symbol is exercised by an existing test the report never cites;
+/// (b) report says a field is never stored/set, but evidence assigns it.
+pub fn write_report_claim_conflicts(path: &str, content: &str, evidence: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if !is_report_artifact(path) {
+        return out;
+    }
+
+    // (a) test contradiction
+    let root_end = content
+        .find("\n2.")
+        .or_else(|| content.find("\n## 2"))
+        .or_else(|| content.find("\n2)"));
+    let root: String = match root_end {
+        Some(e) => content[..e].to_string(),
+        None => content.chars().take(1500).collect(),
+    };
+    let tests = claim_extract_tests(evidence);
+    for ident in claim_ticked_idents(&root) {
+        for (name, body) in &tests {
+            let hit = name.contains(&ident) || body.contains(&format!("{}(", ident));
+            if hit && !content.contains(name.as_str()) {
+                let msg = format!(
+                    "root-cause symbol `{}` is exercised by existing test `{}` which the report does not cite",
+                    ident, name
+                );
+                if !out.contains(&msg) {
+                    out.push(msg);
+                }
+            }
+        }
+    }
+
+    // (b) never-stored claims vs assignments in source
+    const PHRASES: [&str; 14] = [
+        "never stored", "not stored", "never stores", "does not store", "doesn't store",
+        "fails to store", "never persisted", "not persisted", "never captured",
+        "fails to capture", "never propagated", "not propagated", "never set", "never updated",
+    ];
+    for line in content.lines() {
+        let low = line.to_lowercase();
+        if !PHRASES.iter().any(|p| low.contains(p)) {
+            continue;
+        }
+        for ident in claim_ticked_idents(line) {
+            let needle = format!(".{} = ", ident);
+            if let Some(src) = evidence
+                .lines()
+                .find(|l| l.contains(&needle) && l.trim_end().ends_with(';'))
+            {
+                let snippet: String = src.trim().chars().take(100).collect();
+                let msg = format!(
+                    "report claims `{}` is never stored/set, but source assigns it: `{}`",
+                    ident, snippet
+                );
+                if !out.contains(&msg) {
+                    out.push(msg);
+                }
+            }
+        }
+    }
+    out.truncate(3);
+    out
+}
+
+#[cfg(test)]
+mod claim_conflict_tests {
+    use super::write_report_claim_conflicts;
+
+    const P: &str = "mission_05_reliability_defect.md";
+    const TEST_SRC: &str = "    #[test]\n    fn run_step_stops_tick_on_first_failure() {\n        let n = exec.run_step_with(|id| Err(id.to_string())).unwrap();\n    }\n";
+
+    #[test]
+    fn flags_uncited_existing_test() {
+        let r = "1. Root cause\n`run_step_with` returns early.\n\n2. Evidence\nx\n";
+        assert!(!write_report_claim_conflicts(P, r, TEST_SRC).is_empty());
+    }
+
+    #[test]
+    fn allows_report_that_cites_the_test() {
+        let r = "1. Root cause\n`run_step_with` returns early; see `run_step_stops_tick_on_first_failure`.\n\n2. Evidence\nx\n";
+        assert!(write_report_claim_conflicts(P, r, TEST_SRC).is_empty());
+    }
+
+    #[test]
+    fn flags_never_stored_when_source_assigns() {
+        let ev = "            node.result_evidence = output;\n";
+        let r = "1. Root cause\nThe code never stores `result_evidence` on failure.\n\n2. Evidence\nx\n";
+        let c = write_report_claim_conflicts(P, r, ev);
+        assert!(c.iter().any(|m| m.contains("result_evidence")));
+    }
+
+    #[test]
+    fn no_conflict_without_assignment() {
+        let r = "1. Root cause\nThe code never stores `result_evidence` on failure.\n\n2. Evidence\nx\n";
+        assert!(write_report_claim_conflicts(P, r, "").is_empty());
+    }
+}
