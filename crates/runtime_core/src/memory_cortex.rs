@@ -54,18 +54,20 @@ impl MemoryCortex {
         current: &nexus_substrate::episode::EpisodeContext,
         policy: nexus_substrate::taint::FlowPolicy,
     ) -> anyhow::Result<crate::memory_recall::RecallResult> {
-        let admitted =
-            self.palace.semantic_search_scoped(embedding, limit, scope, current, policy).await?;
+        let admitted = self
+            .palace
+            .hybrid_search_scoped(context, embedding, limit, scope, current, policy)
+            .await?;
         let memories = admitted
             .into_iter()
-            .map(|m| crate::memory_types::CognitiveMemory {
+            .map(|(m, rrf)| crate::memory_types::CognitiveMemory {
                 id: uuid::Uuid::new_v4(),
                 kind: crate::memory_types::MemoryKind::Experience,
                 key: m.directive.clone(),
                 content: m.result.clone(),
                 source: m.origin.clone(),
-                confidence: 0.5,
-                importance: 0.5,
+                confidence: rrf,
+                importance: rrf,
                 created_at: m
                     .timestamp
                     .parse::<i64>()

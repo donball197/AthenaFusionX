@@ -652,31 +652,7 @@ impl CorticalLoop {
                         }
                     }
                 } else {
-                    // Cheap stub gate for non-Python source deliverables:
-                    // empty / near-empty / pure-TODO files must not satisfy WRITE_OK.
-                    let trimmed = content.trim();
-                    if trimmed.len() < 40 {
-                        defects.push(format!(
-                            "source deliverable too short ({} bytes); likely a stub",
-                            trimmed.len()
-                        ));
-                    }
-                    let lower = trimmed.to_ascii_lowercase();
-                    let todo_only = trimmed.lines().filter(|l| !l.trim().is_empty()).all(|l| {
-                        let t = l.trim().to_ascii_lowercase();
-                        t.starts_with("// todo")
-                            || t.starts_with("# todo")
-                            || t.starts_with("/* todo")
-                            || t == "pass"
-                            || t.starts_with("unimplemented!")
-                            || t.starts_with("todo!")
-                    });
-                    if todo_only && !trimmed.is_empty() {
-                        defects.push(
-                            "source deliverable is only TODO/unimplemented placeholders".into(),
-                        );
-                    }
-                    let _ = lower; // silence if unused on some editions
+                    defects.extend(non_python_deliverable_defects(&content));
                 }
                 if !defects.is_empty() {
                     failures.push(format!("`{}`: {}", p, defects.join("; ")));
@@ -769,11 +745,12 @@ impl CorticalLoop {
                 } else {
                     ""
                 };
-                let repair_guidance = if any_existing_multiline {
-                    "The file already exists on disk (see [CONFORMANCE_FILE_SLICE]). Fix the failing test by editing the assertion AND any setup lines in the enclosing function. If a prior edit on the same range was vetoed as duplicate, widen the range or target the setup region. For ImportError: replace the entire import block with only symbols that exist in the module source. For shape errors: read the module source for expected input dimensions. For assertion off-by-one: trace the exact index computation. Do NOT rewrite with `write_file` unless all surgical approaches failed. CRITICAL: Reference implementations MUST use the module's actual weights (e.g. module.gate_proj.weight) not torch.randn(). Only torch.manual_seed and module instantiation is allowed for setup."
-                } else {
-                    "Fix the existing file cleanly using surgical `diff_patch` or `replace_lines` edits (or `write_file` only if a full rewrite is simpler) so every requirement is met. CRITICAL: Reference implementations MUST use the module's actual weights (e.g. module.gate_proj.weight) not torch.randn(). Only torch.manual_seed and module instantiation is allowed for setup."
-                };
+                let repair_guidance =
+                    build_write_conformance_repair_guidance(
+                        &failures,
+                        &joined_failures,
+                        any_existing_multiline,
+                    );
                 let message = format!(
                     "[WRITE_CONFORMANCE_FAILED] The file was written but does not satisfy the mission: {}.{} {}",
                     joined_failures, inspect_hint, repair_guidance
@@ -2299,6 +2276,66 @@ fn extract_import_export_hints(details: &str, test_path: &str) -> Vec<String> {
     hints
 }
 
+fn non_python_deliverable_defects(content: &str) -> Vec<String> {
+    let mut defects = Vec::new();
+    let trimmed = content.trim();
+    if trimmed.len() < 8 {
+        defects.push(format!(
+            "source deliverable too short ({} bytes); likely a stub",
+            trimmed.len()
+        ));
+    }
+    let todo_only = trimmed
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .all(|l| {
+            let t = l.trim().to_ascii_lowercase();
+            t.starts_with("// todo")
+                || t.starts_with("# todo")
+                || t.starts_with("/* todo")
+                || t == "pass"
+                || t.starts_with("unimplemented!")
+                || t.starts_with("todo!")
+        });
+    if todo_only && !trimmed.is_empty() {
+        defects.push(
+            "source deliverable is only TODO/unimplemented placeholders".into(),
+        );
+    }
+    defects
+}
+
+fn build_write_conformance_repair_guidance(
+    failures: &[String],
+    joined_failures: &str,
+    any_existing_multiline: bool,
+) -> String {
+    let is_py_test = joined_failures.contains("pytest check failed:")
+        || failures.iter().any(|fail| {
+            let p = fail.split(':').next().unwrap_or("").trim().trim_matches('`');
+            crate::cortical::python_conformance::is_python_test_file(p)
+        });
+    let ref_rule = if is_py_test {
+        " CRITICAL: Reference implementations MUST use the module's actual weights (e.g. module.gate_proj.weight) not torch.randn(). Only torch.manual_seed and module instantiation is allowed for setup."
+    } else {
+        ""
+    };
+    if any_existing_multiline && is_py_test {
+        format!(
+            "The file already exists on disk (see [CONFORMANCE_FILE_SLICE]). Fix the failing test by editing the assertion AND any setup lines in the enclosing function. If a prior edit on the same range was vetoed as duplicate, widen the range or target the setup region. For ImportError: replace the entire import block with only symbols that exist in the module source. For shape errors: read the module source for expected input dimensions. For assertion off-by-one: trace the exact index computation. Do NOT rewrite with `write_file` unless all surgical approaches failed.{}",
+            ref_rule
+        )
+    } else if any_existing_multiline {
+        "The file already exists on disk (see [CONFORMANCE_FILE_SLICE]). Fix the reported defect cleanly using surgical `diff_patch`, `replace_lines`, or `patch_function` edits rather than an empty or placeholder rewrite."
+            .to_string()
+    } else {
+        format!(
+            "Fix the existing file cleanly using surgical `diff_patch` or `replace_lines` edits (or `write_file` only if a full rewrite is simpler) so every requirement is met.{}",
+            ref_rule
+        )
+    }
+}
+
 #[cfg(test)]
 mod conformance_context_enrichment_tests {
     use super::{
@@ -2463,6 +2500,28 @@ line4 = 4
         assert!(enriched.contains("# Module header & imports:"), "missing import header");
         assert!(enriched.contains("   2 | import torch"), "missing numbered import line");
         assert!(enriched.contains("def test_target():"), "missing failing test");
+    }
+
+    #[test]
+    fn non_python_stub_check_allows_minimal_rust_and_flags_stubs() {
+        assert!(super::non_python_deliverable_defects("fn a() -> i32 { 2 }").is_empty());
+        assert!(!super::non_python_deliverable_defects("").is_empty());
+        assert!(!super::non_python_deliverable_defects("todo!()").is_empty());
+    }
+
+    #[test]
+    fn repair_guidance_scopes_torch_rule_to_python_tests_only() {
+        let rs_fail = vec!["`pivot_test.rs`: bad".to_string()];
+        let rs_msg = super::build_write_conformance_repair_guidance(
+            &rs_fail, &rs_fail[0], false,
+        );
+        assert!(!rs_msg.contains("gate_proj"));
+        assert!(!rs_msg.contains("torch.randn"));
+        let py_fail = vec!["`tests/test_u.py`: pytest check failed: err".to_string()];
+        let py_msg = super::build_write_conformance_repair_guidance(
+            &py_fail, &py_fail[0], true,
+        );
+        assert!(py_msg.contains("gate_proj"));
     }
 }
 

@@ -21,8 +21,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import scout_coding as base
-import scout_coding_v4 as v4
-import scout_coding_v4_1 as v41
 
 GOOGLE_EP = (
     "https://generativelanguage.googleapis.com/"
@@ -71,6 +69,30 @@ def unpack_model(m):
     return p, mid, ep
 
 
+
+def response_content(obj):
+    if not isinstance(obj, dict):
+        return ""
+    choices = obj.get("choices") or []
+    if not choices or not isinstance(choices[0], dict):
+        return ""
+    message = choices[0].get("message") or {}
+    content = message.get("content", "")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                text = item.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+        return "\n".join(parts)
+    return ""
+
+
 def find_torch_python():
     cands = [
         ROOT / "glm-5.3-flash-from-scratch/.venv/bin/python3",
@@ -100,6 +122,18 @@ def payload_variants(provider, model_id, prompt, max_tok=4096):
         "temperature": 0.1,
     }
     if provider == "nvidia":
+        if model_id.lower() == "qwen/qwen4-35b-a3b":
+            return [
+                (
+                    "qwen_thinking_off",
+                    {
+                        **b,
+                        "chat_template_kwargs": {
+                            "enable_thinking": False
+                        },
+                    },
+                )
+            ]
         out = []
         if "glm-5" in model_id.lower():
             out.append((
@@ -140,7 +174,7 @@ def payload_variants(provider, model_id, prompt, max_tok=4096):
 
 def call_model(provider, model_id, endpoint, prompt, timeout=45,
                retries=1, start_idx=0, max_tok=4096):
-    key = v4.api_key(provider)
+    key = base.get_api_key(provider)
     hdrs = {
         "Content-Type": "application/json",
         "Authorization": f"Bearer {key}" if key else "",
@@ -158,7 +192,7 @@ def call_model(provider, model_id, endpoint, prompt, timeout=45,
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
                     obj = json.loads(resp.read().decode("utf-8"))
                 ms = int((time.time() - t0) * 1000)
-                raw = v4.response_content(obj) or ""
+                raw = response_content(obj) or ""
                 clean = base._strip_think_and_fences(raw)
                 return {
                     "status": "ok", "raw": raw, "clean": clean,
@@ -700,22 +734,34 @@ def main():
     ap.add_argument("--delay", type=float, default=1.0)
     args = ap.parse_args()
 
-    if hasattr(base, "load_env"):
-        base.load_env()
-    recs = v41.load_manifest()
-    raw_sel, _, _ = v41.select_models(recs)
-    pool = [unpack_model(m) for m in raw_sel]
-    by_id = {mid: (p, mid, ep) for p, mid, ep in pool}
+    # V4.1's manifest and selector are unavailable. Use the
+    # benchmark's explicitly declared TOP_MODELS shortlist instead.
+    by_id = {
+        mid: (
+            "nvidia" if "/" in mid else "google",
+            mid,
+            default_ep("nvidia" if "/" in mid else "google"),
+        )
+        for mid in TOP_MODELS
+    }
+
+    if args.all:
+        raise SystemExit(
+            "--all requires the missing V4.1 manifest; "
+            "use --models to specify candidates explicitly."
+        )
 
     if args.models:
-        cands = [by_id[m] if m in by_id else (
-            "nvidia" if "/" in m else "google", m,
-            default_ep("nvidia" if "/" in m else "google")
-        ) for m in args.models]
-    elif args.all:
-        cands = pool
+        cands = [
+            by_id.get(m, (
+                "nvidia" if "/" in m else "google",
+                m,
+                default_ep("nvidia" if "/" in m else "google"),
+            ))
+            for m in args.models
+        ]
     else:
-        cands = [by_id[m] for m in TOP_MODELS if m in by_id]
+        cands = [by_id[m] for m in TOP_MODELS]
 
     torch_py = find_torch_python()
     print(f"Models: {len(cands)} | torch_py: {torch_py or 'none'}")

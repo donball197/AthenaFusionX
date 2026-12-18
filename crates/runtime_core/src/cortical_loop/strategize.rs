@@ -310,11 +310,16 @@ impl CorticalLoop {
         } else {
             Vec::new()
         };
-        let write_phase_ready = Self::write_phase_ready(
-            &session.contract,
-            &unwritten_targets,
-            recon_ready_for_write || !has_recon_conditions,
-        ) && unread_source_refs.is_empty()
+        let command_only_objective = objective_requires_execute_command_only(
+            &session.contract.objective,
+        );
+        let write_phase_ready = !command_only_objective
+            && Self::write_phase_ready(
+                &session.contract,
+                &unwritten_targets,
+                recon_ready_for_write || !has_recon_conditions,
+            )
+            && unread_source_refs.is_empty()
             && (coverage_gaps_closed || pytest_inspect_pending || pytest_failure_unresolved);
 
         // DETERMINISTIC PHASE TRANSITION:
@@ -402,6 +407,12 @@ impl CorticalLoop {
                 s
             ));
             s
+        } else if command_only_objective && !unwritten_targets.is_empty() {
+            self.log(
+                "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m Objective restricts execution to execute_command; forcing `execute_command`."
+                    .to_string(),
+            );
+            "execute_command".to_string()
         } else if write_phase_ready && pytest_inspect_pending {
             let target_existing_multiline = unwritten_targets.first().is_some_and(|target| {
                 !target.ends_with(".md")
@@ -2198,6 +2209,7 @@ impl CorticalLoop {
                 .or_else(|| session.coverage.largest_gap())
                 .is_none()
             && !still_needs_read
+            && auto_verify_path.is_none()
         {
             self.log("\x1b[1;36m>> [CORTEX] Contract satisfied; automatically injecting Halt action.\x1b[0m".to_string());
             actions = vec![AgentAction::Halt {
@@ -3829,19 +3841,14 @@ impl CorticalLoop {
         first_defects: &[String],
         semantic: bool,
     ) -> Option<String> {
-        let mut models = Vec::new();
-        for env_key in ["NEXUS_PLANNER_MODEL", "NEXUS_PLANNER_CASCADE", "NEXUS_HEAVY_CASCADE"] {
+        let mut models = crate::model_config::get_heavy_models();
+        for env_key in ["NEXUS_HEAVY_CASCADE", "NEXUS_PLANNER_CASCADE", "NEXUS_PLANNER_MODEL"] {
             if let Ok(val) = std::env::var(env_key) {
                 for entry in val.split(',').map(str::trim).filter(|e| !e.is_empty()) {
                     if !models.iter().any(|m| m == entry) {
                         models.push(entry.to_string());
                     }
                 }
-            }
-        }
-        for m in crate::model_config::get_heavy_models() {
-            if !models.contains(&m) {
-                models.push(m);
             }
         }
         if models.is_empty() {
@@ -3869,8 +3876,9 @@ impl CorticalLoop {
                  OUTPUT RULES:\n\
                  - Output ONLY the file body itself starting with the first heading/line.\n\
                  - Use REAL multi-line newlines (NEVER collapse onto one line and NEVER emit `#n`).\n\
-                 - Include EVERY required section and exact terminator requested in OBJECTIVE.\n\
-                 - For every `file:line` citation, use the exact `L<number>:` line number shown in EVIDENCE.\n\
+                 - Include EVERY required section heading in exact order and the exact terminator requested in OBJECTIVE.\n\
+                 - For `file:line` citations, strip `L` and write `path/file.ext:<number>` from the `L<number>:` line in EVIDENCE.\n\
+                 - If OBJECTIVE asks to find a defect/bug/flaw, report the strongest verified defect with evidence and minimal diff (never claim code is robust unless OBJECTIVE explicitly defines a no-defect condition).\n\
                  - Cite ONLY facts, numbers, paths, and outputs physically present in EVIDENCE.\n\n\
                  OBJECTIVE:\n{obj}\n\n{feedback}\nEVIDENCE:\n{evidence}\n",
                 path = path,
@@ -3930,5 +3938,27 @@ impl CorticalLoop {
             );
         }
         None
+    }
+}
+
+fn objective_requires_execute_command_only(objective: &str) -> bool {
+    let lower = objective.to_ascii_lowercase();
+    lower.contains("only the execute_command")
+        || lower.contains("only execute_command")
+}
+
+#[cfg(test)]
+mod command_only_objective_tests {
+    #[test]
+    fn detects_execute_command_only_directives() {
+        assert!(super::objective_requires_execute_command_only(
+            "Using ONLY the execute_command tool, create pivot_test.rs"
+        ));
+        assert!(super::objective_requires_execute_command_only(
+            "Step 2: Using ONLY execute_command, use sed"
+        ));
+        assert!(!super::objective_requires_execute_command_only(
+            "Create Counter.svelte"
+        ));
     }
 }

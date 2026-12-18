@@ -727,6 +727,108 @@ impl EpistemicEngine {
         out.trim().to_string()
     }
 
+    /// Prefixes `[READ_OK]` / `[READ_CHUNK_OK]` body lines with `L<n>:`
+    /// for LLM prompts without altering stored session evidence.
+    pub(crate) fn number_read_bodies_for_prompt(evidence: &str) -> String {
+        let parse_chunk_start = |ts: &str| -> usize {
+            ts.split("| Lines ")
+                .nth(1)
+                .and_then(|rest| rest.split('-').next())
+                .and_then(|s| s.trim().parse::<usize>().ok())
+                .unwrap_or(1)
+        };
+        let is_stop = |t: &str| -> bool {
+            [
+                "[READ_OK]",
+                "[READ_CHUNK_OK]",
+                "[PROPOSITION]",
+                "[WRITE_OK]",
+                "[WRITE_ACCEPTED]",
+                "[CMD_OK]",
+                "[SEARCH_CODE_OK]",
+                "[SEARCH_CHECKED_OK]",
+                "[CONTENT TRUNCATED",
+                "[INHERITED_EVIDENCE_BODY_",
+                "[END_INHERITED",
+                "[HALT",
+                "[CRITIC_VETO]",
+                "[CONFORMANCE",
+                "ARTIFACT CONTENT (",
+                "[VERIFY_READ",
+                "[WRITE_TRUNCATION]",
+                "[PARSE_FAULT]",
+                "[END PINNED",
+                "[... ",
+                "... [",
+            ]
+            .iter()
+            .any(|p| t.starts_with(p))
+        };
+
+        let mut out = String::with_capacity(evidence.len() + 1024);
+        let mut pending = false;
+        let mut next_line: Option<usize> = None;
+        let mut first_body = false;
+
+        for line in evidence.lines() {
+            let ts = line.trim_start();
+            if ts.starts_with("[READ_CHUNK_OK]") {
+                pending = true;
+                next_line = Some(parse_chunk_start(ts));
+                out.push_str(line);
+                out.push('\n');
+                continue;
+            }
+            if ts.starts_with("[READ_OK]") {
+                pending = true;
+                next_line = Some(1);
+                out.push_str(line);
+                out.push('\n');
+                continue;
+            }
+            if pending {
+                out.push_str(line);
+                out.push('\n');
+                if ts == "FULL FILE CONTENT:" || ts == "CONTENT:" {
+                    pending = false;
+                    first_body = true;
+                } else if ts == "DIRECTORY LISTING:" || is_stop(ts) {
+                    pending = false;
+                    next_line = None;
+                }
+                continue;
+            }
+            if let Some(n) = next_line {
+                if is_stop(ts) {
+                    next_line = None;
+                    first_body = false;
+                    out.push_str(line);
+                    out.push('\n');
+                    continue;
+                }
+                if first_body {
+                    first_body = false;
+                    let prefix = format!("L{}: ", n);
+                    if line.starts_with(&prefix) {
+                        next_line = None;
+                        out.push_str(line);
+                        out.push('\n');
+                        continue;
+                    }
+                }
+                out.push_str(&format!("L{}: {}\n", n, line));
+                next_line = Some(n.saturating_add(1));
+            } else {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        if !evidence.ends_with('\n') && out.ends_with('\n') {
+            out.pop();
+        }
+        out
+    }
+
     pub(crate) fn compress_preserving_reads(evidence: &str, head: usize, tail: usize) -> String {
         Self::compress_preserving_reads_budget(evidence, head, tail, 100_000)
     }
@@ -781,7 +883,11 @@ impl EpistemicEngine {
             })
         };
 
-        let starts_pinned_region = |line: &str| starts_read_region(line) || starts_grep_cmd(line);
+        let starts_pinned_region = |line: &str| {
+            starts_read_region(line)
+                || starts_grep_cmd(line)
+                || line.trim_start().starts_with("ARTIFACT CONTENT (")
+        };
 
         let ends_region = |line: &str| {
             const ENDERS: &[&str] = &[
@@ -1511,7 +1617,7 @@ If deviation is necessary, explicitly state why in reasoning and choose the smal
 
 CRITICAL PATCH_FUNCTION RULE: When the selected STRATEGY begins with `patch_function:`, the emitted patch_function action MUST make a real, mission-compliant mutation. Do NOT return the existing function implementation unchanged merely because its computational behavior already matches part of the directive. Preserve the inherited function signature and satisfy ALL requirements in the ORIGINAL DIRECTIVE, including documentation, comments, cleanup, or other explicitly requested implementation changes. The `new_body` must contain the complete replacement function definition/body required by the native patch_function contract. If the existing implementation already computes the requested result, make the smallest legitimate change needed to satisfy the remaining mutation requirements rather than emitting a no-op.
 CRITICAL RULE 0: NATIVE TOOLS ONLY (read_file, read_function, read_file_chunk, execute_command, patch_function, write_file, replace_lines, diff_patch, search_code, search_memory, run_tests, synthesize_report, halt).
-CRITICAL RULE 1: If the EVIDENCE contains an exact file path outputted by a previous command, you MUST use that exact path.
+CRITICAL RULE 1: If the EVIDENCE contains an exact file path outputted by a previous command, you MUST use that exact path. Source lines in `[READ_OK]`/`[READ_CHUNK_OK]` appear with an `L<n>:` prefix; strip `L` and cite exact `path:<n>` line numbers from those prefixes (never guess line numbers).
 CRITICAL RULE 2: If EVIDENCE satisfies the strategy, declare HALT.
 CRITICAL RULE 3: There is NO downstream translator. Your proposal is parsed directly for a JSON action array -- natural-language-only descriptions of intent will NOT be executed and will waste a turn. You MUST end your response with a valid JSON array of action object(s) matching the ALLOWED ACTIONS schema (e.g. [{{"type": "read_file", "path": "...", "reasoning": "..."}}]). This applies to ALL actions, not just write_file/replace_lines/diff_patch.
 CRITICAL RULE 4: NATIVE WRITE PROTOCOL. For write_file, use ONLY the native
@@ -1537,7 +1643,7 @@ Do not expose or reproduce your internal reasoning or tool-protocol
 deliberation in any action argument. For write_file, the "content" argument
 must contain only the requested artifact. The native tool call is the
 authoritative action representation."#,
-            tool_ability_line, large_file_rules, mission, strategy, world_context, bounded_evidence
+            tool_ability_line, large_file_rules, mission, strategy, world_context, Self::number_read_bodies_for_prompt(&bounded_evidence)
         );
 
         let is_open_halt_strategy = strategy.starts_with("halt:");
@@ -1898,7 +2004,7 @@ ACTION TAKEN: {}
 EVIDENCE GATHERED:
 {}
 Does this evidence represent meaningful partial progress? CRITICAL ANTI-HALLUCINATION RULE: Evaluate ONLY the exact ACTION TAKEN and its EVIDENCE. Do NOT award points for unexecuted steps mentioned in the STRATEGY. FAILED ACTIONS MUST NEVER RECEIVE A POSITIVE MODIFIER. An OS/command failure (non-zero exit status, PATH_NOT_FOUND) is NEGATIVE evidence even if the failure provides useful diagnostic information. Diagnostic usefulness does not constitute task progress. Apply a negative modifier (e.g. -0.15 to -0.30).
-ELISION RULE: '[... EVIDENCE ELIDED FOR EVALUATOR ...]' is inserted ONLY by the evaluator prompt-budget harness and NEVER indicates a partial or truncated read by the agent. When ACTION TAKEN is read_file or read_file_chunk and EVIDENCE GATHERED begins with [READ_OK] or [READ_CHUNK_OK], score it as a complete physical read and NEVER penalize for '[... EVIDENCE ELIDED FOR EVALUATOR ...]'.
+ELISION RULE: '[... EVIDENCE ELIDED FOR EVALUATOR ...]' and '[... ACTION PAYLOAD ELIDED FOR EVALUATOR ...]' are inserted ONLY by the evaluator prompt-budget harness and NEVER indicate a partial read or truncated file write by the agent. When ACTION TAKEN is read_file or read_file_chunk and EVIDENCE GATHERED begins with [READ_OK] or [READ_CHUNK_OK], score it as a complete physical read and NEVER penalize for '[... EVIDENCE ELIDED FOR EVALUATOR ...]'. When EVIDENCE GATHERED begins with [WRITE_OK], [PATCH_FUNCTION_OK], [DIFF_PATCH_OK], or [REPLACE_LINES_OK] and ACTION TAKEN ends with '[... ACTION PAYLOAD ELIDED FOR EVALUATOR ...]', judge the write on the physical marker and NEVER claim the written file was truncated or demand missing prerequisite reads.
 NEGATIVE SPACE RULE: For read-only audits, surveys, or artifact checks, a clean [SEARCH_CODE_OK] returning 'No code matches found in specified path.' IS valid deterministic negative-space evidence and MUST receive a small positive modifier (0.05 to 0.15), NEVER negative. Only use 0.0 (never negative) if the objective explicitly requires finding existing target code to WRITE or UPDATE a file and came up empty.
 HALT RULE: If ACTION TAKEN is 'halt', ONLY give a positive modifier if the halt actually fulfills ALL parts of the STRATEGY/objective and EVIDENCE GATHERED proves every required check or artifact succeeded. NEVER give a positive modifier if the halt reasoning admits an unmet criterion, a gate refusal, a missing check, inability to verify, or placeholder text (such as "No top-level declarations matched") -- score those negative (-0.15 to -0.30). Note: '[... EVIDENCE ELIDED FOR EVALUATOR ...]' is a prompt-budget ellipsis inserted by the evaluator harness, NOT truncation of the agent's halt output -- never penalize for it.
 MUTATION RULE: A successful mutating command (write, patch, mv, rm, mkdir, synthesize_report, etc.) with [CMD_OK] and no stdout is genuine positive progress, not neutral reconnaissance -- do not score it 0.0 solely for lacking output.
@@ -1997,11 +2103,11 @@ EXCEPTION — HALT-ONLY SYNTHESIS: If ACTION TAKEN is a [HALT] and STRATEGY expl
 - For goal_satisfied, return true if the halt delivers substantive findings addressing the objective.
 - If the halt cites a symbol, file, or line that does not appear in the directive material it was given, reject it — that is fabrication, not synthesis.
 
-For a [HALT] action on a MUTATION contract (an objective requiring a specific named file to be written): treat a session [WRITE_OK] <path> marker as sufficient proof that the required artifact exists, provided <path> matches a required artifact in the contract (exact path, basename, or absolute-path suffix). Do NOT require the halt reasoning to re-embed the file content; the content was already validated at write time. Judge the halt's finding-level claims against session markers ([READ_OK], [SEARCH_*_OK], [CMD_OK], source quotes) as usual, and do NOT re-read files from disk. For absence claims ("no X exists", "no duplication found", "no orphaned files"), require a session [SEARCH_*_OK] or [CMD_OK] marker covering the relevant scope; without it the claim is unsupported, so reject the halt and name the missing search. Do not require the strategist to run the same search twice.
+For a [HALT] action on a MUTATION contract (an objective requiring a specific named file to be written): treat a session [WRITE_OK] <path> marker as sufficient proof that the required artifact exists, provided <path> matches a required artifact in the contract (exact path, basename, or absolute-path suffix). Do NOT require the halt reasoning to re-embed the file content, HOWEVER when `ARTIFACT CONTENT (<path>)` appears in EVIDENCE you MUST inspect it against STRATEGY and the [READ_OK] source files: return `goal_satisfied=false` and `independent_check_passed=false` if it omits required numbered sections, makes ANY causal or control-flow claim that contradicts [READ_OK] source code, attaches a named symbol to a `file:line` range that belongs to a different function in [READ_OK], or concludes code is robust/defect-free when STRATEGY asks to find a genuine defect (unless STRATEGY gives an explicit no-defect condition that is proven). Judge the halt's finding-level claims against session markers ([READ_OK], [SEARCH_*_OK], [CMD_OK], source quotes) as usual, and do NOT re-read files from disk. For absence claims ("no X exists", "no duplication found", "no orphaned files"), require a session [SEARCH_*_OK] or [CMD_OK] marker covering the relevant scope; without it the claim is unsupported, so reject the halt and name the missing search. Do not require the strategist to run the same search twice.
 Reply with a single JSON object and nothing else. The first character of your reply must be an opening curly brace.
 OUTPUT ONLY VALID JSON matching this schema:
 {{"rationale": "<reasoning and exact source quotes>", "goal_satisfied": true, "evidence_confidence": 0.9, "independent_check_passed": true}}"#,
-            strategy, truncated_action, truncated_evidence
+            strategy, truncated_action, Self::number_read_bodies_for_prompt(&truncated_evidence)
         );
 
         let payload = serde_json::json!({
@@ -2295,6 +2401,24 @@ NODE COMPLETION RULE: Every mandatory criterion must be physically evidenced."#;
         assert!(
             source.contains("[MODEL TRACE] -> attempt model="),
             "each cascade attempt must be logged for serving-model attribution"
+        );
+    }
+
+    #[test]
+    fn number_read_bodies_for_prompt_prefixes_reads_and_chunks() {
+        let raw = concat!(
+            "[READ_OK] a.rs\nFULL FILE CONTENT:\nuse std;\n\nfn f() {}\n",
+            "[PROPOSITION] a.rs\n",
+            "[READ_CHUNK_OK] File: b.rs | Lines 10-11 of 20\n",
+            "CONTENT:\nlet x = 1;\nlet y = 2;\n"
+        );
+        let numbered = EpistemicEngine::number_read_bodies_for_prompt(raw);
+        assert!(numbered.contains("L1: use std;\nL2: \nL3: fn f() {}"));
+        assert!(numbered.contains("L10: let x = 1;\nL11: let y = 2;"));
+        assert!(numbered.contains("[PROPOSITION] a.rs"));
+        assert_eq!(
+            EpistemicEngine::number_read_bodies_for_prompt(&numbered),
+            numbered
         );
     }
 

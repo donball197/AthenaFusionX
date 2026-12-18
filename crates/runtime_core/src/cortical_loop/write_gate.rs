@@ -61,9 +61,12 @@ pub(super) fn deliverable_truncation_flags(content: &str, semantic: bool) -> (bo
 fn is_section_list_intro(ll: &str) -> bool {
     ll.contains("section")
         || ll.contains("exact order")
+        || ll.contains("in order")
         || ll.contains("must include")
+        || ll.contains("must contain")
         || ((ll.contains(".md") || ll.contains(".txt") || ll.contains("report"))
             && (ll.contains("containing")
+                || ll.contains("contain")
                 || ll.contains("with:")
                 || ll.contains("following")))
 }
@@ -122,18 +125,21 @@ fn expected_numbered_sections(scoped_objective: &str) -> Vec<(usize, String)> {
     }
 }
 
-fn contains_numbered_section_marker(content_lower: &str, num: usize, label: &str) -> bool {
+fn contains_numbered_section_marker(
+    content: &str,
+    num: usize,
+    label: &str,
+) -> bool {
     let label_lower = label.trim().to_ascii_lowercase();
-    if label_lower.len() >= 4 && content_lower.contains(&label_lower) {
-        return true;
-    }
-    let needle = format!("{}. ", num);
-    content_lower.match_indices(&needle).any(|(idx, _)| {
-        idx == 0
-            || content_lower[..idx]
-                .chars()
-                .next_back()
-                .is_some_and(|c| c.is_whitespace() || c == '#' || c == '*')
+    content.lines().any(|line| {
+        if is_num_sec_heading(line, num, label) {
+            return true;
+        }
+        if label_lower.len() >= 4 {
+            let t = line.trim().trim_start_matches(['#', '*', '-', ' ']);
+            return t.to_ascii_lowercase().starts_with(&label_lower);
+        }
+        false
     })
 }
 
@@ -337,10 +343,9 @@ pub(super) fn deliverable_contract_defects(objective: &str, content: &str) -> Ve
     }
     let (sec_fl, global_fl) = sections_asking_file_line(section_src, &sections);
     if !sections.is_empty() {
-        let content_lower = content.to_ascii_lowercase();
         let missing: Vec<String> = sections
             .iter()
-            .filter(|(n, l)| !contains_numbered_section_marker(&content_lower, *n, l))
+            .filter(|(n, l)| !contains_numbered_section_marker(content, *n, l))
             .map(|(n, l)| format!("{}. {}", n, l))
             .collect();
         if !missing.is_empty() {
@@ -508,6 +513,115 @@ fn resolve_cited_file_text(
     None
 }
 
+fn strip_comments_and_strings(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let chars: Vec<char> = line.chars().collect();
+    let mut i = 0usize;
+    let mut in_str = false;
+    let mut esc = false;
+    while i < chars.len() {
+        let c = chars[i];
+        if in_str {
+            if esc {
+                esc = false;
+            } else if c == '\\' {
+                esc = true;
+            } else if c == '"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if c == '/' && chars.get(i + 1) == Some(&'/') {
+            break;
+        }
+        if c == '"' {
+            in_str = true;
+            i += 1;
+            continue;
+        }
+        if c == '\'' {
+            if chars.get(i + 1) == Some(&'\\')
+                && chars.get(i + 3) == Some(&'\'')
+            {
+                i += 4;
+                continue;
+            }
+            if chars.get(i + 2) == Some(&'\'') {
+                i += 3;
+                continue;
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+fn line_inside_symbol_block(
+    flines: &[&str],
+    sym_line: usize,
+    target_line: usize,
+    path: &str,
+) -> bool {
+    if sym_line == 0
+        || sym_line >= target_line
+        || target_line > flines.len()
+    {
+        return false;
+    }
+    let start_idx = sym_line - 1;
+    let target_idx = target_line - 1;
+    if path.ends_with(".py") {
+        let head = flines[start_idx].trim_start();
+        if !(head.starts_with("def ")
+            || head.starts_with("async def ")
+            || head.starts_with("class "))
+        {
+            return false;
+        }
+        let base_indent = flines[start_idx].len() - head.len();
+        for line in &flines[start_idx + 1..=target_idx] {
+            let trimmed = line.trim_start();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let indent = line.len() - trimmed.len();
+            if indent <= base_indent {
+                return false;
+            }
+        }
+        return true;
+    }
+    let mut depth: i32 = 0;
+    let mut seen_open = false;
+    let span = &flines[start_idx..=target_idx];
+    let last_rel = span.len() - 1;
+    for (rel, line) in span.iter().enumerate() {
+        if !seen_open && rel > 12 {
+            return false;
+        }
+        let cleaned = strip_comments_and_strings(line);
+        for ch in cleaned.chars() {
+            match ch {
+                '{' => {
+                    depth += 1;
+                    seen_open = true;
+                }
+                '}' => depth -= 1,
+                _ => {}
+            }
+        }
+        if !seen_open && cleaned.trim().ends_with(';') {
+            return false;
+        }
+        if seen_open && depth <= 0 && rel < last_rel {
+            return false;
+        }
+    }
+    seen_open && depth >= 0
+}
+
 fn check_cited_file_lines_on_disk(
     objective: &str,
     content: &str,
@@ -547,7 +661,15 @@ fn check_cited_file_lines_on_disk(
             }
             if !in_file.is_empty() {
                 let any_near = in_file.iter().any(|(_, hits)| {
-                    hits.iter().any(|&h| h.abs_diff(lno) <= 25)
+                    hits.iter().any(|&h| {
+                        h.abs_diff(lno) <= 25
+                            || line_inside_symbol_block(
+                                &flines,
+                                h,
+                                lno,
+                                &resolved_path,
+                            )
+                    })
                 });
                 if !any_near {
                     let (sym, hits) = &in_file[0];
@@ -998,5 +1120,63 @@ mod write_truncation_gate_tests {
         );
         assert!(super::deliverable_contract_defects(&obj, ok).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn must_contain_in_order_parses_sections_and_rejects_prose() {
+        let obj = concat!(
+            "`mission_05_reliability_defect.md` must contain, in order:\n",
+            "1. Root cause (`file:line`).\n",
+            "2. Supporting code evidence.\n",
+            "3. Trigger conditions & why safeguards fail.\n",
+            "4. Reproduction path.\n",
+            "End with the exact line: END OF REPORT"
+        );
+        let three_sec = concat!(
+            "### 1. Binary Path\nRoot cause noted in prose.\n",
+            "### 2. Execution\nEvidence in prose.\n",
+            "### 3. State\nReproduction path skipped.\n",
+            "END OF REPORT"
+        );
+        let d = super::deliverable_contract_defects(obj, three_sec);
+        assert!(
+            d.iter().any(|x| x.contains("4. Reproduction path")),
+            "{d:?}"
+        );
+        let ok = concat!(
+            "1. Root cause\n`a.rs:10`\n",
+            "2. Supporting code evidence\n`a.rs:10`\n",
+            "3. Trigger conditions\nDetails\n",
+            "4. Reproduction path\nSteps\n",
+            "END OF REPORT"
+        );
+        assert!(super::deliverable_contract_defects(obj, ok).is_empty());
+    }
+
+    #[test]
+    fn allows_citation_inside_multiline_fn_block_only() {
+        let tmp = std::env::temp_dir().join("wg_block_span_test.rs");
+        let mut lines = vec!["// filler".to_string(); 120];
+        lines[10] = "pub fn long_fn() {".to_string();
+        lines[60] = "    let x = 1;".to_string();
+        lines[80] = "}".to_string();
+        lines[105] = "pub fn other_fn() {}".to_string();
+        std::fs::write(&tmp, lines.join("\n")).unwrap();
+        let tp = tmp.to_string_lossy().to_string();
+        let obj = format!(
+            concat!(
+                "Read in full:\n- {tp}\nWrite report:\n",
+                "1. Root (`file:line`).\nEND OF REPORT"
+            ),
+            tp = tp
+        );
+        let inside = format!("1. Root\n- `long_fn` at `{tp}:61`\nEND OF REPORT");
+        assert!(
+            super::deliverable_contract_defects(&obj, &inside).is_empty()
+        );
+        let out = format!("1. Root\n- `long_fn` at `{tp}:106`\nEND OF REPORT");
+        let d = super::deliverable_contract_defects(&obj, &out);
+        assert!(d.iter().any(|x| x.contains("not near line 106")), "{d:?}");
+        let _ = std::fs::remove_file(&tmp);
     }
 }

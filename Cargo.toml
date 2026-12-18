@@ -10,6 +10,7 @@ members = [
     "crates/nexus_edge_minion",
     "apps/code_auditor",
     "crates/runtime_core",
+    "crates/afx_bridge",
     "crates/nexus_substrate",
     "crates/nexus_model_hub",
     "crates/nexus_search",
@@ -49,6 +50,7 @@ edition = "2021"
 version = "3.0.0"
 
 [workspace.dependencies]
+ring                  = "=0.17.14"
 anyhow                 = "1.0"
 async-trait            = "0.1"
 axum                   = { version = "0.7", features = ["macros", "ws"] }

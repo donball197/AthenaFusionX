@@ -84,12 +84,16 @@ fn main() {
 
         println!("--- [Tick {}] Evaluating DAG State ---", loop_count);
         match executor.run_step() {
-            Ok(executed) => {
-                if executed == 0 && loop_count == 1 {
-                    println!("  -> No tasks ready. (Graph error or circular dependency)");
-                    break;
+            Ok(0) => {
+                if should_continue_after_zero_progress(&executor.manager) {
+                    continue;
                 }
+                eprintln!(
+                    "  -> No tasks ready (cycle or missing dependency)."
+                );
+                break;
             }
+            Ok(_) => {}
             Err(e) => {
                 eprintln!("[-] Executor Error: {}", e);
                 break;
@@ -98,5 +102,39 @@ fn main() {
 
         loop_count += 1;
         thread::sleep(Duration::from_secs(2)); // Pause for API rate limits and stdout clarity
+    }
+}
+
+fn should_continue_after_zero_progress(manager: &DagManager) -> bool {
+    manager.nodes.values().any(|n| n.status == TaskStatus::Failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_continue_after_zero_progress;
+    use nexus_dag_orchestrator::graph::{DagManager, TaskNode, TaskStatus};
+
+    #[test]
+    fn stops_when_incomplete_graph_has_no_failed_tasks() {
+        let mut dag = DagManager::new();
+        dag.add_task(TaskNode {
+            id: "a".to_string(),
+            description: "Completed root".to_string(),
+            required_tier: "light".to_string(),
+            dependencies: vec![],
+            status: TaskStatus::Completed,
+            result_evidence: "ok".to_string(),
+        });
+        dag.add_task(TaskNode {
+            id: "b".to_string(),
+            description: "Cyclic/missing dep".to_string(),
+            required_tier: "light".to_string(),
+            dependencies: vec!["does_not_exist".to_string()],
+            status: TaskStatus::Pending,
+            result_evidence: String::new(),
+        });
+        assert!(!should_continue_after_zero_progress(&dag));
+        dag.fail_task("b", "err".to_string());
+        assert!(should_continue_after_zero_progress(&dag));
     }
 }

@@ -17,7 +17,7 @@ impl DagExecutor {
             env::current_exe().unwrap_or_else(|_| PathBuf::from("target/debug/nexus-minion"));
         path.pop();
 
-        let bin_path = path.join("nexus_minion");
+        let bin_path = path.join("nexus-minion");
         if bin_path.exists() {
             bin_path
         } else {
@@ -57,10 +57,18 @@ impl DagExecutor {
             println!(
                 "  -> [PHYSICAL ENGINE] Executing real host command: `cargo check --workspace`"
             );
-            let output = Command::new("cargo")
+            let output = match Command::new("cargo")
                 .args(["check", "--workspace", "--color", "never"])
                 .output()
-                .ok()?;
+            {
+                Ok(out) => out,
+                Err(e) => {
+                    let msg = format!(
+                        "[TASK_FAILED] cargo spawn error: {}", e
+                    );
+                    return Some(Err(msg));
+                }
+            };
 
             let stdout = String::from_utf8_lossy(&output.stdout);
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -107,14 +115,78 @@ impl DagExecutor {
     }
 
     pub fn run_step(&mut self) -> Result<usize, String> {
+        let bin_path = Self::get_minion_binary_path();
+        self.run_step_with(|task_id, tier, desc, p_ev| {
+            if let Some(res) =
+                Self::execute_grounded_task(desc, p_ev)
+            {
+                match &res {
+                    Ok(o) => println!("\n[+] Physical Result:\n{}", o),
+                    Err(e) => eprintln!("\n[!] Physical Engine Failed:\n{}", e),
+                }
+                res
+            } else {
+                let prompt = if p_ev.is_empty() {
+                    desc.to_string()
+                } else {
+                    format!(
+                        "{}\n\nBACKGROUND CONTEXT (Results from previous steps):\n{}",
+                        desc, p_ev
+                    )
+                };
+                let output = Command::new(&bin_path)
+                    .arg("--tier")
+                    .arg(tier)
+                    .arg(&prompt)
+                    .output();
+                match output {
+                    Ok(out) if out.status.success() => {
+                        let t = String::from_utf8_lossy(
+                            &out.stdout
+                        ).to_string();
+                        print!("{}", t);
+                        Ok(t)
+                    }
+                    Ok(out) => {
+                        let err = String::from_utf8_lossy(
+                            &out.stderr
+                        );
+                        let c = out.status.code().unwrap_or(-1);
+                        eprintln!(
+                            "\n[Orchestrator] Task [{}] FAILED with code: {} | {}",
+                            task_id, out.status, err
+                        );
+                        Err(format!(
+                            "[TASK_FAILED] exit={}\nSTDERR:\n{}\nSTDOUT:\n{}",
+                            c, err,
+                            String::from_utf8_lossy(
+                                &out.stdout
+                            )
+                        ))
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "\n[Orchestrator] FATAL: Failed to execute minion daemon: {}",
+                            e
+                        );
+                        Err(format!("[TASK_FAILED] spawn error: {}", e))
+                    }
+                }
+            }
+        })
+    }
+
+    fn run_step_with<F>(&mut self, mut dispatch: F)
+        -> Result<usize, String>
+    where
+        F: FnMut(&str, &str, &str, &str) -> Result<String, String>,
+    {
         let ready_tasks = self.manager.get_ready_tasks();
         let mut executed_count = 0;
 
         if ready_tasks.is_empty() {
             return Ok(0);
         }
-
-        let bin_path = Self::get_minion_binary_path();
 
         for task_id in ready_tasks {
             let (tier, description, deps) = {
@@ -151,55 +223,9 @@ impl DagExecutor {
             }
             println!("==================================================");
 
-            // Check if task can be physically executed directly on host
-            let task_output: Result<String, String> = if let Some(grounded_res) =
-                Self::execute_grounded_task(&description, &parent_evidence)
-            {
-                match &grounded_res {
-                    Ok(physical_output) => println!("\n[+] Physical Result:\n{}", physical_output),
-                    Err(err_body) => eprintln!("\n[!] Physical Engine Failed:\n{}", err_body),
-                }
-                grounded_res
-            } else {
-                // Otherwise pipe prompt + parent evidence to the minion binary
-                let full_prompt = if parent_evidence.is_empty() {
-                    description.clone()
-                } else {
-                    format!(
-                        "{}\n\nBACKGROUND CONTEXT (Results from previous steps):\n{}",
-                        description, parent_evidence
-                    )
-                };
-
-                let output =
-                    Command::new(&bin_path).arg("--tier").arg(&tier).arg(&full_prompt).output();
-
-                match output {
-                    Ok(out) if out.status.success() => {
-                        let text = String::from_utf8_lossy(&out.stdout).to_string();
-                        print!("{}", text);
-                        Ok(text)
-                    }
-                    Ok(out) => {
-                        let err = String::from_utf8_lossy(&out.stderr);
-                        let code = out.status.code().unwrap_or(-1);
-                        eprintln!(
-                            "\n[Orchestrator] Task [{}] FAILED with code: {} | {}",
-                            task_id, out.status, err
-                        );
-                        Err(format!(
-                            "[TASK_FAILED] exit={}\nSTDERR:\n{}\nSTDOUT:\n{}",
-                            code,
-                            err,
-                            String::from_utf8_lossy(&out.stdout)
-                        ))
-                    }
-                    Err(e) => {
-                        eprintln!("\n[Orchestrator] FATAL: Failed to execute minion daemon: {}", e);
-                        Err(format!("[TASK_FAILED] spawn error: {}", e))
-                    }
-                }
-            };
+            let task_output = dispatch(
+                &task_id, &tier, &description, &parent_evidence,
+            );
 
             match task_output {
                 Ok(evidence) => {
@@ -214,10 +240,70 @@ impl DagExecutor {
                         fail_body
                     };
                     self.manager.fail_task(&task_id, body);
+                    return Ok(executed_count);
                 }
             }
         }
 
         Ok(executed_count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DagExecutor;
+    use crate::graph::{DagManager, TaskNode, TaskStatus};
+
+    #[test]
+    fn get_minion_binary_path_uses_hyphenated_name() {
+        let p = DagExecutor::get_minion_binary_path();
+        assert_eq!(
+            p.file_name().and_then(|n| n.to_str()),
+            Some("nexus-minion")
+        );
+    }
+
+    #[test]
+    fn run_step_returns_zero_on_missing_dependency() {
+        let mut dag = DagManager::new();
+        dag.add_task(TaskNode {
+            id: "blocked".to_string(),
+            description: "Never ready".to_string(),
+            required_tier: "light".to_string(),
+            dependencies: vec!["missing_dep".to_string()],
+            status: TaskStatus::Pending,
+            result_evidence: String::new(),
+        });
+        let mut exec = DagExecutor::new(dag);
+        assert_eq!(exec.run_step().unwrap(), 0);
+    }
+
+    #[test]
+    fn run_step_stops_tick_on_first_failure() {
+        let mut dag = DagManager::new();
+        for id in ["a", "b"] {
+            dag.add_task(TaskNode {
+                id: id.to_string(),
+                description: format!("Task {}", id),
+                required_tier: "light".to_string(),
+                dependencies: vec![],
+                status: TaskStatus::Pending,
+                result_evidence: String::new(),
+            });
+        }
+        let mut exec = DagExecutor::new(dag);
+        let mut calls = Vec::new();
+        let executed = exec
+            .run_step_with(|id, _, _, _| {
+                calls.push(id.to_string());
+                Err(format!("[TASK_FAILED] {}", id))
+            })
+            .unwrap();
+        assert_eq!(executed, 0);
+        assert_eq!(calls.len(), 1);
+        let failed = &calls[0];
+        let other = if failed == "a" { "b" } else { "a" };
+        assert_eq!(exec.manager.nodes[failed].status, TaskStatus::Failed);
+        assert_eq!(exec.manager.nodes[other].status, TaskStatus::Pending);
     }
 }

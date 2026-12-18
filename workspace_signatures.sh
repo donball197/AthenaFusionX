@@ -52,6 +52,16 @@ done < <(
     -not -path '*/node_modules/*' \
     -not -path '*/vendor/*' \
     -not -path '*/.patch_backups/*' \
+    -not -path '*/.surgical_backup/*' \
+    -not -path '*/.surgical_backup_*/*' \
+    -not -path '*/.nexus/*' \
+    -not -path '*/.nexus_debug/*' \
+    -not -path '*/.athena_vision_audit_backups/*' \
+    -not -path '*/.venv/*' \
+    -not -path '*/.venv-mimo/*' \
+    -not -path '*/target_dummy/*' \
+    -not -path '*/nexus_audit_target/*' \
+    -not -path '*/glm-5.3-flash-from-scratch/*' \
     -not -path '*/scratch/*' \
     | LC_ALL=C sort
 )

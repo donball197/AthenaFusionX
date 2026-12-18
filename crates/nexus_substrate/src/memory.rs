@@ -564,6 +564,160 @@ impl MemoryPalace {
     /// Scope gates episode eligibility; policy gates taint.
     /// Retrieval slack of 4x accounts for entries filtered out
     /// by either gate.
+    fn is_recall_admitted(
+        m: &AgentMemory,
+        scope: RecallScope,
+        current: &EpisodeContext,
+        policy: crate::taint::FlowPolicy,
+    ) -> bool {
+        if m.taint_label.flow_to(policy).is_err() {
+            return false;
+        }
+        match scope {
+            RecallScope::ExplicitCrossEpisode => true,
+            RecallScope::CurrentEpisode => current.same_session(&m.episode),
+            RecallScope::CurrentMission => current.same_mission(&m.episode),
+        }
+    }
+
+    pub(crate) async fn search_memories_limit(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<AgentMemory>, sqlx::Error> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut seen = std::collections::HashSet::new();
+        let fts_query = query
+            .split_whitespace()
+            .filter_map(|token| {
+                let token = token.trim_matches(|c: char| {
+                    !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.' | '/')
+                });
+                let key = token.to_ascii_lowercase();
+                if token.is_empty() || !seen.insert(key) {
+                    return None;
+                }
+                let escaped = token.replace('"', "\"\"");
+                Some(format!("\"{}\"", escaped))
+            })
+            .take(48)
+            .collect::<Vec<_>>()
+            .join(" OR ");
+
+        if fts_query.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let rows = sqlx::query(
+            "SELECT n.id, n.origin, n.directive, n.result, n.taint_label,
+                    n.timestamp, n.plan_id, n.task_id, n.session_id,
+                    n.mission_id
+             FROM neural_context n
+             JOIN memory_search m ON n.id = m.rowid
+             WHERE memory_search MATCH ?
+             ORDER BY rank
+             LIMIT ?",
+        )
+        .bind(&fts_query)
+        .bind(limit as i64)
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|row| AgentMemory {
+                id: row.get("id"),
+                origin: row.get("origin"),
+                directive: row.get("directive"),
+                result: row.get("result"),
+                taint_label: parse_taint(&row.get::<String, _>("taint_label")),
+                episode: EpisodeContext {
+                    plan_id: row.get("plan_id"),
+                    task_id: row.get("task_id"),
+                    session_id: row.get("session_id"),
+                    mission_id: row.get("mission_id"),
+                },
+                timestamp: row.get("timestamp"),
+            })
+            .collect())
+    }
+
+    /// Hybrid FTS5 + Vector recall using Reciprocal Rank Fusion (RRF_C = 60).
+    /// Taint and episode gates apply before rank fusion so blocked rows
+    /// cannot leak or perturb admitted rankings.
+    pub async fn hybrid_search_scoped(
+        &self,
+        query_text: &str,
+        query_vec: &[f32],
+        limit: usize,
+        scope: RecallScope,
+        current: &EpisodeContext,
+        policy: crate::taint::FlowPolicy,
+    ) -> anyhow::Result<Vec<(AgentMemory, f32)>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        const RRF_C: f64 = 60.0;
+        let candidate_k = limit.saturating_mul(6).max(24);
+        let vec_hits = self.semantic_search(query_vec, candidate_k).await?;
+        let fts_hits = if query_text.trim().is_empty() {
+            Vec::new()
+        } else {
+            self.search_memories_limit(query_text, candidate_k)
+                .await
+                .unwrap_or_default()
+        };
+
+        let mut fused: std::collections::HashMap<_, (AgentMemory, f64)> =
+            std::collections::HashMap::new();
+
+        let mut vec_rank = 1usize;
+        for m in vec_hits {
+            if !Self::is_recall_admitted(&m, scope, current, policy) {
+                continue;
+            }
+            let id = m.id;
+            let delta = 1.0 / (RRF_C + vec_rank as f64);
+            vec_rank += 1;
+            fused
+                .entry(id)
+                .and_modify(|(_, s)| *s += delta)
+                .or_insert((m, delta));
+        }
+
+        let mut fts_rank = 1usize;
+        for m in fts_hits {
+            if !Self::is_recall_admitted(&m, scope, current, policy) {
+                continue;
+            }
+            let id = m.id;
+            let delta = 1.0 / (RRF_C + fts_rank as f64);
+            fts_rank += 1;
+            fused
+                .entry(id)
+                .and_modify(|(_, s)| *s += delta)
+                .or_insert((m, delta));
+        }
+
+        let max_rrf = 2.0 / (RRF_C + 1.0);
+        let mut ranked: Vec<(AgentMemory, f32)> = fused
+            .into_values()
+            .map(|(m, s)| {
+                let norm = ((s / max_rrf) as f32).clamp(0.01, 0.99);
+                (m, norm)
+            })
+            .collect();
+        ranked.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| b.0.id.cmp(&a.0.id))
+        });
+        ranked.truncate(limit);
+        Ok(ranked)
+    }
+
     pub async fn semantic_search_scoped(
         &self,
         query_vec: &[f32],
@@ -936,6 +1090,36 @@ impl MemoryPalace {
         .await?;
         Ok(res.rows_affected())
     }
+
+    /// Prune stale Completed/Aborted plan_runs beyond `max_retain`.
+    /// Never removes Active or Suspended plans.
+    pub async fn prune_terminal_plan_runs(
+        &self,
+        max_retain: u32,
+    ) -> Result<u64, sqlx::Error> {
+        let res = sqlx::query(
+            "DELETE FROM plan_runs
+             WHERE status IN ('Completed', 'Aborted')
+               AND id NOT IN (
+                   SELECT id FROM plan_runs
+                   WHERE status IN ('Completed', 'Aborted')
+                   ORDER BY updated_at DESC, rowid DESC
+                   LIMIT ?
+               )",
+        )
+        .bind(max_retain as i64)
+        .execute(&self.pool)
+        .await?;
+        let pruned = res.rows_affected();
+        if pruned > 0 {
+            tracing::info!(
+                "[MEMORY PALACE] Pruned {} terminal plan_runs (keep {}).",
+                pruned,
+                max_retain
+            );
+        }
+        Ok(pruned)
+    }
     pub async fn recover_active_plans(&self) -> Result<Vec<(String, String, String)>, sqlx::Error> {
         let rows = sqlx::query("SELECT id, root_directive, graph_json FROM plan_runs WHERE status IN ('Active', 'Suspended') ORDER BY updated_at ASC")
             .fetch_all(&self.pool).await?;
@@ -1071,6 +1255,86 @@ mod scoped_recall_e2e_tests {
         drop(palace);
         cleanup(&db);
     }
+
+    #[tokio::test]
+    async fn hybrid_search_fuses_fts5_and_vector_respecting_taint() {
+        let db = temp_db_path();
+        cleanup(&db);
+        let palace =
+            MemoryPalace::new(db.to_str().unwrap()).await.expect("open");
+
+        let mut vec_query = vec![0.0f32; EMBEDDING_DIM];
+        vec_query[0] = 1.0;
+
+        let mut vec_both = vec![0.0f32; EMBEDDING_DIM];
+        vec_both[0] = 0.9;
+        let mut vec_lex_only = vec![0.0f32; EMBEDDING_DIM];
+        vec_lex_only[1] = 1.0;
+
+        let ep = EpisodeContext::default();
+        palace
+            .store_memory_with_episode(
+                "test",
+                "k-both",
+                "rare_needle_token dual hit",
+                TaintLabel::INTERNAL,
+                Some(vec_both.clone()),
+                &ep,
+            )
+            .await
+            .expect("store both");
+        palace
+            .store_memory_with_episode(
+                "test",
+                "k-vec-only",
+                "generic semantic content",
+                TaintLabel::INTERNAL,
+                Some(vec_query.clone()),
+                &ep,
+            )
+            .await
+            .expect("store vec");
+        palace
+            .store_memory_with_episode(
+                "test",
+                "k-fts-only",
+                "rare_needle_token orthogonal vec",
+                TaintLabel::INTERNAL,
+                Some(vec_lex_only.clone()),
+                &ep,
+            )
+            .await
+            .expect("store fts");
+        palace
+            .store_memory_with_episode(
+                "test",
+                "k-untrusted",
+                "rare_needle_token poisoned",
+                TaintLabel::UNTRUSTED_PUBLIC,
+                Some(vec_query.clone()),
+                &ep,
+            )
+            .await
+            .expect("store untrusted");
+
+        let hits = palace
+            .hybrid_search_scoped(
+                "rare_needle_token",
+                &vec_query,
+                3,
+                RecallScope::ExplicitCrossEpisode,
+                &ep,
+                FlowPolicy::INTERNAL_SINK,
+            )
+            .await
+            .expect("hybrid");
+        assert!(!hits.iter().any(|(m, _)| m.directive == "k-untrusted"));
+        assert!(hits.iter().any(|(m, _)| m.directive == "k-fts-only"));
+        assert_eq!(hits[0].0.directive, "k-both");
+
+        drop(palace);
+        cleanup(&db);
+    }
 }
 
 #[cfg(test)]
@@ -1170,5 +1434,65 @@ mod recovery_ownership_tests {
                 .await
                 .expect("read completed plan status");
         assert_eq!(completed_status, "Completed");
+    }
+
+    #[tokio::test]
+    async fn prune_terminal_plan_runs_keeps_active_and_latest() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("pool");
+        sqlx::query(
+            "CREATE TABLE plan_runs (
+                id TEXT PRIMARY KEY,
+                root_directive TEXT NOT NULL,
+                graph_json TEXT NOT NULL,
+                status TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                owner_pid INTEGER,
+                last_heartbeat INTEGER NOT NULL DEFAULT 0
+            )",
+        )
+        .execute(&pool)
+        .await
+        .expect("schema");
+
+        let rows = [
+            ("act-1", "Active", 10i64),
+            ("susp-1", "Suspended", 20),
+            ("comp-old", "Completed", 30),
+            ("abort-mid", "Aborted", 40),
+            ("comp-new", "Completed", 50),
+        ];
+        for (id, status, ts) in rows {
+            sqlx::query(
+                "INSERT INTO plan_runs
+                 (id, root_directive, graph_json, status,
+                  created_at, updated_at, owner_pid, last_heartbeat)
+                 VALUES (?, 'd', '{}', ?, ?, ?, NULL, 0)",
+            )
+            .bind(id)
+            .bind(status)
+            .bind(ts)
+            .bind(ts)
+            .execute(&pool)
+            .await
+            .expect("insert");
+        }
+        let palace = MemoryPalace {
+            pool: pool.clone(),
+            vault: Arc::new(Mutex::new(VectorVault::new(EMBEDDING_DIM, 4))),
+        };
+        let pruned = palace.prune_terminal_plan_runs(1).await.expect("prune");
+        assert_eq!(pruned, 2);
+        let kept: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM plan_runs ORDER BY updated_at ASC",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("fetch");
+        assert_eq!(kept, vec!["act-1", "susp-1", "comp-new"]);
     }
 }

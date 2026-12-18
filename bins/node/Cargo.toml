@@ -8,6 +8,7 @@ edition = "2021"
 uuid = { version = "1.0", features = ["v4"] }
 nexus_runtime_core = { path = "../../crates/runtime_core" }
 nexus_substrate = { path = "../../crates/nexus_substrate" }
+afx_bridge = { path = "../../crates/afx_bridge" }
 tokio = { workspace = true }
 axum = { workspace = true }
 serde = { workspace = true }

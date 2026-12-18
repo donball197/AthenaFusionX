@@ -13,6 +13,7 @@ pub async fn supervise_worker<F, Fut>(
         &mut shutdown,
         std::time::Duration::from_secs(1),
         std::time::Duration::from_secs(60),
+        std::time::Duration::from_secs(10),
     )
     .await;
 }
@@ -23,6 +24,7 @@ async fn supervise_worker_with_backoff<F, Fut>(
     shutdown: &mut broadcast::Receiver<()>,
     initial_backoff: std::time::Duration,
     max_backoff: std::time::Duration,
+    shutdown_grace: std::time::Duration,
 ) where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<()>> + Send + 'static,
@@ -41,9 +43,43 @@ async fn supervise_worker_with_backoff<F, Fut>(
         let unexpected_exit = tokio::select! {
             biased;
             _ = shutdown.recv() => {
-                tracing::info!(subsystem = name, "Shutdown received; stopping worker");
-                worker.abort();
-                let _ = worker.await;
+                tracing::info!(
+                    subsystem = name,
+                    grace_ms = shutdown_grace.as_millis() as u64,
+                    "Shutdown received; waiting for graceful worker stop"
+                );
+                match tokio::time::timeout(
+                    shutdown_grace, &mut worker
+                ).await {
+                    Ok(Ok(Ok(()))) => {
+                        tracing::info!(
+                            subsystem = name,
+                            "Worker stopped gracefully"
+                        );
+                    }
+                    Ok(Ok(Err(err))) => {
+                        tracing::error!(
+                            subsystem = name,
+                            error = %err,
+                            "Worker returned error during shutdown"
+                        );
+                    }
+                    Ok(Err(err)) => {
+                        tracing::error!(
+                            subsystem = name,
+                            error = %err,
+                            "Worker task failed during shutdown"
+                        );
+                    }
+                    Err(_) => {
+                        tracing::warn!(
+                            subsystem = name,
+                            "Worker exceeded shutdown deadline; aborting"
+                        );
+                        worker.abort();
+                        let _ = worker.await;
+                    }
+                }
                 return;
             }
             result = &mut worker => {
@@ -202,6 +238,9 @@ async fn main() -> anyhow::Result<()> {
         }
         Err(e) => tracing::error!("[BOOT] Recovery failed: {}", e),
     }
+    if let Err(e) = palace.prune_terminal_plan_runs(50).await {
+        tracing::warn!("[BOOT] plan_runs prune failed: {}", e);
+    }
 
     // 👇 The crucial fix: We clone the palace Arc so it can be shared!
     let memory = Arc::new(MemoryCortex::new(palace.clone()));
@@ -287,9 +326,11 @@ async fn main() -> anyhow::Result<()> {
     // 🌟 Boot WASM Sidecars 🌟
     let sidecars_dir = PathBuf::from("sidecars");
     let mut sidecar_tasks = tokio::task::JoinSet::new();
+    let mut sidecar_host_handle = None;
     if let Ok(entries) = std::fs::read_dir(&sidecars_dir) {
         if let Ok(sidecar_host) = nexus_runtime_core::sidecar_host::SidecarHost::new(true) {
             let sidecar_host = Arc::new(sidecar_host);
+            sidecar_host_handle = Some(sidecar_host.clone());
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.extension().and_then(|s| s.to_str()) == Some("wasm") {
@@ -315,19 +356,10 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
-    tokio::spawn(async move {
-        while let Some(res) = sidecar_tasks.join_next().await {
-            if let Err(e) = res {
-                if e.is_panic() {
-                    tracing::error!("\x1b[31m[SIDECAR PANIC] A cognitive module worker thread crashed: {}\x1b[0m", e);
-                }
-            }
-        }
-    });
-
     {
         let palace = palace.clone();
         let shutdown_tx = shutdown_tx.clone();
+        let sig_sidecar = sidecar_host_handle.clone();
         let sig_handle = tokio::spawn(async move {
             use tokio::signal::unix::{signal, SignalKind};
             let (Ok(mut term), Ok(mut int)) =
@@ -339,12 +371,15 @@ async fn main() -> anyhow::Result<()> {
                 _ = term.recv() => tracing::info!("[SHUTDOWN] Received SIGTERM"),
                 _ = int.recv() => tracing::info!("[SHUTDOWN] Received SIGINT"),
             }
+            if let Some(host) = &sig_sidecar {
+                host.request_shutdown();
+            }
+            let _ = shutdown_tx.send(());
+            tracing::info!("[SHUTDOWN] Graceful server shutdown requested.");
             match palace.abort_plans_owned_by(std::process::id() as i64).await {
                 Ok(n) => tracing::warn!("[SHUTDOWN] Aborted {} in-flight plan(s).", n),
                 Err(e) => tracing::error!("[SHUTDOWN] Abort failed: {}", e),
             }
-            let _ = shutdown_tx.send(());
-            tracing::info!("[SHUTDOWN] Graceful server shutdown requested.");
         });
 
         tokio::spawn(async move {
@@ -360,11 +395,28 @@ async fn main() -> anyhow::Result<()> {
     server::start_server(state, shutdown_rx).await;
 
     // Also signal workers if the server returns because of an internal error.
+    if let Some(host) = &sidecar_host_handle {
+        host.request_shutdown();
+    }
     let _ = shutdown_tx.send(());
     while let Some(result) = worker_tasks.join_next().await {
         if let Err(err) = result {
             tracing::error!("[SHUTDOWN] Worker supervisor task failed: {}", err);
         }
+    }
+    let drain = async {
+        while let Some(res) = sidecar_tasks.join_next().await {
+            if let Err(e) = res {
+                if e.is_panic() {
+                    tracing::error!("[SIDECAR PANIC] {}", e);
+                }
+            }
+        }
+    };
+    if tokio::time::timeout(
+        std::time::Duration::from_secs(2), drain
+    ).await.is_err() {
+        tracing::warn!("[SHUTDOWN] Sidecar drain timed out; continuing");
     }
     tracing::info!("[SHUTDOWN] All supervised workers have terminated.");
 
@@ -417,6 +469,7 @@ mod regression_guards {
                 &mut shutdown_rx,
                 Duration::from_millis(5),
                 Duration::from_millis(20),
+                Duration::from_millis(50),
             )
             .await;
         });
@@ -466,6 +519,7 @@ mod regression_guards {
                 &mut shutdown_rx,
                 Duration::from_millis(5),
                 Duration::from_millis(20),
+                Duration::from_millis(50),
             )
             .await;
         });
@@ -478,5 +532,49 @@ mod regression_guards {
             .expect("supervisor task panicked");
 
         assert!(calls.load(Ordering::SeqCst) >= 2);
+    }
+
+    #[tokio::test]
+    async fn supervisor_allows_cooperative_worker_to_finish_shutdown() {
+        let (shutdown_tx, mut supervisor_rx) = broadcast::channel(4);
+        let worker_tx = shutdown_tx.clone();
+        let (started_tx, started_rx) = oneshot::channel();
+        let started_tx = Arc::new(Mutex::new(Some(started_tx)));
+        let completed = Arc::new(AtomicUsize::new(0));
+        let completed_worker = completed.clone();
+
+        let mut worker_fn = move || {
+            let mut worker_rx = worker_tx.subscribe();
+            let started_tx = started_tx.clone();
+            let completed_worker = completed_worker.clone();
+            async move {
+                if let Some(tx) = started_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                let _ = worker_rx.recv().await;
+                completed_worker.store(1, Ordering::SeqCst);
+                Ok(())
+            }
+        };
+
+        let supervisor = tokio::spawn(async move {
+            supervise_worker_with_backoff(
+                "test-cooperative-shutdown",
+                &mut worker_fn,
+                &mut supervisor_rx,
+                Duration::from_millis(5),
+                Duration::from_millis(20),
+                Duration::from_millis(250),
+            )
+            .await;
+        });
+
+        started_rx.await.expect("worker did not start");
+        let _ = shutdown_tx.send(());
+        tokio::time::timeout(Duration::from_secs(1), supervisor)
+            .await
+            .expect("supervisor did not stop")
+            .expect("supervisor task panicked");
+        assert_eq!(completed.load(Ordering::SeqCst), 1);
     }
 }

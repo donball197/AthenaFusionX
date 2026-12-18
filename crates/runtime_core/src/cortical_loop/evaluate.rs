@@ -3,6 +3,140 @@
 use super::*;
 use uuid::Uuid;
 
+fn evaluator_strategy_label(
+    graph_h_content: &str,
+    evidence: &str,
+    is_halt_action: bool,
+    read_only: bool,
+    unresolved_pytest: bool,
+    mutation_path: Option<&str>,
+) -> String {
+    let is_read = evidence.contains("[READ_CHUNK_OK]")
+        || evidence.contains("[READ_OK]");
+    let is_search = evidence.contains("[SEARCH_CODE_OK]");
+    let is_write = !is_read
+        && [
+            "[WRITE_OK]",
+            "[WRITE_NOOP]",
+            "[PATCH_FUNCTION_OK]",
+            "[PATCH_IDEMPOTENT_OK]",
+            "[DIFF_PATCH_OK]",
+            "[REPLACE_LINES_OK]",
+        ]
+        .iter()
+        .any(|m| evidence.contains(m));
+    let is_recon_hyp = graph_h_content.starts_with("read_file:")
+        || graph_h_content.starts_with("search_code:")
+        || unresolved_pytest;
+    if is_halt_action && read_only {
+        "halt: deliver the complete read-only audit findings in the halt reasoning"
+            .to_string()
+    } else if !is_halt_action
+        && is_read
+        && (graph_h_content.starts_with("read_file:") || unresolved_pytest)
+    {
+        "read_file / read_file_chunk: acquire complete source evidence for the contract targets"
+            .to_string()
+    } else if !is_halt_action && is_search && is_recon_hyp {
+        "search_code: verify contract or diagnostic source search targets".to_string()
+    } else if !is_halt_action && is_write && is_recon_hyp {
+        match mutation_path.map(str::trim).filter(|p| !p.is_empty()) {
+            Some(p) => format!(
+                "write_file / patch deliverable: write or update {}",
+                p
+            ),
+            None => "write_file / patch deliverable: write or update the target deliverable"
+                .to_string(),
+        }
+    } else {
+        graph_h_content.to_string()
+    }
+}
+
+fn truncate_action_for_evaluator(action: &str, max_chars: usize) -> String {
+    let mut iter = action.char_indices();
+    if let Some((byte_end, _)) = iter.nth(max_chars) {
+        format!(
+            "{}\n[... ACTION PAYLOAD ELIDED FOR EVALUATOR ...]",
+            &action[..byte_end]
+        )
+    } else {
+        action.to_string()
+    }
+}
+
+fn apply_error_fallback(
+    session: &mut crate::cognition::epistemic_session::EpistemicSession,
+    evidence: &str,
+    typed_max_rel: f32,
+    h_id: uuid::Uuid,
+) -> (&'static str, f32) {
+    use crate::epistemic_engine::CriticResponse;
+    let conformance_failed = current_evidence_has_conformance_failure(evidence);
+    let has_compile = evidence.contains("[COMPILE_OK]") && !conformance_failed;
+    let has_patch = evidence.contains("[PATCH_FUNCTION_OK]") && !conformance_failed;
+    let has_recon = [
+        "[READ_CHUNK_OK]",
+        "[READ_OK]",
+        "[READ_FUNCTION_OK]",
+        "[SEARCH_CODE_OK]",
+    ]
+    .iter()
+    .any(|m| evidence.contains(m));
+
+    let (tag, mod_val, maybe_eval) = if has_compile {
+        (
+            "eval_err_fallback:compile",
+            0.35,
+            Some(CriticResponse {
+                critique: "Deterministic physical compiler check passed; evaluator fallback applied."
+                    .to_string(),
+                confidence_modifier: 0.35,
+                approved: true,
+            }),
+        )
+    } else if has_patch {
+        (
+            "eval_err_fallback:patch_only",
+            0.0,
+            Some(CriticResponse {
+                critique: "Deterministic AST patch applied without compiler verification; evaluator fallback applied."
+                    .to_string(),
+                confidence_modifier: 0.0,
+                approved: true,
+            }),
+        )
+    } else if has_recon {
+        (
+            "eval_err_fallback:recon",
+            0.0,
+            Some(CriticResponse {
+                critique: "Evaluator unavailable; recon evidence recorded with neutral modifier."
+                    .to_string(),
+                confidence_modifier: 0.0,
+                approved: true,
+            }),
+        )
+    } else if typed_max_rel >= 0.85 && !conformance_failed {
+        (
+            "eval_err_fallback:typed_verified",
+            0.20,
+            Some(CriticResponse {
+                critique: "Typed physical evidence verified; evaluator fallback applied."
+                    .to_string(),
+                confidence_modifier: 0.20,
+                approved: true,
+            }),
+        )
+    } else {
+        ("eval_err_fallback:unrecorded", 0.0, None)
+    };
+    if let Some(fallback_eval) = maybe_eval {
+        session.record_evidence(evidence, &fallback_eval, h_id);
+    }
+    (tag, mod_val)
+}
+
 impl CorticalLoop {
     pub(super) async fn handle_evaluate(
         &mut self,
@@ -30,32 +164,16 @@ impl CorticalLoop {
         // but the graph hypothesis still reads `read_file:...`. Judge the halt against
         // what it was actually asked to do.
         let graph_h_content = session.graph.content_of(h_id);
-        let is_read_evidence =
-            evidence.contains("[READ_CHUNK_OK]") || evidence.contains("[READ_OK]");
-        let is_search_evidence = evidence.contains("[SEARCH_CODE_OK]");
-        let h_content = if is_halt_action && session.contract.read_only {
-            "halt: deliver the complete read-only audit findings in the halt reasoning".to_string()
-        } else if !is_halt_action
-            && is_read_evidence
-            && (graph_h_content.starts_with("read_file:")
-                || super::strategize::unresolved_pytest_conformance_failure(
-                    &session.local_evidence,
-                ))
-        {
-            "read_file / read_file_chunk: acquire complete source evidence for the contract targets"
-                .to_string()
-        } else if !is_halt_action
-            && is_search_evidence
-            && (graph_h_content.starts_with("read_file:")
-                || graph_h_content.starts_with("search_code:")
-                || super::strategize::unresolved_pytest_conformance_failure(
-                    &session.local_evidence,
-                ))
-        {
-            "search_code: verify contract or diagnostic source search targets".to_string()
-        } else {
-            graph_h_content
-        };
+        let unresolved_pytest = super::strategize::
+            unresolved_pytest_conformance_failure(&session.local_evidence);
+        let h_content = evaluator_strategy_label(
+            &graph_h_content,
+            &evidence,
+            is_halt_action,
+            session.contract.read_only,
+            unresolved_pytest,
+            mutation_path.as_deref(),
+        );
         // HARD EPISTEMIC BOUNDARY:
         // The evaluator receives ONLY:
         //   - the exact action(s) that physically crossed the ActionGate
@@ -66,12 +184,12 @@ impl CorticalLoop {
         // Keep the authoritative full action in the execution/audit record,
         // but bound the representation sent to the LLM evaluator. Large
         // write_file payloads must not consume the light-model context window.
-        let evaluator_action: String = executed_action.chars().take(2000).collect();
+        let evaluator_action = truncate_action_for_evaluator(&executed_action, 2000);
 
         // The action is supplied separately as ACTION TAKEN. Do not duplicate
         // it inside the physical-evidence context.
         let eval_evidence_context =
-            format!("PHYSICAL EVIDENCE PRODUCED BY THOSE ACTION(S):\\n{}", evidence);
+            format!("PHYSICAL EVIDENCE PRODUCED BY THOSE ACTION(S):\n{}", evidence);
 
         // HALT TURNS ONLY: a halt's own evidence is just the [HALT] line, so the
         // evaluator cannot see the success markers that justify it, and the HALT
@@ -104,55 +222,10 @@ impl CorticalLoop {
             Err(e) => {
                 self.log(format!("\x1b[31m>> [CORTEX FATAL] Evaluator panicked: {}\x1b[0m", e));
 
-                // If deterministic physical proof already succeeded, do not let an evaluator timeout discard progress
-                if evidence.contains("[COMPILE_OK]") || evidence.contains("[PATCH_FUNCTION_OK]") {
-                    let fallback_eval = crate::epistemic_engine::CriticResponse {
-                        critique: "Deterministic physical compiler check passed; evaluator fallback applied.".to_string(),
-                        confidence_modifier: 0.35,
-                        approved: true,
-                    };
-                    session.record_evidence(&evidence, &fallback_eval, h_id);
-                } else if ["[READ_CHUNK_OK]", "[READ_OK]", "[READ_FUNCTION_OK]", "[SEARCH_CODE_OK]"]
-                    .iter()
-                    .any(|m| evidence.contains(m))
-                {
-                    // An evaluator outage must not erase successful recon from the
-                    // graph view the strategist and critic read, or they diverge
-                    // from the coverage ledger (which reads local_evidence) and
-                    // deadlock on "gaps" that were already read.
-                    let neutral = crate::epistemic_engine::CriticResponse {
-                        critique:
-                            "Evaluator unavailable; recon evidence recorded with neutral modifier."
-                                .to_string(),
-                        confidence_modifier: 0.0,
-                        approved: true,
-                    };
-                    session.record_evidence(&evidence, &neutral, h_id);
-                }
-
                 let typed_max_rel =
                     typed_evidence.iter().map(|r| r.reliability).fold(0.0_f32, f32::max);
-                let (tag, mod_val) = if evidence.contains("[COMPILE_OK]")
-                    || evidence.contains("[PATCH_FUNCTION_OK]")
-                {
-                    ("eval_err_fallback:compile_or_patch", 0.35)
-                } else if ["[READ_CHUNK_OK]", "[READ_OK]", "[READ_FUNCTION_OK]", "[SEARCH_CODE_OK]"]
-                    .iter()
-                    .any(|m| evidence.contains(m))
-                {
-                    ("eval_err_fallback:recon", 0.0)
-                } else if typed_max_rel >= 0.85 {
-                    let fallback_eval = crate::epistemic_engine::CriticResponse {
-                        critique: "Typed physical evidence verified; evaluator fallback applied."
-                            .to_string(),
-                        confidence_modifier: 0.20,
-                        approved: true,
-                    };
-                    session.record_evidence(&evidence, &fallback_eval, h_id);
-                    ("eval_err_fallback:typed_verified", 0.20)
-                } else {
-                    ("eval_err_fallback:unrecorded", 0.0)
-                };
+                let (tag, mod_val) =
+                    apply_error_fallback(session, &evidence, typed_max_rel, h_id);
                 let after =
                     session.graph.nodes.get(&h_id).map(|n| n.belief_score).unwrap_or(belief);
                 append_eval_journal(
@@ -700,6 +773,68 @@ impl CorticalLoop {
                         "CURRENT-TURN PHYSICAL EVIDENCE:\n{}\n\n                         HISTORICAL TASK EVIDENCE (CONTEXT ONLY):\n{}",
                         evidence, sanitized_history
                     );
+                    for p in &session.contract.required_artifact_paths {
+                        let is_doc =
+                            p.path.ends_with(".md") || p.path.ends_with(".txt");
+                        if !is_doc {
+                            continue;
+                        }
+                        let Ok(raw_body) = std::fs::read_to_string(&p.path)
+                        else {
+                            continue;
+                        };
+                        let mut defs =
+                            super::write_gate::deliverable_contract_defects(
+                                &session.contract.objective,
+                                &raw_body,
+                            );
+                        let (fence, ending, tiny) =
+                            super::write_gate::deliverable_truncation_flags(
+                                &raw_body,
+                                true,
+                            );
+                        if fence {
+                            defs.push("unclosed ``` fence".into());
+                        }
+                        if ending {
+                            defs.push("truncated ending".into());
+                        }
+                        if tiny {
+                            defs.push("too short".into());
+                        }
+                        if !defs.is_empty() {
+                            let msg = defs.join("; ");
+                            self.log(format!(
+                                "\x1b[1;33m>> [CORTEX] Terminal HALT rejected: \
+`{}` invalid: {}\x1b[0m",
+                                p.path, msg
+                            ));
+                            if let Some(pos) =
+                                session.local_evidence.rfind(evidence.as_str())
+                            {
+                                session.local_evidence.replace_range(
+                                    pos..pos + evidence.len(),
+                                    "",
+                                );
+                            }
+                            session.local_evidence.push_str(&format!(
+                                "\n[HALT_REJECTED] Deliverable `{}` fails \
+verification: {}. Rewrite the complete artifact before halting.\n",
+                                p.path, msg
+                            ));
+                            append_eval_journal(
+                                session.best_hypothesis_id,
+                                &h_content,
+                                "halt_rejected:artifact_contract".into(),
+                                &evidence,
+                                belief,
+                                eval_after,
+                                eval.confidence_modifier,
+                            );
+                            return Ok(CortexState::Strategize);
+                        }
+                    }
+
                     // A write-artifact mission is judged on the artifact itself: the evidence
                     // otherwise holds only `[WRITE_OK] <path>`, never the content.
                     let verification_evidence = {
@@ -1087,5 +1222,107 @@ mod eval_journal_tests {
     fn none_and_nil_uuid_produce_distinct_journal_node_ids() {
         assert_ne!(journal_node_id(None), journal_node_id(Some(Uuid::nil())));
         assert_eq!(journal_node_id(None), "none");
+    }
+}
+
+#[cfg(test)]
+mod evaluator_label_tests {
+    use super::{evaluator_strategy_label, truncate_action_for_evaluator};
+
+    #[test]
+    fn forced_write_overrides_stale_read_hypothesis() {
+        let label = evaluator_strategy_label(
+            "read_file:src/executor.rs",
+            "[WRITE_OK] mission_05_reliability_defect.md",
+            false,
+            true,
+            false,
+            Some("mission_05_reliability_defect.md"),
+        );
+        assert!(label.starts_with("write_file / patch deliverable:"));
+        assert!(label.contains("mission_05_reliability_defect.md"));
+    }
+
+    #[test]
+    fn truncate_action_marks_elision_and_preserves_short() {
+        assert_eq!(truncate_action_for_evaluator("abc", 3), "abc");
+        let out = truncate_action_for_evaluator("abcdef", 3);
+        assert!(out.starts_with("abc\n"));
+        assert!(out.contains("ACTION PAYLOAD ELIDED FOR EVALUATOR"));
+    }
+}
+
+#[cfg(test)]
+mod eval_err_fallback_patch_vs_compile_tests {
+    use super::apply_error_fallback;
+    use crate::cognition::epistemic_session::EpistemicSession;
+    use crate::cognition_graph::NodeKind;
+    use crate::completion_engine::{
+        CompletionCondition as CC, SubgoalCompletionEngine,
+    };
+
+    #[test]
+    fn patch_only_fallback_stays_below_min_belief_on_halt() {
+        let mut session = EpistemicSession::new("Patch src/lib.rs");
+        session.contract.conditions =
+            vec![CC::PatchMarkerAcquired, CC::MinBeliefScore(0.65)];
+        let h_id = session.graph.add_node(
+            NodeKind::Hypothesis,
+            "patch_function:src/lib.rs:foo",
+            0.50,
+            100,
+        );
+        session.best_hypothesis_id = Some(h_id);
+
+        let patch_ev = concat!(
+            "[PATCH_FUNCTION_OK] src/lib.rs:foo\n",
+            "Updated function 'foo' in src/lib.rs\n"
+        );
+        let (tag, mod_val) =
+            apply_error_fallback(&mut session, patch_ev, 1.0, h_id);
+        assert_eq!(tag, "eval_err_fallback:patch_only");
+        assert!(mod_val.abs() < 1e-6);
+
+        let belief = session.graph.nodes[&h_id].belief_score;
+        assert!(belief < 0.65, "belief={belief}");
+        assert!(!SubgoalCompletionEngine::evaluate(
+            &session.contract,
+            patch_ev,
+            belief,
+        ));
+        assert!(SubgoalCompletionEngine::evaluate(
+            &session.contract,
+            patch_ev,
+            0.7975,
+        ));
+    }
+
+    #[test]
+    fn compile_ok_fallback_boosts_and_conformance_fail_blocks() {
+        let mut session = EpistemicSession::new("Fix t.py");
+        let h_id = session.graph.add_node(
+            NodeKind::Hypothesis,
+            "patch_function:t.py:f",
+            0.50,
+            100,
+        );
+        session.best_hypothesis_id = Some(h_id);
+
+        let bad_ev = concat!(
+            "[PATCH_FUNCTION_OK] t.py:f\n",
+            "[WRITE_CONFORMANCE_FAILED] t.py: pytest failed\n"
+        );
+        let (bad_tag, bad_mod) =
+            apply_error_fallback(&mut session, bad_ev, 1.0, h_id);
+        assert_eq!(bad_tag, "eval_err_fallback:unrecorded");
+        assert!(bad_mod.abs() < 1e-6);
+
+        let ok_ev = "[COMPILE_OK] Package(s) foo ok.\n";
+        let (ok_tag, ok_mod) =
+            apply_error_fallback(&mut session, ok_ev, 1.0, h_id);
+        assert_eq!(ok_tag, "eval_err_fallback:compile");
+        assert!((ok_mod - 0.35).abs() < 1e-6);
+        let belief = session.graph.nodes[&h_id].belief_score;
+        assert!((belief - 0.7975).abs() < 1e-4, "belief={belief}");
     }
 }

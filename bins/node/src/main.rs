@@ -1,3 +1,4 @@
+use afx_bridge::{BridgeClient, BridgeConfig};
 use axum::{
     body::Body,
     extract::{Json, State},
@@ -15,12 +16,13 @@ use nexus_substrate::kernel::safe_vmo::SafeVmo;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Semaphore};
 
 // --- State Management ---
 struct NodeState {
     vmo_registry: Mutex<HashMap<u32, SafeVmo>>,
     auth_token: String,
+    bridge_checks: Semaphore,
 }
 
 #[derive(Deserialize)]
@@ -72,6 +74,106 @@ struct VmoEntropyReq {
 #[derive(Serialize)]
 struct VmoEntropyRes {
     entropy: f32,
+}
+
+#[derive(Serialize)]
+struct BridgeCapabilitiesRes {
+    value: u64,
+    platform_id: String,
+}
+
+#[derive(Serialize)]
+struct BridgeStatusRes {
+    connected: bool,
+    ping: bool,
+    capabilities: Option<BridgeCapabilitiesRes>,
+}
+
+#[derive(Serialize)]
+struct BridgeProtocolRes {
+    magic: String,
+    version: u16,
+    platform: &'static str,
+    platform_id: String,
+}
+
+#[derive(Serialize)]
+struct BridgeInventoryCapabilitiesRes {
+    value: u64,
+    advertised_operations: &'static [&'static str],
+}
+
+#[derive(Serialize)]
+struct BridgeInventoryRes {
+    connected: bool,
+    client_authenticated: bool,
+    ping: bool,
+    protocol: Option<BridgeProtocolRes>,
+    capabilities: Option<BridgeInventoryCapabilitiesRes>,
+    execution_enabled: bool,
+}
+
+fn bridge_inventory_payload(
+    result: Result<afx_bridge::Capabilities, ()>,
+) -> (StatusCode, BridgeInventoryRes) {
+    match result {
+        Ok(capabilities) => (
+            StatusCode::OK,
+            BridgeInventoryRes {
+                connected: true,
+                client_authenticated: true,
+                ping: true,
+                protocol: Some(BridgeProtocolRes {
+                    magic: String::from_utf8_lossy(&afx_bridge::MAGIC).into_owned(),
+                    version: afx_bridge::PROTOCOL_VERSION,
+                    platform: "android",
+                    platform_id: format!("0x{:08X}", capabilities.platform_id),
+                }),
+                capabilities: Some(BridgeInventoryCapabilitiesRes {
+                    value: capabilities.value,
+                    advertised_operations: &["PING", "CAPS"],
+                }),
+                execution_enabled: false,
+            },
+        ),
+        Err(()) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            BridgeInventoryRes {
+                connected: false,
+                client_authenticated: false,
+                ping: false,
+                protocol: None,
+                capabilities: None,
+                execution_enabled: false,
+            },
+        ),
+    }
+}
+
+fn bridge_status_payload(
+    result: Result<afx_bridge::Capabilities, ()>,
+) -> (StatusCode, BridgeStatusRes) {
+    match result {
+        Ok(capabilities) => (
+            StatusCode::OK,
+            BridgeStatusRes {
+                connected: true,
+                ping: true,
+                capabilities: Some(BridgeCapabilitiesRes {
+                    value: capabilities.value,
+                    platform_id: format!("0x{:08X}", capabilities.platform_id),
+                }),
+            },
+        ),
+        Err(()) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            BridgeStatusRes {
+                connected: false,
+                ping: false,
+                capabilities: None,
+            },
+        ),
+    }
 }
 
 // --- Middleware: Sovereign Guard ---
@@ -292,6 +394,94 @@ async fn execute_physical(Json(action): Json<AgentAction>) -> impl IntoResponse 
     }
 }
 
+async fn bridge_status(State(state): State<Arc<NodeState>>) -> impl IntoResponse {
+    let _permit = match state.bridge_checks.try_acquire() {
+        Ok(permit) => permit,
+        Err(_) => {
+            let (status, payload) = bridge_status_payload(Err(()));
+            return (status, Json(payload)).into_response();
+        }
+    };
+
+    let result = tokio::task::spawn_blocking(|| {
+        let mut client = BridgeClient::connect(&BridgeConfig::default())?;
+        client.ping()?;
+        client.capabilities()
+    })
+    .await;
+
+    let bridge_result = match result {
+        Ok(Ok(capabilities)) => Ok(capabilities),
+        Ok(Err(_)) | Err(_) => Err(()),
+    };
+
+    let (status, payload) = bridge_status_payload(bridge_result);
+    (status, Json(payload)).into_response()
+}
+
+async fn bridge_inventory(State(state): State<Arc<NodeState>>) -> impl IntoResponse {
+    let _permit = match state.bridge_checks.try_acquire() {
+        Ok(permit) => permit,
+        Err(_) => {
+            let (status, payload) = bridge_inventory_payload(Err(()));
+            return (status, Json(payload)).into_response();
+        }
+    };
+
+    let result = tokio::task::spawn_blocking(|| {
+        let mut client = BridgeClient::connect(&BridgeConfig::default())?;
+        client.ping()?;
+        client.capabilities()
+    })
+    .await;
+
+    let bridge_result = match result {
+        Ok(Ok(capabilities)) => Ok(capabilities),
+        Ok(Err(_)) | Err(_) => Err(()),
+    };
+
+    let (status, payload) = bridge_inventory_payload(bridge_result);
+    (status, Json(payload)).into_response()
+}
+
+fn start_bridge_diagnostic() {
+    let enabled = std::env::var("AFX_BRIDGE_CHECK")
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes"
+            )
+        })
+        .unwrap_or(false);
+
+    if !enabled {
+        tracing::debug!("AthenaBridge diagnostic disabled");
+        return;
+    }
+
+    let _task = tokio::spawn(async {
+        let result = tokio::task::spawn_blocking(|| {
+            let mut client = BridgeClient::connect(&BridgeConfig::default())?;
+            client.ping()?;
+            client.capabilities()?;
+            Ok::<(), afx_bridge::BridgeError>(())
+        })
+        .await;
+
+        match result {
+            Ok(Ok(())) => {
+                tracing::info!("AthenaBridge diagnostic: authenticated PING and CAPS passed");
+            }
+            Ok(Err(_)) => {
+                tracing::warn!("AthenaBridge diagnostic failed; node HTTP service remains available");
+            }
+            Err(_) => {
+                tracing::warn!("AthenaBridge diagnostic task failed; node HTTP service remains available");
+            }
+        }
+    });
+}
+
 #[tokio::main]
 async fn main() {
     dotenvy::dotenv().ok();
@@ -311,6 +501,7 @@ async fn main() {
     let state = Arc::new(NodeState {
         vmo_registry: Mutex::new(HashMap::new()),
         auth_token,
+        bridge_checks: Semaphore::new(2),
     });
 
     let app = Router::new()
@@ -321,6 +512,8 @@ async fn main() {
         .route("/api/action/physical", post(execute_physical))
         .route("/api/forge/synthesize", post(synthesize_wasm))
         .route("/api/forge/execute", post(execute_wasm))
+        .route("/api/bridge/status", get(bridge_status))
+        .route("/api/bridge/inventory", get(bridge_inventory))
         .route("/", get(|| async { "Sovereign Muscle Node Online" }))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -336,8 +529,108 @@ async fn main() {
         }
     };
     tracing::info!(">> [NODE] Muscle active on {}", bind_addr);
+    start_bridge_diagnostic();
     if let Err(e) = axum::serve(listener, app).await {
         tracing::error!("Server error: {}", e);
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod bridge_status_tests {
+    use super::*;
+
+    #[test]
+    fn bridge_status_success_contains_capabilities() {
+        let capabilities = afx_bridge::Capabilities {
+            value: 42,
+            platform_id: 0x414E4452,
+        };
+
+        let (status, payload) = bridge_status_payload(Ok(capabilities));
+
+        assert_eq!(status, StatusCode::OK);
+        assert!(payload.connected);
+        assert!(payload.ping);
+
+        let result = payload.capabilities.expect("capabilities expected");
+        assert_eq!(result.value, 42);
+        assert_eq!(result.platform_id, "0x414E4452");
+    }
+
+    #[test]
+    fn bridge_status_failure_is_unavailable_without_details() {
+        let (status, payload) = bridge_status_payload(Err(()));
+
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!payload.connected);
+        assert!(!payload.ping);
+        assert!(payload.capabilities.is_none());
+    }
+}
+
+
+#[cfg(test)]
+mod bridge_status_limit_tests {
+    use tokio::sync::Semaphore;
+
+    #[test]
+    fn bridge_status_allows_two_concurrent_checks_only() {
+        let semaphore = Semaphore::new(2);
+
+        let first = semaphore.try_acquire().expect("first permit");
+        let second = semaphore.try_acquire().expect("second permit");
+
+        assert!(semaphore.try_acquire().is_err());
+
+        drop(first);
+        assert!(semaphore.try_acquire().is_ok());
+
+        drop(second);
+    }
+}
+
+
+#[cfg(test)]
+mod bridge_inventory_tests {
+    use super::*;
+
+    #[test]
+    fn inventory_success_reports_only_verified_operations() {
+        let capabilities = afx_bridge::Capabilities {
+            value: 42,
+            platform_id: afx_bridge::ANDROID_PLATFORM_ID,
+        };
+
+        let (status, payload) = bridge_inventory_payload(Ok(capabilities));
+
+        assert_eq!(status, StatusCode::OK);
+        assert!(payload.connected);
+        assert!(payload.client_authenticated);
+        assert!(payload.ping);
+        assert!(!payload.execution_enabled);
+
+        let protocol = payload.protocol.expect("protocol expected");
+        assert_eq!(protocol.magic, "AFX1");
+        assert_eq!(protocol.version, 1);
+        assert_eq!(protocol.platform, "android");
+        assert_eq!(protocol.platform_id, "0x414E4452");
+
+        let caps = payload.capabilities.expect("capabilities expected");
+        assert_eq!(caps.value, 42);
+        assert_eq!(caps.advertised_operations, &["PING", "CAPS"]);
+    }
+
+    #[test]
+    fn inventory_failure_reports_no_verified_connection() {
+        let (status, payload) = bridge_inventory_payload(Err(()));
+
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!payload.connected);
+        assert!(!payload.client_authenticated);
+        assert!(!payload.ping);
+        assert!(payload.protocol.is_none());
+        assert!(payload.capabilities.is_none());
+        assert!(!payload.execution_enabled);
     }
 }

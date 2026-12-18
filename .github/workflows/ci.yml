@@ -1,0 +1,31 @@
+name: Rust Workspace CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libopenblas-dev pkg-config libssl-dev
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy (--all-targets)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Check runtime_core (--no-default-features)
+        run: cargo check -p nexus_runtime_core --no-default-features
+      - name: Test workspace
+        run: cargo test --workspace
