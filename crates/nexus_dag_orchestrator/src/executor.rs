@@ -9,6 +9,19 @@ fn is_refused(stdout: &[u8]) -> bool {
         .any(|l| l.trim_start().starts_with("[TASK_REFUSED]"))
 }
 
+fn failure_body(code: i32, stderr: &str, stdout: &[u8]) -> String {
+    let out = String::from_utf8_lossy(stdout);
+    let lead = out
+        .lines()
+        .find(|l| l.trim_start().starts_with("[TASK_REFUSED]"))
+        .map(|l| format!("{}\n", l.trim()))
+        .unwrap_or_default();
+    format!(
+        "[TASK_FAILED] exit={}\n{}STDERR:\n{}\nSTDOUT:\n{}",
+        code, lead, stderr, out
+    )
+}
+
 pub struct DagExecutor {
     pub manager: DagManager,
 }
@@ -162,13 +175,7 @@ impl DagExecutor {
                             "\n[Orchestrator] Task [{}] FAILED with code: {} | {}",
                             task_id, out.status, err
                         );
-                        Err(format!(
-                            "[TASK_FAILED] exit={}\nSTDERR:\n{}\nSTDOUT:\n{}",
-                            c, err,
-                            String::from_utf8_lossy(
-                                &out.stdout
-                            )
-                        ))
+                        Err(failure_body(c, &err, &out.stdout))
                     }
                     Err(e) => {
                         eprintln!(
@@ -311,5 +318,32 @@ mod tests {
         let other = if failed == "a" { "b" } else { "a" };
         assert_eq!(exec.manager.nodes[failed].status, TaskStatus::Failed);
         assert_eq!(exec.manager.nodes[other].status, TaskStatus::Pending);
+    }
+}
+
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::{failure_body, is_refused};
+
+    #[test]
+    fn is_refused_matches_sentinel_line_only() {
+        assert!(is_refused(b"---- RESULT ----\n[TASK_REFUSED] no such task\n"));
+        assert!(is_refused(b"  [TASK_REFUSED] indented"));
+        assert!(!is_refused(b"all good\n"));
+        assert!(!is_refused(b"the log mentions [TASK_REFUSED] mid-line"));
+    }
+
+    #[test]
+    fn failure_body_leads_with_refusal_reason() {
+        let b = failure_body(1, "tool noise", b"x\n[TASK_REFUSED] unresolvable\n");
+        assert!(b.starts_with("[TASK_FAILED] exit=1\n[TASK_REFUSED] unresolvable\n"));
+        assert!(b.contains("STDERR:\ntool noise"));
+    }
+
+    #[test]
+    fn failure_body_unchanged_without_refusal() {
+        let b = failure_body(2, "boom", b"out");
+        assert_eq!(b, "[TASK_FAILED] exit=2\nSTDERR:\nboom\nSTDOUT:\nout");
     }
 }
