@@ -86,7 +86,7 @@ fn run_dag(executor: &mut DagExecutor, tick_sleep: Duration) -> RunOutcome {
             eprintln!("\n[-] DAG Execution Halted. One or more tasks failed.");
             for (id, node) in &executor.manager.nodes {
                 if node.status == TaskStatus::Failed {
-                    let ev = node.result_evidence.chars().take(800).collect::<String>();
+                    let ev = summarize_evidence(&node.result_evidence);
                     eprintln!(
                         "  -> [{}] {}",
                         id,
@@ -116,6 +116,16 @@ fn run_dag(executor: &mut DagExecutor, tick_sleep: Duration) -> RunOutcome {
         loop_count += 1;
         thread::sleep(tick_sleep);
     }
+}
+
+fn summarize_evidence(ev: &str) -> String {
+    let n = ev.chars().count();
+    if n <= 800 {
+        return ev.to_string();
+    }
+    let head: String = ev.chars().take(300).collect();
+    let tail: String = ev.chars().skip(n - 500).collect();
+    format!("{}\n…[{} chars omitted]…\n{}", head, n - 800, tail)
 }
 
 fn should_continue_after_zero_progress(manager: &DagManager) -> bool {
@@ -190,5 +200,24 @@ mod run_dag_tests {
     #[test]
     fn run_dag_reports_complete() {
         assert_eq!(run(node("a", vec![], TaskStatus::Completed)), RunOutcome::Complete);
+    }
+}
+
+#[cfg(test)]
+mod summarize_tests {
+    use super::summarize_evidence;
+
+    #[test]
+    fn summary_keeps_both_ends() {
+        let s = format!("START{}END", "x".repeat(5000));
+        let out = summarize_evidence(&s);
+        assert!(out.starts_with("START"));
+        assert!(out.ends_with("END"));
+        assert!(out.chars().count() < 900);
+    }
+
+    #[test]
+    fn short_evidence_is_unchanged() {
+        assert_eq!(summarize_evidence("short"), "short");
     }
 }

@@ -71,8 +71,7 @@ impl DagManager {
         if let Some(node) = self.nodes.get_mut(id) {
             node.status = TaskStatus::Failed;
             // Cap retained failure evidence (char-safe) to bound memory.
-            let head: String = output.chars().take(4096).collect();
-            node.result_evidence = head;
+            node.result_evidence = cap_failure_evidence(&output);
         }
     }
 }
@@ -81,6 +80,20 @@ impl Default for DagManager {
     fn default() -> Self {
         Self::new()
     }
+}
+
+const FAIL_HEAD: usize = 1500;
+const FAIL_TAIL: usize = 2500;
+
+/// Keep head and tail of failure output (char-safe) so trailing errors survive.
+fn cap_failure_evidence(output: &str) -> String {
+    let total = output.chars().count();
+    if total <= FAIL_HEAD + FAIL_TAIL {
+        return output.to_string();
+    }
+    let head: String = output.chars().take(FAIL_HEAD).collect();
+    let tail: String = output.chars().skip(total - FAIL_TAIL).collect();
+    format!("{}\n…[truncated {} chars]…\n{}", head, total - FAIL_HEAD - FAIL_TAIL, tail)
 }
 
 #[cfg(test)]
@@ -142,5 +155,39 @@ mod tests {
         dag.complete_task("task_c", "Ok".into());
         let ready = dag.get_ready_tasks();
         assert_eq!(ready, vec!["task_d"]);
+    }
+}
+
+#[cfg(test)]
+mod fail_evidence_tests {
+    use super::*;
+
+    fn failed_node_evidence(body: String) -> String {
+        let mut dag = DagManager::new();
+        dag.add_task(TaskNode {
+            id: "a".to_string(),
+            description: "d".to_string(),
+            required_tier: "light".to_string(),
+            dependencies: vec![],
+            status: TaskStatus::Pending,
+            result_evidence: String::new(),
+        });
+        dag.fail_task("a", body);
+        dag.nodes["a"].result_evidence.clone()
+    }
+
+    #[test]
+    fn long_failure_keeps_head_and_tail() {
+        let body = format!("HEAD_MARK{}TAIL_MARK", "é".repeat(10_000));
+        let ev = failed_node_evidence(body);
+        assert!(ev.starts_with("HEAD_MARK"));
+        assert!(ev.ends_with("TAIL_MARK"));
+        assert!(ev.contains("[truncated"));
+        assert!(ev.chars().count() < 4100);
+    }
+
+    #[test]
+    fn short_failure_is_unchanged() {
+        assert_eq!(failed_node_evidence("boom".to_string()), "boom");
     }
 }
