@@ -54,16 +54,31 @@ fn main() {
     }
 
     let mut executor = DagExecutor::new(manager);
-    let mut loop_count = 1;
-
     println!("\n[*] Executing Directed Acyclic Graph...\n");
 
+    let code = match run_dag(&mut executor, Duration::from_secs(2)) {
+        RunOutcome::Complete => 0,
+        _ => 1,
+    };
+    std::process::exit(code);
+}
+
+#[derive(Debug, PartialEq)]
+enum RunOutcome {
+    Complete,
+    Failed,
+    Stalled,
+    ExecError,
+}
+
+fn run_dag(executor: &mut DagExecutor, tick_sleep: Duration) -> RunOutcome {
+    let mut loop_count = 1;
     loop {
         let all_complete =
             executor.manager.nodes.values().all(|n| n.status == TaskStatus::Completed);
         if all_complete {
             println!("\n[+] DAG Execution Complete. All nodes synchronized.");
-            break;
+            return RunOutcome::Complete;
         }
 
         let failed = executor.manager.nodes.values().any(|n| n.status == TaskStatus::Failed);
@@ -79,7 +94,7 @@ fn main() {
                     );
                 }
             }
-            break;
+            return RunOutcome::Failed;
         }
 
         println!("--- [Tick {}] Evaluating DAG State ---", loop_count);
@@ -88,20 +103,18 @@ fn main() {
                 if should_continue_after_zero_progress(&executor.manager) {
                     continue;
                 }
-                eprintln!(
-                    "  -> No tasks ready (cycle or missing dependency)."
-                );
-                break;
+                eprintln!("  -> No tasks ready (cycle or missing dependency).");
+                return RunOutcome::Stalled;
             }
             Ok(_) => {}
             Err(e) => {
                 eprintln!("[-] Executor Error: {}", e);
-                break;
+                return RunOutcome::ExecError;
             }
         }
 
         loop_count += 1;
-        thread::sleep(Duration::from_secs(2)); // Pause for API rate limits and stdout clarity
+        thread::sleep(tick_sleep);
     }
 }
 
@@ -136,5 +149,46 @@ mod tests {
         assert!(!should_continue_after_zero_progress(&dag));
         dag.fail_task("b", "err".to_string());
         assert!(should_continue_after_zero_progress(&dag));
+    }
+}
+
+#[cfg(test)]
+mod run_dag_tests {
+    use super::{run_dag, RunOutcome};
+    use nexus_dag_orchestrator::executor::DagExecutor;
+    use nexus_dag_orchestrator::graph::{DagManager, TaskNode, TaskStatus};
+    use std::time::Duration;
+
+    fn node(id: &str, deps: Vec<&str>, status: TaskStatus) -> TaskNode {
+        TaskNode {
+            id: id.to_string(),
+            description: "t".to_string(),
+            required_tier: "light".to_string(),
+            dependencies: deps.into_iter().map(String::from).collect(),
+            status,
+            result_evidence: String::new(),
+        }
+    }
+
+    fn run(n: TaskNode) -> RunOutcome {
+        let mut dag = DagManager::new();
+        dag.add_task(n);
+        let mut ex = DagExecutor::new(dag);
+        run_dag(&mut ex, Duration::ZERO)
+    }
+
+    #[test]
+    fn run_dag_reports_failed() {
+        assert_eq!(run(node("a", vec![], TaskStatus::Failed)), RunOutcome::Failed);
+    }
+
+    #[test]
+    fn run_dag_reports_stalled_on_missing_dep() {
+        assert_eq!(run(node("a", vec!["missing"], TaskStatus::Pending)), RunOutcome::Stalled);
+    }
+
+    #[test]
+    fn run_dag_reports_complete() {
+        assert_eq!(run(node("a", vec![], TaskStatus::Completed)), RunOutcome::Complete);
     }
 }

@@ -112,7 +112,12 @@ async fn main() {
         println!(">> [GATEWAY] Workspace root for tools: {}", workspace_root.display());
 
         let gateway = ApiGateway::new();
-        let request = AgentRequest { prompt: prompt.clone(), temperature: 0.2, max_tokens: 32768 };
+        let contract = "\n\n[OUTPUT CONTRACT] If you cannot complete the task (unresolvable objective, missing inputs, blocked), begin your final answer with the exact token [TASK_REFUSED] followed by the reason. Never use that token otherwise.";
+        let request = AgentRequest {
+            prompt: format!("{}{}", prompt, contract),
+            temperature: 0.2,
+            max_tokens: 32768,
+        };
 
         match gateway.dispatch_with_tools(request, &cascade, &workspace_root) {
             Ok(response) => {
@@ -121,6 +126,10 @@ async fn main() {
                 println!("---- RESULT ----");
                 println!("{}", response.text);
                 println!("----------------");
+                if is_refusal(&response.text) {
+                    eprintln!(">> [TASK_REFUSED] minion declined the task; exiting nonzero.");
+                    std::process::exit(1);
+                }
             }
             Err(e) => {
                 eprintln!(">> [GATEWAY ERROR] {}", e);
@@ -130,4 +139,20 @@ async fn main() {
     }
 
     println!(">> [NEXUS MINION] Execution cycle complete.");
+}
+
+fn is_refusal(text: &str) -> bool {
+    text.trim_start().starts_with("[TASK_REFUSED]")
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::is_refusal;
+
+    #[test]
+    fn detects_refusal_sentinel() {
+        assert!(is_refusal("  [TASK_REFUSED] no such objective"));
+        assert!(!is_refusal("Done. Wrote file."));
+        assert!(!is_refusal("The user said [TASK_REFUSED] earlier"));
+    }
 }

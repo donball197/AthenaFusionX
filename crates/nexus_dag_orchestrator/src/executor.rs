@@ -3,6 +3,12 @@ use std::env;
 use std::path::PathBuf;
 use std::process::Command;
 
+fn is_refused(stdout: &[u8]) -> bool {
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .any(|l| l.trim_start().starts_with("[TASK_REFUSED]"))
+}
+
 pub struct DagExecutor {
     pub manager: DagManager,
 }
@@ -140,7 +146,7 @@ impl DagExecutor {
                     .arg(&prompt)
                     .output();
                 match output {
-                    Ok(out) if out.status.success() => {
+                    Ok(out) if out.status.success() && !is_refused(&out.stdout) => {
                         let t = String::from_utf8_lossy(
                             &out.stdout
                         ).to_string();
