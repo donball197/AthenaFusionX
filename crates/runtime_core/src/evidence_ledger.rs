@@ -352,6 +352,8 @@ pub struct Facts {
     /// Any `[HALT_REJECTED*]` or `[AUTO_HALT_REJECT]`.
     pub last_halt_reject: Option<usize>,
     pub last_halt_reject_kind: Option<HaltRejectKind>,
+    pub last_mission_verify_reject: Option<usize>,
+    pub mission_verify_failed_after_last_write: bool,
 
     /// Last rejection considered by `artifact_vetoed_after_last_write`:
     /// `[CRITIC_VETO]` (when not halt-reasoning-only), `[HALT_REJECTED]`,
@@ -366,7 +368,13 @@ pub struct Facts {
 
     pub last_conformance_failed: Option<usize>,
     pub last_conformance_passed: Option<usize>,
+    pub has_conformance_failed: bool,
     pub conformance_currently_failed: bool,
+
+    pub strategy_violations_since_progress: usize,
+    pub vetoes_since_progress: usize,
+    pub conformance_fails_since_recovery: usize,
+    pub coder_recovery_count: usize,
 
     pub last_loop_veto: Option<usize>,
     pub has_deterministic_halt: bool,
@@ -553,6 +561,9 @@ pub fn derive_facts(events: &[EvidenceEvent], target: Option<&str>) -> Facts {
             EvidenceEvent::HaltRejected { kind, .. } => {
                 f.last_halt_reject = Some(idx);
                 f.last_halt_reject_kind = Some(*kind);
+                if *kind == HaltRejectKind::Mission {
+                    f.last_mission_verify_reject = Some(idx);
+                }
                 if matches!(
                     kind,
                     HaltRejectKind::Mission | HaltRejectKind::SummaryMismatch | HaltRejectKind::Other
@@ -574,6 +585,12 @@ pub fn derive_facts(events: &[EvidenceEvent], target: Option<&str>) -> Facts {
                     f.has_deterministic_halt = true;
                 }
             }
+            EvidenceEvent::Signal {
+                signal: ControlSignal::CoderRecovery,
+                ..
+            } => {
+                f.coder_recovery_count += 1;
+            }
             _ => {}
         }
     }
@@ -587,12 +604,78 @@ pub fn derive_facts(events: &[EvidenceEvent], target: Option<&str>) -> Facts {
             (f.last_standard_mutation, f.last_artifact_reject),
             (Some(w), Some(r)) if r > w
         );
+    f.mission_verify_failed_after_last_write =
+        match (f.last_standard_mutation, f.last_mission_verify_reject) {
+            (Some(w), Some(m)) => m > w,
+            (None, Some(_)) => true,
+            _ => false,
+        };
     f.rewrite_available = target_norm.is_some() && f.target_rewrite_cycles < 3;
+    f.has_conformance_failed = f.last_conformance_failed.is_some();
     f.conformance_currently_failed = match (f.last_conformance_failed, f.last_conformance_passed) {
         (Some(fail), Some(pass)) => fail > pass,
         (Some(_), None) => true,
         _ => false,
     };
+
+    let last_progress_idx = events
+        .iter()
+        .rposition(|ev| {
+            ev.is_standard_mutation()
+                || matches!(
+                    ev,
+                    EvidenceEvent::CmdOk { .. }
+                        | EvidenceEvent::WriteConformanceFailed { .. }
+                        | EvidenceEvent::Signal {
+                            signal: ControlSignal::CoderRecovery | ControlSignal::ConformanceEditNote,
+                            ..
+                        }
+                )
+        })
+        .unwrap_or(0);
+    for ev in &events[last_progress_idx..] {
+        match ev {
+            EvidenceEvent::StrategyViolation { .. } => f.strategy_violations_since_progress += 1,
+            EvidenceEvent::CriticVeto { .. }
+            | EvidenceEvent::LoopVeto { .. }
+            | EvidenceEvent::Signal {
+                signal:
+                    ControlSignal::CriticRepeatVeto
+                    | ControlSignal::AntiLoop
+                    | ControlSignal::ReplaceLinesRejected
+                    | ControlSignal::DiffPatchRejected,
+                ..
+            } => f.vetoes_since_progress += 1,
+            _ => {}
+        }
+    }
+
+    let last_recovery_reset = events
+        .iter()
+        .rposition(|ev| {
+            matches!(
+                ev,
+                EvidenceEvent::ConformancePassed { .. }
+                    | EvidenceEvent::Signal {
+                        signal: ControlSignal::CoderRecovery | ControlSignal::ConformanceProgressStep,
+                        ..
+                    }
+            )
+        })
+        .map(|idx| idx + 1)
+        .unwrap_or(0);
+    for ev in &events[last_recovery_reset..] {
+        if matches!(
+            ev,
+            EvidenceEvent::WriteConformanceFailed { .. }
+                | EvidenceEvent::Signal {
+                    signal: ControlSignal::PriorConformanceFailed,
+                    ..
+                }
+        ) {
+            f.conformance_fails_since_recovery += 1;
+        }
+    }
 
     f
 }
@@ -1050,6 +1133,223 @@ mod tests {
             let f = derive_facts(evs, *target);
             assert_eq!(f.rejected_after_last_write, *exp_rej, "{name}: rejected");
             assert_eq!(f.rewrite_available, *exp_rew, "{name}: rewrite_available");
+        }
+    }
+
+    #[test]
+    fn parse_covers_core_and_signal_markers() {
+        let ev = concat!(
+            ">> [WRITE CONFORMANCE] [WRITE_CONFORMANCE_FAILED] pytest failed\n",
+            "[READ_OK] src/lib.rs\n",
+            "[READ_CHUNK_OK] File: src/main.rs | Lines 1-10 of 20\n",
+            "[READ_FUNCTION_OK] src/lib.rs:run\n",
+            "[SEARCH_CODE_OK] Path: crates | Query: 'foo'\n",
+            "[CMD_OK] Command: cargo test\n",
+            "[WRITE_OK] Successfully synthesized and wrote report to out/r.md.\n",
+            "[WRITE_NOOP] out/r.md -- content identical to existing file\n",
+            "[DIFF_PATCH_OK] Applied changes to a.rs\n",
+            "[REPLACE_LINES_OK] Replaced lines 1-3 in b.rs\n",
+            "[PATCH_FUNCTION_OK] c.rs:bar\n",
+            "[PATCH_IDEMPOTENT_OK] c.rs:bar\n",
+            "[ATOMIC_PATCH_OK] Successfully patched 2 files: [\"a.rs\", \"b.rs\"]\n",
+            "[CRITIC_VETO] Missing section 2\n",
+            "[HALT_REJECTED] Mission verification failed: unmet\n",
+            "[HALT_REJECTED_SUMMARY_MISMATCH] mismatch\n",
+            "[HALT_REJECTED_REPORT] thin\n",
+            "[HALT_REJECTED_SYMBOLS] missing sym\n",
+            "[HALT_REJECTED_VERIFY_READ] read back\n",
+            "[AUTO_HALT_REJECT] auto\n",
+            "[LOOP_VETO] dup\n",
+            "[STRATEGY_VIOLATION] bad\n",
+            "[CODER_RECOVERY] step\n",
+            "[CONFORMANCE_PASSED] ok\n",
+            "[PRIOR_CONFORMANCE_FAILED] prior\n",
+            "[CONFORMANCE_PROGRESS_STEP] 1\n",
+            "[CRITIC_REPEAT_VETO] repeat\n",
+            "[ANTI-LOOP] loop\n",
+            "[REPLACE_LINES_REJECTED] syntax\n",
+            "[DIFF_PATCH_REJECTED] no match\n",
+            "[CONFORMANCE_EDIT_NOTE] note\n",
+            "[HALT] Deterministic contract is satisfied.\n",
+            "[NODE PHASE] done\n",
+        );
+        let parsed = parse(ev);
+        assert!(parsed.contains(&EvidenceEvent::WriteConformanceFailed {
+            raw: "pytest failed".into(),
+        }));
+        assert!(parsed.contains(&EvidenceEvent::ReadOk { path: "src/lib.rs".into() }));
+        assert!(parsed.contains(&EvidenceEvent::ReadChunkOk { path: "src/main.rs".into() }));
+        assert!(parsed.contains(&EvidenceEvent::ReadFunctionOk {
+            path: "src/lib.rs".into(),
+            function_name: "run".into(),
+        }));
+        assert!(parsed.contains(&EvidenceEvent::SearchCodeOk {
+            path: "crates".into(),
+            query: "foo".into(),
+        }));
+        assert!(parsed.contains(&EvidenceEvent::CmdOk { command: "cargo test".into() }));
+        assert!(parsed.contains(&EvidenceEvent::WriteOk { path: "out/r.md".into() }));
+        assert!(parsed.contains(&EvidenceEvent::WriteNoop { path: "out/r.md".into() }));
+        assert!(parsed.contains(&EvidenceEvent::PatchOk {
+            kind: PatchKind::DiffPatch,
+            path: Some("a.rs".into()),
+            function_name: None,
+        }));
+        assert!(parsed.contains(&EvidenceEvent::PatchOk {
+            kind: PatchKind::ReplaceLines,
+            path: Some("b.rs".into()),
+            function_name: None,
+        }));
+        assert!(parsed.contains(&EvidenceEvent::PatchOk {
+            kind: PatchKind::PatchFunction,
+            path: Some("c.rs".into()),
+            function_name: Some("bar".into()),
+        }));
+        assert!(parsed.contains(&EvidenceEvent::PatchOk {
+            kind: PatchKind::PatchIdempotent,
+            path: Some("c.rs".into()),
+            function_name: Some("bar".into()),
+        }));
+        assert!(parsed.contains(&EvidenceEvent::PatchOk {
+            kind: PatchKind::AtomicPatch,
+            path: None,
+            function_name: None,
+        }));
+        assert!(parsed.iter().any(|e| matches!(
+            e,
+            EvidenceEvent::HaltRejected { kind: HaltRejectKind::Mission, .. }
+        )));
+        assert!(parsed.iter().any(|e| matches!(
+            e,
+            EvidenceEvent::HaltRejected { kind: HaltRejectKind::SummaryMismatch, .. }
+        )));
+        assert!(parsed.iter().any(|e| matches!(
+            e,
+            EvidenceEvent::HaltRejected { kind: HaltRejectKind::Report, .. }
+        )));
+        assert!(parsed.iter().any(|e| matches!(
+            e,
+            EvidenceEvent::HaltRejected { kind: HaltRejectKind::Symbols, .. }
+        )));
+        assert!(parsed.iter().any(|e| matches!(
+            e,
+            EvidenceEvent::HaltRejected { kind: HaltRejectKind::VerifyRead, .. }
+        )));
+        assert!(parsed.iter().any(|e| matches!(
+            e,
+            EvidenceEvent::HaltRejected { kind: HaltRejectKind::AutoReject, .. }
+        )));
+        assert!(parsed.iter().any(|e| matches!(
+            e,
+            EvidenceEvent::Halt { deterministic_contract_satisfied: true, .. }
+        )));
+    }
+
+    #[test]
+    fn strategize_scan_facts_match_legacy_loops() {
+        fn legacy_mission_blocked(ev: &str) -> bool {
+            let clean = strip_read_bodies_for_markers(ev);
+            let mut blocked = false;
+            for l in clean.lines() {
+                let t = l.trim_start();
+                if t.starts_with("[WRITE_OK]")
+                    || t.starts_with("[PATCH_FUNCTION_OK]")
+                    || t.starts_with("[DIFF_PATCH_OK]")
+                    || t.starts_with("[REPLACE_LINES_OK]")
+                {
+                    blocked = false;
+                } else if t.starts_with("[HALT_REJECTED] Mission verification failed") {
+                    blocked = true;
+                }
+            }
+            blocked
+        }
+
+        fn legacy_deadlock_counters(ev: &str) -> (usize, usize, usize, usize) {
+            let clean_ev = strip_read_bodies_for_markers(ev);
+            let lines: Vec<&str> = clean_ev.lines().collect();
+            let last_ok = lines
+                .iter()
+                .rposition(|l| {
+                    let t = l.trim_start();
+                    t.starts_with("[WRITE_OK]")
+                        || t.starts_with("[REPLACE_LINES_OK]")
+                        || t.starts_with("[DIFF_PATCH_OK]")
+                        || t.starts_with("[PATCH_FUNCTION_OK]")
+                        || t.starts_with("[CMD_OK]")
+                        || t.starts_with("[CODER_RECOVERY]")
+                        || t.starts_with("[WRITE_CONFORMANCE_FAILED]")
+                        || t.starts_with("[CONFORMANCE_EDIT_NOTE]")
+                })
+                .unwrap_or(0);
+            let v_count = lines[last_ok..]
+                .iter()
+                .filter(|l| l.trim_start().starts_with("[STRATEGY_VIOLATION]"))
+                .count();
+            let c_vetoes = lines[last_ok..]
+                .iter()
+                .filter(|l| {
+                    let t = l.trim_start();
+                    t.starts_with("[CRITIC_VETO]")
+                        || t.starts_with("[CRITIC_REPEAT_VETO]")
+                        || t.starts_with("[LOOP_VETO]")
+                        || t.starts_with("[ANTI-LOOP]")
+                        || t.starts_with("[REPLACE_LINES_REJECTED]")
+                        || t.starts_with("[DIFF_PATCH_REJECTED]")
+                })
+                .count();
+            let last_reset = lines
+                .iter()
+                .rposition(|l| {
+                    let t = l.trim_start();
+                    t.starts_with("[CODER_RECOVERY]")
+                        || t.starts_with("[CONFORMANCE_PASSED]")
+                        || t.starts_with("[CONFORMANCE_PROGRESS_STEP]")
+                })
+                .map(|idx| idx + 1)
+                .unwrap_or(0);
+            let fails = lines[last_reset..]
+                .iter()
+                .filter(|l| {
+                    let t = l.trim_start();
+                    t.starts_with("[WRITE_CONFORMANCE_FAILED]")
+                        || t.starts_with("[PRIOR_CONFORMANCE_FAILED]")
+                })
+                .count();
+            let recoveries = lines
+                .iter()
+                .filter(|l| l.trim_start().starts_with("[CODER_RECOVERY]"))
+                .count();
+            (v_count, c_vetoes, fails, recoveries)
+        }
+
+        let cases = [
+            "",
+            "[WRITE_OK] a.py\n[HALT_REJECTED] Mission verification failed: unmet\n",
+            "[HALT_REJECTED] Mission verification failed: x\n[DIFF_PATCH_OK] Applied changes to a.py\n",
+            "[WRITE_OK] a.py\n[WRITE_CONFORMANCE_FAILED] err1\n[STRATEGY_VIOLATION] v1\n[CRITIC_VETO] c1\n[LOOP_VETO] c2\n",
+            "[WRITE_CONFORMANCE_FAILED] err1\n[PRIOR_CONFORMANCE_FAILED] err2\n[CODER_RECOVERY] r1\n[WRITE_CONFORMANCE_FAILED] err3\n[ANTI-LOOP] x\n[DIFF_PATCH_REJECTED] y\n",
+            "[WRITE_CONFORMANCE_FAILED] e1\n[CONFORMANCE_PASSED] ok\n[WRITE_CONFORMANCE_FAILED] e2\n[CONFORMANCE_PROGRESS_STEP] s\n",
+            "[READ_OK] x.rs\nFULL FILE CONTENT:\n[HALT_REJECTED] Mission verification failed: spoof\n[CRITIC_VETO] spoof\n[WRITE_OK] a.py\n",
+        ];
+
+        for ev in cases {
+            let f = EvidenceLedger::from_evidence(ev).facts(None);
+            assert_eq!(
+                f.mission_verify_failed_after_last_write,
+                legacy_mission_blocked(ev),
+                "mission_blocked mismatch on:\n{ev}"
+            );
+            assert_eq!(
+                (
+                    f.strategy_violations_since_progress,
+                    f.vetoes_since_progress,
+                    f.conformance_fails_since_recovery,
+                    f.coder_recovery_count,
+                ),
+                legacy_deadlock_counters(ev),
+                "deadlock counters mismatch on:\n{ev}"
+            );
         }
     }
 

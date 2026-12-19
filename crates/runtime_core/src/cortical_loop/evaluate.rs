@@ -953,6 +953,7 @@ verification: {}. Rewrite the complete artifact before halting.\n",
                             "\n[HALT_REJECTED_SUMMARY_MISMATCH] Deterministic artifact verifier failed: {}. Fix the artifact(s) and retry.\n",
                             msg
                         ));
+                        session.forget_last_halt();
                         append_eval_journal(
                             session.best_hypothesis_id,
                             &h_content,
@@ -1080,6 +1081,7 @@ verification: {}. Rewrite the complete artifact before halting.\n",
                                 conf_note,
                                 report.rationale
                             ));
+                            session.forget_last_halt();
                             append_eval_journal(
                                 session.best_hypothesis_id,
                                 &h_content,

@@ -687,23 +687,9 @@ impl CorticalLoop {
             && crate::evidence_markers::has_mutation_marker(&session.local_evidence)
             && !session.contract.required_artifact_paths.is_empty()
             && critic_veto_demands_halt(&session.local_evidence)
-            && !{
-                let clean = strip_read_bodies_for_markers(&session.local_evidence);
-                let mut blocked = false;
-                for l in clean.lines() {
-                    let t = l.trim_start();
-                    if t.starts_with("[WRITE_OK]")
-                        || t.starts_with("[PATCH_FUNCTION_OK]")
-                        || t.starts_with("[DIFF_PATCH_OK]")
-                        || t.starts_with("[REPLACE_LINES_OK]")
-                    {
-                        blocked = false;
-                    } else if t.starts_with("[HALT_REJECTED] Mission verification failed") {
-                        blocked = true;
-                    }
-                }
-                blocked
-            }
+            && !crate::evidence_ledger::EvidenceLedger::from_evidence(&session.local_evidence)
+                .facts(None)
+                .mission_verify_failed_after_last_write
             && crate::completion_engine::SubgoalCompletionEngine::reconnaissance_complete(
                 &session.contract,
                 &session.local_evidence,
@@ -723,23 +709,9 @@ impl CorticalLoop {
             && unwritten_targets.is_empty()
             && crate::evidence_markers::has_mutation_marker(&session.local_evidence)
             && !session.contract.required_artifact_paths.is_empty()
-            && ({
-                let clean = strip_read_bodies_for_markers(&session.local_evidence);
-                let mut blocked = false;
-                for l in clean.lines() {
-                    let t = l.trim_start();
-                    if t.starts_with("[WRITE_OK]")
-                        || t.starts_with("[PATCH_FUNCTION_OK]")
-                        || t.starts_with("[DIFF_PATCH_OK]")
-                        || t.starts_with("[REPLACE_LINES_OK]")
-                    {
-                        blocked = false;
-                    } else if t.starts_with("[HALT_REJECTED] Mission verification failed") {
-                        blocked = true;
-                    }
-                }
-                blocked
-            } || (artifact_vetoed_after_last_write(&session.local_evidence)
+            && (crate::evidence_ledger::EvidenceLedger::from_evidence(&session.local_evidence)
+                .facts(None)
+                .mission_verify_failed_after_last_write || (artifact_vetoed_after_last_write(&session.local_evidence)
                 && !critic_veto_demands_halt(&session.local_evidence)))
             && {
                 let target = session
@@ -1096,8 +1068,11 @@ impl CorticalLoop {
                 .map(str::to_string)
             {
                 let cleaned_ev = strip_read_bodies_for_markers(&session.local_evidence);
-                let prior_attempt = cleaned_ev.contains("[WRITE_CONFORMANCE_FAILED]")
-                    || artifact_vetoed_after_last_write(&session.local_evidence);
+                let ledger_facts =
+                    crate::evidence_ledger::EvidenceLedger::from_evidence(&session.local_evidence)
+                        .facts(None);
+                let prior_attempt =
+                    ledger_facts.has_conformance_failed || ledger_facts.rejected_after_last_write;
                 let existing_multiline = !target_path.ends_with(".md")
                     && !target_path.ends_with(".txt")
                     && std::path::Path::new(&target_path).is_file()
@@ -1107,40 +1082,10 @@ impl CorticalLoop {
                 if prior_attempt && existing_multiline {
                     // DEADLOCK BREAKER: 3+ strategy violations OR 3+ critic
                     // vetoes since last progress means the lock blocks repair.
-                    let clean_ev = strip_read_bodies_for_markers(&session.local_evidence);
-                    let (violation_count, vetoes_since_progress) = {
-                        let lines: Vec<&str> = clean_ev.lines().collect();
-                        let last_ok = lines
-                            .iter()
-                            .rposition(|l| {
-                                let t = l.trim_start();
-                                t.starts_with("[WRITE_OK]")
-                                    || t.starts_with("[REPLACE_LINES_OK]")
-                                    || t.starts_with("[DIFF_PATCH_OK]")
-                                    || t.starts_with("[PATCH_FUNCTION_OK]")
-                                    || t.starts_with("[CMD_OK]")
-                                    || t.starts_with("[CODER_RECOVERY]")
-                                    || t.starts_with("[WRITE_CONFORMANCE_FAILED]")
-                                    || t.starts_with("[CONFORMANCE_EDIT_NOTE]")
-                            })
-                            .unwrap_or(0);
-                        let since_progress = lines[last_ok..].join("\n");
-                        let v_count = strategy_violation_count(&since_progress);
-                        let c_vetoes = lines
-                            .iter()
-                            .skip(last_ok)
-                            .filter(|l| {
-                                let t = l.trim_start();
-                                t.starts_with("[CRITIC_VETO]")
-                                    || t.starts_with("[CRITIC_REPEAT_VETO]")
-                                    || t.starts_with("[LOOP_VETO]")
-                                    || t.starts_with("[ANTI-LOOP]")
-                                    || t.starts_with("[REPLACE_LINES_REJECTED]")
-                                    || t.starts_with("[DIFF_PATCH_REJECTED]")
-                            })
-                            .count();
-                        (v_count, c_vetoes)
-                    };
+                    let (violation_count, vetoes_since_progress) = (
+                        ledger_facts.strategy_violations_since_progress,
+                        ledger_facts.vetoes_since_progress,
+                    );
                     let slice_marker = format!("[CONFORMANCE_FILE_SLICE] {}", target_path);
                     let last_mutation_pos = [
                         "[WRITE_OK]",
@@ -1173,32 +1118,10 @@ impl CorticalLoop {
                             Some(&target_path),
                         )
                         .is_some();
-                    let (conformance_fails_since_recovery, coder_recovery_count_early) = {
-                        let lines: Vec<&str> = clean_ev.lines().collect();
-                        let last_reset = lines
-                            .iter()
-                            .rposition(|l| {
-                                let t = l.trim_start();
-                                t.starts_with("[CODER_RECOVERY]")
-                                    || t.starts_with("[CONFORMANCE_PASSED]")
-                                    || t.starts_with("[CONFORMANCE_PROGRESS_STEP]")
-                            })
-                            .map(|idx| idx + 1)
-                            .unwrap_or(0);
-                        let fails = lines[last_reset..]
-                            .iter()
-                            .filter(|l| {
-                                let t = l.trim_start();
-                                t.starts_with("[WRITE_CONFORMANCE_FAILED]")
-                                    || t.starts_with("[PRIOR_CONFORMANCE_FAILED]")
-                            })
-                            .count();
-                        let recoveries = lines
-                            .iter()
-                            .filter(|l| l.trim_start().starts_with("[CODER_RECOVERY]"))
-                            .count();
-                        (fails, recoveries)
-                    };
+                    let (conformance_fails_since_recovery, coder_recovery_count_early) = (
+                        ledger_facts.conformance_fails_since_recovery,
+                        ledger_facts.coder_recovery_count,
+                    );
                     let mostly_passing = has_mostly_passing_episode(&cleaned_ev);
                     let conformance_stalled = target_path.ends_with(".py")
                         && pytest_failure_unresolved
@@ -2807,7 +2730,7 @@ impl CorticalLoop {
 
                 let collapsed_single_line =
                     contract_defects.iter().any(|d| d.contains("collapsed onto"));
-                if (incomplete || tiny || missing_contract) && (prior >= 1 || collapsed_single_line)
+                if should_synthesize_fallback(incomplete, tiny, missing_contract, prior, collapsed_single_line)
                 {
                     let mut initial_reasons: Vec<String> = Vec::new();
                     if unclosed_fence {
@@ -4218,5 +4141,46 @@ mod command_only_objective_tests {
         assert!(!super::objective_requires_execute_command_only(
             "Create Counter.svelte"
         ));
+    }
+}
+
+/// Decides when the harness overwrites the strategist's draft with a synthesized
+/// fallback. A full-length draft whose only problem is a contract defect (e.g.
+/// diff headers) is left to the strategist to fix, until it has failed 3 times.
+fn should_synthesize_fallback(
+    incomplete: bool,
+    tiny: bool,
+    missing_contract: bool,
+    prior_truncations: usize,
+    collapsed_single_line: bool,
+) -> bool {
+    ((incomplete || tiny) && prior_truncations >= 1)
+        || collapsed_single_line
+        || (missing_contract && prior_truncations >= 3)
+}
+
+#[cfg(test)]
+mod fallback_decision_tests {
+    use super::should_synthesize_fallback as f;
+
+    #[test]
+    fn full_draft_with_only_contract_defect_is_not_overwritten() {
+        // Mission 05 turns 14/16/18: prior=1, full-length, only diff-header defect
+        assert!(!f(false, false, true, 1, false));
+        assert!(!f(false, false, true, 2, false));
+    }
+    #[test]
+    fn truncated_or_tiny_after_a_rejection_falls_back() {
+        assert!(f(true, false, false, 1, false));
+        assert!(f(false, true, false, 1, false));
+        assert!(!f(true, false, false, 0, false));
+    }
+    #[test]
+    fn collapsed_single_line_always_falls_back() {
+        assert!(f(false, false, false, 0, true));
+    }
+    #[test]
+    fn persistent_contract_defect_eventually_falls_back() {
+        assert!(f(false, false, true, 3, false));
     }
 }

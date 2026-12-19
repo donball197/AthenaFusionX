@@ -1689,3 +1689,18 @@ mod normalize_hunk_tests {
         assert!(normalize_diff_hunk_headers(md).contains("@@ -249,4 +249,4 @@"));
     }
 }
+
+#[cfg(test)]
+mod truncation_marker_tests {
+    use super::*;
+
+    /// strategize.rs counts this literal to decide when to fall back; keep it stable.
+    #[test]
+    fn rejection_observation_contains_counted_marker() {
+        let content = "# r\n```diff\n- a\n";
+        let hint = build_size_hint(content);
+        let obs = build_rejection_observation("r.md", content, " (test)", &hint);
+        assert!(obs.contains("[WRITE_TRUNCATION]"));
+        assert!(!obs.contains("[WRITE_TRUNCATION_TERMINAL]"));
+    }
+}
