@@ -486,7 +486,42 @@ async function bootstrap() {
     }
   });
 
-  app.post('/api/task', (req: Request, res: Response) => {
+  // Separate file from Rust's `.nexus_debug/journal.jsonl` to avoid cross-process hash-chain races.
+  // Note: still lacks cross-process serialization and tamper-evident chaining.
+  async function recordHttpGovernanceEvent(event: {
+    action: string;
+    missionId: string | null;
+    directive: string;
+    model?: string;
+  }): Promise<boolean> {
+    try {
+      const dir = path.join(WORKSPACE_ROOT, '.nexus_debug');
+      const auditPath = path.join(dir, 'http_governance.jsonl');
+      await fsp.mkdir(dir, { recursive: true });
+      const line =
+        JSON.stringify({
+          timestamp: new Date().toISOString(),
+          actor: 'http:/api/task',
+          action: event.action,
+          mission_id: event.missionId,
+          directive_sha256: crypto.createHash('sha256').update(event.directive).digest('hex'),
+          model: event.model ?? null,
+        }) + '\n';
+      const fh = await fsp.open(auditPath, 'a');
+      try {
+        await fh.write(line, null, 'utf-8');
+        await fh.sync();
+      } finally {
+        await fh.close();
+      }
+      return true;
+    } catch (err) {
+      console.error('[HTTP_GOVERNANCE_ERROR]', err);
+      return false;
+    }
+  }
+
+  app.post('/api/task', async (req: Request, res: Response) => {
     const directive = typeof req.body?.directive === 'string' ? req.body.directive.trim() : '';
     const model = typeof req.body?.model === 'string' ? req.body.model.trim() : undefined;
     if (!directive) {
@@ -494,6 +529,16 @@ async function bootstrap() {
       return;
     }
     if (!isActionSafe(directive)) {
+      const auditPersisted = await recordHttpGovernanceEvent({
+        action: 'http:task_rejected',
+        missionId: null,
+        directive,
+        model,
+      });
+      if (!auditPersisted) {
+        res.status(503).json({ status: 'AUDIT_PERSIST_FAILED' });
+        return;
+      }
       res.status(403).json({ status: 'LOGIC_VIOLATION' });
       return;
     }
@@ -505,6 +550,19 @@ async function bootstrap() {
       timestamp: new Date().toISOString(),
     });
     if (missions.length > 50) missions.pop();
+
+    const auditPersisted = await recordHttpGovernanceEvent({
+      action: 'http:task_queued',
+      missionId,
+      directive,
+      model,
+    });
+    if (!auditPersisted) {
+      const idx = missions.findIndex((m) => m.id === missionId);
+      if (idx >= 0) missions.splice(idx, 1);
+      res.status(503).json({ status: 'AUDIT_PERSIST_FAILED' });
+      return;
+    }
 
     void executeDirective(directive, missionId, model);
     res.json({ status: 'QUEUED', mission_id: missionId });

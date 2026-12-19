@@ -255,6 +255,7 @@ impl CorticalLoop {
                 _ => None,
             };
 
+            let mut snap_paths: Vec<String> = Vec::new();
             if matches!(
                 &action,
                 AgentAction::WriteFile { _thought_process: None, .. }
@@ -263,15 +264,66 @@ impl CorticalLoop {
                     | AgentAction::ReplaceLines { _thought_process: None, .. }
             ) {
                 if let Some(ref p) = attempted_path {
-                    if !pre_turn_file_contents.contains_key(p) {
-                        let existing = tokio::fs::read_to_string(p).await.ok();
-                        pre_turn_file_contents.insert(p.clone(), existing);
-                    }
+                    snap_paths.push(p.clone());
+                }
+            } else if let AgentAction::AtomicPatch { _thought_process: None, patches, .. } =
+                &action
+            {
+                for patch in patches {
+                    snap_paths.push(patch.path.trim().to_string());
+                }
+            }
+            for p in snap_paths {
+                let p_key = p.trim().trim_start_matches("./").to_string();
+                if !pre_turn_file_contents.contains_key(&p_key) {
+                    let existing = tokio::fs::read_to_string(&p).await.ok();
+                    pre_turn_file_contents.insert(p_key, existing);
                 }
             }
 
             let motor_cmd =
-                MotorCortex::translate(&intent, None, action.clone(), capability, proposal.clone());
+                match MotorCortex::translate(
+                    &intent, None, action.clone(), capability, proposal.clone()
+                ) {
+                    Ok(command) => command,
+                    Err(error) => {
+                        mutation_paths.truncate(mutation_paths_checkpoint);
+                        rust_files_mutated = rust_files_mutated_checkpoint;
+
+                        let evidence =
+                            format!("[ACTION_TRANSLATION_REJECTED] {}", error);
+                        self.log(format!(
+                            "\x1b[1;31m>> {}\x1b[0m",
+                            evidence
+                        ));
+                        let gov_out = crate::governance::protocol::record_boundary_event(
+                            &action_snapshot,
+                            "cortical_execute",
+                            "exec:translation_rejected",
+                            &proposal,
+                            &evidence,
+                        );
+                        if let crate::journal::PersistState::Failed(err) = gov_out.journal_state {
+                            self.log(format!("\x1b[1;31m>> [JOURNAL_PERSIST_FAILED] exec:translation_rejected: {}\x1b[0m", err));
+                            session.local_evidence.push_str(&format!("[JOURNAL_PERSIST_FAILED] exec:translation_rejected: {}\n", err));
+                        }
+
+                        let typed_rec =
+                            crate::evidence_adapter::from_executed_action(
+                                &action_snapshot,
+                                &evidence,
+                            );
+                        session.typed_evidence.push(typed_rec.clone());
+                        turn_typed_evidence.push(typed_rec);
+
+                        latest_evidence.push_str(&evidence);
+                        latest_evidence.push('\n');
+                        session.local_evidence.push_str(&evidence);
+                        session.local_evidence.push('\n');
+
+                        continue;
+                    }
+                };
 
             if let Err(gate_err) =
                 self.action_gate.approve_with_forced_search(&motor_cmd, &session.local_evidence)
@@ -280,6 +332,17 @@ impl CorticalLoop {
                 rust_files_mutated = rust_files_mutated_checkpoint;
                 self.log(format!("\x1b[1;31m>> [ACTION GATE REJECTED]: {}\x1b[0m", gate_err));
                 session.local_evidence.push_str(&format!("[ACTION_GATE_BLOCKED] {}\n", gate_err));
+                let gov_out = crate::governance::protocol::record_boundary_event(
+                    &action_snapshot,
+                    "cortical_execute",
+                    "exec:action_gate_denied",
+                    &proposal,
+                    &gate_err.to_string(),
+                );
+                if let crate::journal::PersistState::Failed(err) = gov_out.journal_state {
+                    self.log(format!("\x1b[1;31m>> [JOURNAL_PERSIST_FAILED] exec:action_gate_denied: {}\x1b[0m", err));
+                    session.local_evidence.push_str(&format!("[JOURNAL_PERSIST_FAILED] exec:action_gate_denied: {}\n", err));
+                }
                 if let Some(h_id) = session.best_hypothesis_id {
                     let obs_id = session.graph.add_node(
                         NodeKind::Observation,
@@ -308,6 +371,17 @@ impl CorticalLoop {
             // every self-write is misclassified as an external shift.
             session.record_action_attempt(&action);
             executed_actions.push(executed_action_json);
+            let gov_attempt = crate::governance::protocol::record_boundary_event(
+                &action_snapshot,
+                "cortical_execute",
+                "exec:approved_attempt",
+                &proposal,
+                "ActionGate approved; dispatching to RoboticExecutor",
+            );
+            if let crate::journal::PersistState::Failed(err) = gov_attempt.journal_state {
+                self.log(format!("\x1b[1;31m>> [JOURNAL_PERSIST_FAILED] exec:approved_attempt: {}\x1b[0m", err));
+                session.local_evidence.push_str(&format!("[JOURNAL_PERSIST_FAILED] exec:approved_attempt: {}\n", err));
+            }
 
             self.log("\x1b[35m>> [MOTOR CORTEX] Emitting authorized MotorCommand to RoboticExecutor...\x1b[0m".to_string());
             let evidence = match executor
@@ -321,11 +395,27 @@ impl CorticalLoop {
             {
                 Ok(ev) => {
                     let ev_trim = ev.trim_start();
-                    if ev_trim.starts_with("[REPLACE_LINES_REJECTED]")
-                        || ev_trim.starts_with("[DIFF_PATCH_REJECTED]")
-                    {
+                    let rejected = ev_trim.starts_with("[REPLACE_LINES_REJECTED]")
+                        || ev_trim.starts_with("[DIFF_PATCH_REJECTED]");
+                    if rejected {
                         mutation_paths.truncate(mutation_paths_checkpoint);
                         rust_files_mutated = rust_files_mutated_checkpoint;
+                    }
+                    let outcome_label = if rejected {
+                        "exec:outcome_rejected"
+                    } else {
+                        "exec:outcome_ok"
+                    };
+                    let gov_done = crate::governance::protocol::record_boundary_event(
+                        &action_snapshot,
+                        "cortical_execute",
+                        outcome_label,
+                        &proposal,
+                        ev_trim,
+                    );
+                    if let crate::journal::PersistState::Failed(err) = gov_done.journal_state {
+                        self.log(format!("\x1b[1;31m>> [JOURNAL_PERSIST_FAILED] {}: {}\x1b[0m", outcome_label, err));
+                        session.local_evidence.push_str(&format!("[JOURNAL_PERSIST_FAILED] {}: {}\n", outcome_label, err));
                     }
                     // The latest successfully executed action determines
                     // whether this batch ended with a HALT action.
@@ -339,10 +429,22 @@ impl CorticalLoop {
                     mutation_paths.truncate(mutation_paths_checkpoint);
                     rust_files_mutated = rust_files_mutated_checkpoint;
 
-                    match &attempted_path {
+                    let msg = match &attempted_path {
                         Some(p) => format!("[ACTION FAILED] path={} OS rejected action: {}", p, e),
                         None => format!("[ACTION FAILED] OS rejected action: {}", e),
+                    };
+                    let gov_done = crate::governance::protocol::record_boundary_event(
+                        &action_snapshot,
+                        "cortical_execute",
+                        "exec:outcome_failed",
+                        &proposal,
+                        &msg,
+                    );
+                    if let crate::journal::PersistState::Failed(err) = gov_done.journal_state {
+                        self.log(format!("\x1b[1;31m>> [JOURNAL_PERSIST_FAILED] exec:outcome_failed: {}\x1b[0m", err));
+                        session.local_evidence.push_str(&format!("[JOURNAL_PERSIST_FAILED] exec:outcome_failed: {}\n", err));
                     }
+                    msg
                 }
             };
 
@@ -452,8 +554,9 @@ impl CorticalLoop {
                     let Ok(new_content) = tokio::fs::read_to_string(p).await else {
                         continue;
                     };
+                    let p_norm = p.trim().trim_start_matches("./");
                     let changed_from_pre = pre_turn_file_contents
-                        .get(p)
+                        .get(p_norm)
                         .and_then(|o| o.as_ref())
                         .is_none_or(|old| old != &new_content);
                     if !changed_from_pre {
@@ -461,14 +564,34 @@ impl CorticalLoop {
                     }
                     let post_hash = format!("{:016x}", normalized_code_state_hash(&new_content));
                     if prior_conf_hashes.contains(&(p.clone(), post_hash.clone())) {
-                        if let Some(Some(old_content)) = pre_turn_file_contents.get(p) {
-                            let _ = tokio::fs::write(p, old_content).await;
+                        let revert_res = match pre_turn_file_contents.get(p_norm) {
+                            Some(Some(old_content)) => tokio::fs::write(p, old_content).await,
+                            Some(None) => match tokio::fs::remove_file(p).await {
+                                Ok(()) => Ok(()),
+                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                                Err(e) => Err(e),
+                            },
+                            None => Err(std::io::Error::new(
+                                std::io::ErrorKind::NotFound,
+                                "no pre-turn snapshot available",
+                            )),
+                        };
+                        if let Err(e) = revert_res {
+                            let warn = format!(
+                                "[REVERT_FAILED] Oscillation detected on `{}` (hash `{}`), but rollback failed: {}",
+                                p, post_hash, e
+                            );
+                            self.log(format!("\x1b[1;31m>> [OSCILLATION GUARD] {}\x1b[0m", warn));
+                            session.local_evidence.push_str(&warn);
+                            session.local_evidence.push('\n');
+                            latest_evidence.push_str(&warn);
+                            latest_evidence.push('\n');
+                            continue;
                         }
                         let reason_note = prior_conf_reasons
                             .get(&(p.clone(), post_hash.clone()))
                             .map(|r| format!(" Failure at that state was: `{}`.", r))
                             .unwrap_or_default();
-                        let p_norm = p.trim_start_matches("./");
                         let mut osc_patched_fns: Vec<String> = Vec::new();
                         for l in latest_evidence.lines() {
                             if let Some(rest) = l.trim().strip_prefix("[PATCH_FUNCTION_OK]") {
@@ -484,6 +607,27 @@ impl CorticalLoop {
                                 }
                             }
                         }
+                        let marker_matches_path = |line: &str| -> bool {
+                            let t = line.trim();
+                            let extracted = if let Some(rest) = t.strip_prefix("[WRITE_OK]") {
+                                rest.split_whitespace().next()
+                            } else if let Some(rest) = t.strip_prefix("[DIFF_PATCH_OK]") {
+                                let r = rest.trim();
+                                r.strip_prefix("Applied changes to ")
+                                    .unwrap_or(r)
+                                    .split_whitespace()
+                                    .next()
+                            } else if let Some(rest) = t.strip_prefix("[REPLACE_LINES_OK]") {
+                                rest.split_whitespace().next()
+                            } else if let Some(rest) = t.strip_prefix("[PATCH_FUNCTION_OK]") {
+                                rest.trim().rsplit_once(':').map(|(pp, _)| pp.trim())
+                            } else {
+                                None
+                            };
+                            extracted
+                                .map(|ep| ep.trim().trim_start_matches("./") == p_norm)
+                                .unwrap_or(false)
+                        };
                         let msg = format!(
                             "[DIFF_PATCH_REJECTED] Oscillation detected on `{}`: this edit restored an earlier code state (hash `{}`) that ALREADY FAILED conformance.{} Do NOT undo or toggle a previously changed assertion just because the test now fails on a later line—check `[CONFORMANCE_PROGRESS]` and `Defect 1` for the exact failing line and fix ONLY the remaining broken assertion or another failing test.",
                             p, post_hash, reason_note
@@ -491,12 +635,7 @@ impl CorticalLoop {
                         self.log(format!("\x1b[1;31m>> [OSCILLATION GUARD] {}\x1b[0m", msg));
                         let mut kept_local = String::new();
                         for line in session.local_evidence.lines() {
-                            let drop = (line.contains("[WRITE_OK]")
-                                || line.contains("[DIFF_PATCH_OK]")
-                                || line.contains("[REPLACE_LINES_OK]")
-                                || line.contains("[PATCH_FUNCTION_OK]"))
-                                && line.contains(p.as_str());
-                            if !drop {
+                            if !marker_matches_path(line) {
                                 kept_local.push_str(line);
                                 kept_local.push('\n');
                             }
@@ -520,12 +659,7 @@ impl CorticalLoop {
 
                         let mut kept_latest = String::new();
                         for line in latest_evidence.lines() {
-                            let drop = (line.contains("[WRITE_OK]")
-                                || line.contains("[DIFF_PATCH_OK]")
-                                || line.contains("[REPLACE_LINES_OK]")
-                                || line.contains("[PATCH_FUNCTION_OK]"))
-                                && line.contains(p.as_str());
-                            if !drop {
+                            if !marker_matches_path(line) {
                                 kept_latest.push_str(line);
                                 kept_latest.push('\n');
                             }

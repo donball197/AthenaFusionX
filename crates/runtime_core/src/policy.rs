@@ -14,14 +14,19 @@ pub struct ExecutionSandbox {
 
 impl ExecutionSandbox {
     pub fn strict_lockdown() -> Self {
-        Self { active_capabilities: vec![Capability::ReadSubstrate] }
+        Self {
+            active_capabilities: vec![
+                Capability::ReadSubstrate,
+                Capability::HaltCognition,
+            ],
+        }
     }
 
     pub fn validate_intent(&self, action_type: &str) -> Result<(), String> {
         let required_token = match action_type {
             "read_file" | "read_file_chunk" | "search_code" | "search_memory" | "scrape_url"
             | "read_function" => Capability::ReadSubstrate,
-            "write_file" | "diff_patch" | "patch_function" | "replace_lines"
+            "write_file" | "diff_patch" | "patch_function" | "patch_file" | "replace_lines"
             | "lazarus_snapshot" | "export_report" | "synthesize_report" => {
                 Capability::WriteSubstrate
             }

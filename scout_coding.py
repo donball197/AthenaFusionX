@@ -22,36 +22,56 @@ ENV = load_env()
 GOOGLE_KEY = ENV.get("GEMINI_API_KEY") or ENV.get("GOOGLE_API_KEY", "") or os.environ.get("GEMINI_API_KEY", "")
 NVIDIA_KEY = ENV.get("NVIDIA_API_KEY", "") or os.environ.get("NVIDIA_API_KEY", "")
 REFLECTION_KEY = ENV.get("REFLECTION_API_KEY", "") or os.environ.get("REFLECTION_API_KEY", "")
+REFLECTION_ENDPOINT = ENV.get("REFLECTION_ENDPOINT", "") or os.environ.get("REFLECTION_ENDPOINT", "")
+
+NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
+GOOGLE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
 
 MODELS = [
-    ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b", "https://integrate.api.nvidia.com/v1/chat/completions"),
-    ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b", "https://integrate.api.nvidia.com/v1/chat/completions"),
-    ("nvidia", "poolside/laguna-xs-2.1", "https://integrate.api.nvidia.com/v1/chat/completions"),
-    ("nvidia", "nvidia/nemotron-3.5-bolt-e4b", "https://integrate.api.nvidia.com/v1/chat/completions"),
-    ("nvidia", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "https://integrate.api.nvidia.com/v1/chat/completions"),
-    ("nvidia", "stepfun-ai/step-5-preview", "https://integrate.api.nvidia.com/v1/chat/completions"),
-    ("nvidia", "mistralai/mistral-large-4-1t-a52b", "https://integrate.api.nvidia.com/v1/chat/completions"),
-    ("nvidia", "nvidia/ising-calibration-1.5-31b", "https://integrate.api.nvidia.com/v1/chat/completions"),
-    ("nvidia", "moonshotai/kimi-k3.1-pro", "https://integrate.api.nvidia.com/v1/chat/completions"),
-    ("nvidia", "thinkingmachines/inkling-2-small", "https://integrate.api.nvidia.com/v1/chat/completions"),
-    ("nvidia", "minimaxai/minimax-m3.1-flash", "https://integrate.api.nvidia.com/v1/chat/completions"),
-    ("nvidia", "z-ai/glm-5.3-flash", "https://integrate.api.nvidia.com/v1/chat/completions"),
-    ("nvidia", "nvidia/llama-3.1-nemotron-safety-guard-8b-v3", "https://integrate.api.nvidia.com/v1/chat/completions"),
-    ("nvidia", "nvidia/riva-translate-4b-instruct-v2", "https://integrate.api.nvidia.com/v1/chat/completions"),
-    ("google", "gemini-2.5-flash-lite", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
-    ("google", "gemini-3.5-flash-lite", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
-    ("google", "gemini-flash-lite-latest", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
-    ("google", "gemini-robotics-er-2-preview", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
-    ("google", "gemini-3-flash-preview", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
-    ("google", "gemini-3.1-flash-lite", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
-    ("google", "gemma-4-26b-a4b-it", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
-    ("google", "gemma-4-31b-it", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
-    ("google", "gemini-3.1-flash-lite-preview", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
-    ("google", "gemini-3.5-transcribe", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
-    ("google", "gemini-3.8-flash-lite-tts", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
-    ("google", "gemini-3.8-flash-tts", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
-    ("google", "gemini-4-hydrogen", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
+    # NVIDIA NIM (existing + missing from preflight)
+    ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b", NVIDIA_URL),
+    ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b", NVIDIA_URL),
+    ("nvidia", "poolside/laguna-xs-2.1", NVIDIA_URL),
+    ("nvidia", "nvidia/nemotron-3.5-bolt-e4b", NVIDIA_URL),
+    ("nvidia", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", NVIDIA_URL),
+    ("nvidia", "stepfun-ai/step-5-preview", NVIDIA_URL),
+    ("nvidia", "mistralai/mistral-large-4-1t-a52b", NVIDIA_URL),
+    ("nvidia", "nvidia/ising-calibration-1.5-31b", NVIDIA_URL),
+    ("nvidia", "moonshotai/kimi-k3.1-pro", NVIDIA_URL),
+    ("nvidia", "thinkingmachines/inkling-2-small", NVIDIA_URL),
+    ("nvidia", "minimaxai/minimax-m3.1-flash", NVIDIA_URL),
+    ("nvidia", "z-ai/glm-5.3-flash", NVIDIA_URL),
+    ("nvidia", "nvidia/llama-3.1-nemotron-safety-guard-8b-v3", NVIDIA_URL),
+    ("nvidia", "nvidia/riva-translate-4b-instruct-v2", NVIDIA_URL),
+    ("nvidia", "qwen/qwen4-35b-a3b", NVIDIA_URL),
+    # Google Gemini / Gemma (existing + preflight gaps + current 2026 additions)
+    ("google", "gemini-2.5-flash-lite", GOOGLE_URL),
+    ("google", "gemini-3.5-flash-lite", GOOGLE_URL),
+    ("google", "gemini-flash-lite-latest", GOOGLE_URL),
+    ("google", "gemini-robotics-er-2-preview", GOOGLE_URL),
+    ("google", "gemini-3-flash-preview", GOOGLE_URL),
+    ("google", "gemini-3.1-flash-lite", GOOGLE_URL),
+    ("google", "gemma-4-26b-a4b-it", GOOGLE_URL),
+    ("google", "gemma-4-31b-it", GOOGLE_URL),
+    ("google", "gemini-3.1-flash-lite-preview", GOOGLE_URL),
+    ("google", "gemini-transcribe-1", GOOGLE_URL),
+    ("google", "gemini-3.5-transcribe", GOOGLE_URL),
+    ("google", "gemini-3.8-flash-lite-tts", GOOGLE_URL),
+    ("google", "gemini-3.8-flash-tts", GOOGLE_URL),
+    ("google", "gemini-3.6-flash", GOOGLE_URL),
+    ("google", "gemini-3.8-flash", GOOGLE_URL),
+    ("google", "gemini-omni-1.2-flash", GOOGLE_URL),
+    ("google", "gemini-helium", GOOGLE_URL),
+    ("google", "gemini-4-helium", GOOGLE_URL),
+    ("google", "gemini-4-hydrogen", GOOGLE_URL),
+    ("google", "gemini-4-neon", GOOGLE_URL),
+    ("google", "gemini-4-carbon", GOOGLE_URL),
+    ("google", "gemini-4-neon-cyber-permissive", GOOGLE_URL),
+    ("google", "gemini-4-carbon-cyber-permissive", GOOGLE_URL),
 ]
+
+if REFLECTION_ENDPOINT:
+    MODELS.append(("reflection", "Beam-501B-A23B", REFLECTION_ENDPOINT))
 
 def _strip_think_and_fences(code: str) -> str:
     clean = re.sub(r"<think(?:ing)?>.*?</think(?:ing)?>", "", code, flags=re.DOTALL | re.IGNORECASE).strip()
@@ -213,6 +233,8 @@ def get_api_key(provider):
         return GOOGLE_KEY
     if provider == "nvidia":
         return NVIDIA_KEY
+    if provider == "reflection":
+        return REFLECTION_KEY
     return ""
 
 def _payload_variants(provider, model_id, prompt):
@@ -229,10 +251,12 @@ def _payload_variants(provider, model_id, prompt):
             {**base, "reasoning_effort": "low"},
             base,
         ]
-    return [
-        {**base, "reasoning_effort": "low"},
-        base,
-    ]
+    if provider == "google":
+        return [
+            {**base, "reasoning_effort": "low"},
+            base,
+        ]
+    return [base]
 
 def run_challenge(provider, model_id, endpoint, challenge):
     api_key = get_api_key(provider)

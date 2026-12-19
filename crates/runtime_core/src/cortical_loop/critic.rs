@@ -121,6 +121,18 @@ impl CorticalLoop {
                                 session.coverage.current_path(),
                                 has_open_gap,
                             );
+                            // Skip non-existent paths (cannot read
+                            // files before creating them; matches
+                            // preflight.rs:494).
+                            missing_reads.retain(
+                                |m| std::path::Path::new(m).is_file(),
+                            );
+                            // Skip non-existent paths (cannot read
+                            // files before creating them; matches
+                            // preflight.rs:494).
+                            missing_reads.retain(
+                                |m| std::path::Path::new(m).is_file(),
+                            );
                             if !is_patch_edit
                                 && (!std::path::Path::new(path).is_file()
                                     || crate::cortical::python_conformance::is_python_test_file(
@@ -437,7 +449,7 @@ impl CorticalLoop {
                     session.last_critic_rejected_at_evidence_len =
                         Some(session.local_evidence.len());
                     session.local_evidence.push_str(&format!(
-                        "\n[CRITIC_VETO] CONTENT CONSISTENCY GATE: report `{}` conflicts with source evidence: {}. Revise the claim to match the source, cite and reconcile the existing tests, or report NO_DEFECT with the ruled-out candidates. [CRITIC_VETO_ACTION] Do not repeat the conflicting claim.\n",
+                        "\n[CRITIC_VETO] CONTENT CONSISTENCY GATE: report `{}` conflicts with source evidence: {}. Keep your current defect if it is genuinely evidenced in the source — cite and reconcile the existing tests listed above instead of switching to a different defect. Only abandon the defect (or report NO_DEFECT) if a test or source line directly disproves it. [CRITIC_VETO_ACTION] Do not repeat the conflicting claim.\n",
                         path, msg
                     ));
                     return Ok(CortexState::Strategize);
@@ -1239,11 +1251,23 @@ impl CorticalLoop {
             ));
         }
 
-        if crate::contract_status::proposal_advances_contract(
-            &actions,
-            &session.contract,
-            &session.local_evidence,
-        ) {
+        let semantic_report_write = actions.iter().any(|a| match a {
+            AgentAction::WriteFile { path, .. } => {
+                crate::cortical::halt_claims::is_report_artifact(path)
+                    && crate::completion_engine::requires_semantic_verification(
+                        &session.contract.objective,
+                    )
+            }
+            _ => false,
+        });
+
+        if !semantic_report_write
+            && crate::contract_status::proposal_advances_contract(
+                &actions,
+                &session.contract,
+                &session.local_evidence,
+            )
+        {
             self.log(
                 "\x1b[1;36m>> [CRITIC BYPASS] Proposal advances contract deterministically; LLM critic skipped.\x1b[0m"
                     .to_string(),
@@ -1550,11 +1574,41 @@ impl CorticalLoop {
         } else {
             ""
         };
+        let diff_fact: String = actions
+            .iter()
+            .filter_map(|a| match a {
+                AgentAction::WriteFile { path, content, .. }
+                    if crate::cortical::halt_claims::is_report_artifact(path)
+                        && content.to_ascii_lowercase().contains("```diff")
+                        && super::write_gate::deliverable_contract_defects(
+                            &session.contract.objective,
+                            content,
+                        )
+                        .is_empty() =>
+                {
+                    Some(format!(
+                        concat!(
+                            "\n[DIFF FORMAT FACT - AUTHORITATIVE] ",
+                            "Deterministic write_gate ALREADY parsed ",
+                            "the fenced ```diff block in `{}` and ",
+                            "verified valid `---`/`+++` headers, `@@` ",
+                            "hunk markers, and matching line counts ",
+                            "(JSON escapes newlines as `\\n`). Do NOT ",
+                            "veto for missing diff headers or `@@` ",
+                            "markers.\n"
+                        ),
+                        path
+                    ))
+                }
+                _ => None,
+            })
+            .collect();
         let critic_evidence = format!(
-            "{}{}{}",
+            "{}{}{}{}",
             critic_evidence,
             contract_facts(&session.contract.conditions, &session.local_evidence),
-            conformance_fact
+            conformance_fact,
+            diff_fact
         );
         // For write_file proposals, the proposal supersedes any prior version
         // of the same path still visible in local_evidence. Without this note,
@@ -1575,8 +1629,11 @@ impl CorticalLoop {
                 };
                 Some(format!(
                     "\n[CRITIC PROPOSAL AUTHORITY - {}] The proposed {} \
-                     REPLACES/UPDATES any previous content of this path visible in the \
-                     evidence above — it is a NEW edit NOT yet applied to disk.                      Judge the PROPOSAL CONTENT against the SOURCE-CODE evidence                      (READ_OK blocks, CMD_OK output, SEARCH_CODE_OK results). Do NOT                      reject a proposal because an earlier version in evidence failed                      tests/checks or differs from the stale version on disk.\n",
+                     REPLACES/UPDATES any previous content of this path visible in \
+                     evidence — it is a NEW edit NOT yet applied to disk. Judge the \
+                     PROPOSAL CONTENT against SOURCE-CODE evidence (READ_OK, CMD_OK, \
+                     SEARCH_CODE_OK). Do NOT reject it using prior [HALT_REJECTED] \
+                     or [CRITIC_VETO] claims that quoted an older draft.\n",
                     path, kind
                 ))
             })
@@ -1625,8 +1682,13 @@ impl CorticalLoop {
         {
             Err(e) => {
                 self.log(format!("\x1b[33m>> [CRITIC BYPASS] Parser error ({}). Proceeding with execution.\x1b[0m", e));
-                if actions.iter().any(|a| matches!(a, AgentAction::Halt { .. })) {
-                    self.log("\x1b[1;31m>> [CRITIC UNAVAILABLE] Refusing to execute a halt without a critic verdict. Re-strategizing.\x1b[0m".to_string());
+                if critic_unavailable_must_re_strategize(&actions) {
+                    self.log(
+                        "\x1b[1;31m>> [CRITIC UNAVAILABLE] Refusing \
+                         halt/mutation without a critic verdict. \
+                         Re-strategizing.\x1b[0m"
+                            .to_string(),
+                    );
                     return Ok(CortexState::Strategize);
                 }
                 session.last_critic_rejected_actions = None;
@@ -2202,12 +2264,16 @@ pub(crate) fn condense_critic_evidence(evidence: &str) -> String {
             last_write.insert(rest.trim().to_string(), i);
         }
         if line.starts_with("[NODE PHASE] The artifact `")
-            && line.contains("rejected by the Adversarial Critic")
+            && (line.contains("rejected by the Adversarial Critic")
+                || line.contains(
+                    "not accepted by deterministic completion verification",
+                ))
         {
             notices.push(i);
         }
         let is_read = line.starts_with("[READ_OK] ");
-        let is_veto = line.starts_with("[CRITIC_VETO]");
+        let is_veto = line.starts_with("[CRITIC_VETO]")
+            || line.starts_with("[HALT_REJECTED");
         if is_read || is_veto {
             let mut j = i + 1;
             while j < lines.len() && !critic_marker_line(lines[j]) {
@@ -2968,5 +3034,65 @@ mod halt_barrier_prose_tests {
         assert!(!critic_prose_signals_unverified(ok));
         assert!(critic_prose_signals_unverified("Symbol foo_bar is unverified against evidence."));
         assert!(critic_prose_signals_unverified("Critic must verify line 42 before halt."));
+    }
+}
+
+fn critic_unavailable_must_re_strategize(actions: &[AgentAction]) -> bool {
+    actions.iter().any(|a| {
+        matches!(
+            a,
+            AgentAction::Halt { .. }
+                | AgentAction::WriteFile { .. }
+                | AgentAction::ReplaceLines { .. }
+                | AgentAction::PatchFunction { .. }
+                | AgentAction::DiffPatch { .. }
+        )
+    })
+}
+
+#[cfg(test)]
+mod critic_hardening_tests {
+    use super::{
+        condense_critic_evidence, critic_unavailable_must_re_strategize,
+    };
+    use super::AgentAction;
+
+    #[test]
+    fn critic_unavailable_blocks_halt_and_writes() {
+        let halt = [AgentAction::Halt {
+            _thought_process: None,
+            reasoning: "done".into(),
+        }];
+        let wf = [AgentAction::WriteFile {
+            _thought_process: None,
+            path: "a.md".into(),
+            content: "hi".into(),
+            reasoning: "w".into(),
+            confidence: 0.9,
+        }];
+        let rf = [AgentAction::ReadFile {
+            _thought_process: None,
+            path: "a.md".into(),
+            reasoning: "r".into(),
+        }];
+        assert!(critic_unavailable_must_re_strategize(&halt));
+        assert!(critic_unavailable_must_re_strategize(&wf));
+        assert!(!critic_unavailable_must_re_strategize(&rf));
+    }
+
+    #[test]
+    fn condense_elides_stale_halt_rejected_and_det_notice() {
+        let ev = concat!(
+            "[HALT_REJECTED] old draft failed\n",
+            "[NODE PHASE] The artifact `r.md` was not accepted by ",
+            "deterministic completion verification.\n",
+            "[CRITIC_VETO] newest veto\n",
+            "[NODE PHASE] The artifact `r.md` was rejected by the ",
+            "Adversarial Critic.\n",
+        );
+        let out = condense_critic_evidence(ev);
+        assert!(out.contains("older veto elided"));
+        assert!(out.contains("older rejection notice elided"));
+        assert!(out.contains("[CRITIC_VETO] newest veto"));
     }
 }

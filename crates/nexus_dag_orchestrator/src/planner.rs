@@ -129,7 +129,29 @@ impl DagPlanner {
                 }
 
                 // Sanitize LLM formatting drift
-                text = text.replace("```json", "").replace("```", "").trim().to_string();
+                text = {
+                    let trimmed = text.trim();
+                    trimmed
+                        .split_once('\n')
+                        .and_then(|(first, rest)| {
+                            let fl = first.trim();
+                            if fl != "```"
+                                && !fl.eq_ignore_ascii_case("```json")
+                            {
+                                return None;
+                            }
+                            if let Some((body, last)) =
+                                rest.rsplit_once('\n')
+                            {
+                                (last.trim() == "```")
+                                    .then(|| body.trim())
+                            } else {
+                                (rest.trim() == "```").then_some("")
+                            }
+                        })
+                        .unwrap_or(trimmed)
+                        .to_string()
+                };
                 match serde_json::from_str::<Vec<PlannedTask>>(&text) {
                     Ok(tasks) => return Ok(tasks),
                     Err(e) => {

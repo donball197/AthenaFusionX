@@ -3553,6 +3553,7 @@ dependencies = [
  "nexus_runtime_core",
  "nexus_substrate",
  "serde",
+ "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",

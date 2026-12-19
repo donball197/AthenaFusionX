@@ -899,7 +899,26 @@ OUTPUT ONLY VALID JSON with this exact structure:
     }
 
     fn parse_task_graph(text: &str, directive: &str) -> Result<TaskGraph> {
-        let clean = text.replace("```json", "").replace("```", "").trim().to_string();
+        let trimmed = text.trim();
+        let clean = trimmed
+            .split_once('\n')
+            .and_then(|(first, rest)| {
+                let fl = first.trim();
+                if fl != "```"
+                    && !fl.eq_ignore_ascii_case("```json")
+                {
+                    return None;
+                }
+                if let Some((body, last)) =
+                    rest.rsplit_once('\n')
+                {
+                    (last.trim() == "```").then(|| body.trim())
+                } else {
+                    (rest.trim() == "```").then_some("")
+                }
+            })
+            .unwrap_or(trimmed)
+            .to_string();
 
         if let Ok(mut graph) = serde_json::from_str::<TaskGraph>(&clean) {
             Self::strip_terminal_nodes(&mut graph);

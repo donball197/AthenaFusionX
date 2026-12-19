@@ -171,22 +171,27 @@ fn intercept_labeled_proposal(text: &str) -> Option<AgentAction> {
     None
 }
 
+fn strip_prefix_ignore_ascii_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = s.get(..prefix.len())?;
+    if head.eq_ignore_ascii_case(prefix) {
+        s.get(prefix.len()..)
+    } else {
+        None
+    }
+}
+
 fn has_action_label(text: &str, markers: &[&str]) -> bool {
     markers.iter().any(|marker| {
-        text.lines().any(|line| {
-            let trimmed = line.trim();
-            trimmed.len() >= marker.len() && trimmed[..marker.len()].eq_ignore_ascii_case(marker)
-        })
+        text.lines()
+            .any(|line| strip_prefix_ignore_ascii_case(line.trim(), marker).is_some())
     })
 }
 
 fn lower_action_label(text: &str) -> String {
     for marker in ["[TOOL]:", "Tool:", "[ACTION]:", "Action:"] {
         for line in text.lines() {
-            let trimmed = line.trim();
-            if trimmed.len() >= marker.len() && trimmed[..marker.len()].eq_ignore_ascii_case(marker)
-            {
-                return trimmed[marker.len()..].trim().to_lowercase();
+            if let Some(rest) = strip_prefix_ignore_ascii_case(line.trim(), marker) {
+                return rest.trim().to_lowercase();
             }
         }
     }
@@ -196,15 +201,13 @@ fn lower_action_label(text: &str) -> String {
 fn labeled_value(text: &str, markers: &[&str]) -> Option<String> {
     for marker in markers {
         for line in text.lines() {
-            let trimmed = line.trim();
-            if trimmed.len() >= marker.len() && trimmed[..marker.len()].eq_ignore_ascii_case(marker)
-            {
-                let rest = trimmed[marker.len()..]
+            if let Some(rest) = strip_prefix_ignore_ascii_case(line.trim(), marker) {
+                let cleaned = rest
                     .trim()
                     .trim_matches('`')
                     .trim_matches('"')
                     .trim_matches(':');
-                return Some(rest.trim().to_string());
+                return Some(cleaned.trim().to_string());
             }
         }
     }
@@ -215,6 +218,18 @@ fn labeled_value(text: &str, markers: &[&str]) -> Option<String> {
 mod tests {
     use super::intercept_fallback_action;
     use crate::agent_protocol::AgentAction;
+
+    #[test]
+    fn multibyte_utf8_at_marker_boundary_does_not_panic() {
+        // '\u{2060}' occupies bytes 7..10, straddling the 9-byte "[ACTION]:" marker length.
+        let s = "abcdefg\u{2060}hijklm";
+        assert!(intercept_fallback_action(s).is_none());
+        let ok = "abcdefg\u{2060}h\n[ACTION]: execute_command\n[COMMAND]: echo ok";
+        assert!(matches!(
+            intercept_fallback_action(ok),
+            Some(AgentAction::ExecuteCommand { .. })
+        ));
+    }
 
     #[test]
     fn rejects_natural_language_mentions_of_actions() {

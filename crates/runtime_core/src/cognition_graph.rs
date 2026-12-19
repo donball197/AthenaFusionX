@@ -20,7 +20,8 @@ pub enum NodeKind {
 pub struct VerificationReport {
     pub goal_satisfied: bool,
     pub evidence_confidence: f32,
-    pub independent_check_passed: bool,
+    pub model_review_passed: bool,
+    pub deterministic_checks_passed: bool,
     pub rationale: String,
 }
 

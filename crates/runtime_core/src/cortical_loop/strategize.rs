@@ -299,14 +299,33 @@ impl CorticalLoop {
                 session.coverage.current_path(),
                 !coverage_gaps_closed,
             );
-            raw_refs
+            let needs_existing_read = |p: &str| -> bool {
+                let is_write_target =
+                    targets.iter().any(|t| is_deliverable_alias(p, t));
+                let test_target = is_write_target
+                    && (crate::cortical::python_conformance::is_python_test_file(p)
+                        || p.to_ascii_lowercase().contains("test_"));
+                std::path::Path::new(p).is_file() && !test_target
+            };
+            let mut refs: Vec<String> = raw_refs
                 .into_iter()
-                .filter(|r| {
-                    let exists = std::path::Path::new(r).is_file();
-                    let is_write_target = targets.iter().any(|t| is_deliverable_alias(r, t));
-                    exists && !is_write_target
-                })
-                .collect()
+                .filter(|r| needs_existing_read(r))
+                .collect();
+            for t in &targets {
+                if crate::cortical::source_ref::is_code_or_test_path(t)
+                    && needs_existing_read(t)
+                    && !crate::cortical::source_ref::source_read_satisfied(
+                        &session.local_evidence,
+                        t,
+                    )
+                    && !refs
+                        .iter()
+                        .any(|r| crate::evidence_paths::paths_equivalent(r, t))
+                {
+                    refs.push(t.clone());
+                }
+            }
+            refs
         } else {
             Vec::new()
         };
@@ -668,6 +687,23 @@ impl CorticalLoop {
             && crate::evidence_markers::has_mutation_marker(&session.local_evidence)
             && !session.contract.required_artifact_paths.is_empty()
             && critic_veto_demands_halt(&session.local_evidence)
+            && !{
+                let clean = strip_read_bodies_for_markers(&session.local_evidence);
+                let mut blocked = false;
+                for l in clean.lines() {
+                    let t = l.trim_start();
+                    if t.starts_with("[WRITE_OK]")
+                        || t.starts_with("[PATCH_FUNCTION_OK]")
+                        || t.starts_with("[DIFF_PATCH_OK]")
+                        || t.starts_with("[REPLACE_LINES_OK]")
+                    {
+                        blocked = false;
+                    } else if t.starts_with("[HALT_REJECTED] Mission verification failed") {
+                        blocked = true;
+                    }
+                }
+                blocked
+            }
             && crate::completion_engine::SubgoalCompletionEngine::reconnaissance_complete(
                 &session.contract,
                 &session.local_evidence,
@@ -687,8 +723,24 @@ impl CorticalLoop {
             && unwritten_targets.is_empty()
             && crate::evidence_markers::has_mutation_marker(&session.local_evidence)
             && !session.contract.required_artifact_paths.is_empty()
-            && artifact_vetoed_after_last_write(&session.local_evidence)
-            && !critic_veto_demands_halt(&session.local_evidence)
+            && ({
+                let clean = strip_read_bodies_for_markers(&session.local_evidence);
+                let mut blocked = false;
+                for l in clean.lines() {
+                    let t = l.trim_start();
+                    if t.starts_with("[WRITE_OK]")
+                        || t.starts_with("[PATCH_FUNCTION_OK]")
+                        || t.starts_with("[DIFF_PATCH_OK]")
+                        || t.starts_with("[REPLACE_LINES_OK]")
+                    {
+                        blocked = false;
+                    } else if t.starts_with("[HALT_REJECTED] Mission verification failed") {
+                        blocked = true;
+                    }
+                }
+                blocked
+            } || (artifact_vetoed_after_last_write(&session.local_evidence)
+                && !critic_veto_demands_halt(&session.local_evidence)))
             && {
                 let target = session
                     .contract
@@ -726,7 +778,7 @@ impl CorticalLoop {
                     } else {
                         "not accepted by deterministic completion verification"
                     };
-                    (kind, l.chars().take(2000).collect::<String>())
+                    (kind, l.chars().take(6000).collect::<String>())
                 })
                 .unwrap_or(("rejected", String::new()));
             let since_last_ok = strip_read_bodies_for_markers(&session.local_evidence);
@@ -906,6 +958,20 @@ impl CorticalLoop {
             // text guide the model to reformat its findings.
             && !(halt_rejected_since_last_evidence(&session.local_evidence)
                 && halt_rejection_count(&session.local_evidence) < 2)
+            && !(!session.contract.required_artifact_paths.is_empty()
+                && (!session
+                    .contract
+                    .required_artifact_paths
+                    .iter()
+                    .all(|a| std::path::Path::new(&a.path).is_file())
+                    || match session
+                        .local_evidence
+                        .rfind("[HALT_REJECTED")
+                        .max(session.local_evidence.rfind("[CRITIC_VETO]"))
+                    {
+                        Some(pos) => !session.local_evidence[pos..].contains("[WRITE_OK]"),
+                        None => false,
+                    }))
             && !rejection_requests_more_evidence(&session.local_evidence)
             && session
                 .coverage
@@ -1236,13 +1302,19 @@ impl CorticalLoop {
                         || t.starts_with("[REPLACE_LINES_OK]")
                         || t.starts_with("[DIFF_PATCH_OK]")
                         || t.starts_with("[PATCH_FUNCTION_OK]")
+                        || t.starts_with("[READ_OK]")
+                        || t.starts_with("[READ_CHUNK_OK]")
+                        || t.starts_with("[SEARCH_CODE_OK]")
                         || t.starts_with("[CMD_OK]")
                         || t.starts_with("[CODER_RECOVERY]")
                 })
                 .unwrap_or(0);
             let since_ok = lines[last_ok..].join("\n");
             let v_count = strategy_violation_count(&since_ok);
-            if v_count >= 3 && !active_strategy.is_empty() {
+            let protected_phase_strategy = active_strategy == "halt"
+                || active_strategy.starts_with("write_file:")
+                || active_strategy.starts_with("execute_command:");
+            if v_count >= 3 && !active_strategy.is_empty() && !protected_phase_strategy {
                 if let Some(rest) = active_strategy.strip_prefix("patch_function:") {
                     if let Some((tp, _)) = rest.rsplit_once(':') {
                         active_strategy = format!("surgical_edit:{}", tp,);
@@ -1487,9 +1559,18 @@ impl CorticalLoop {
                 .first()
                 .map(|a| a.path.as_str())
                 .unwrap_or("the deliverable");
+            let obj_lower = session.contract.objective.to_ascii_lowercase();
+            let asks_for_diff = obj_lower.contains("minimal diff")
+                || obj_lower.contains("diff design")
+                || obj_lower.contains("exact patch");
+            let diff_rule = if asks_for_diff {
+                "- Keep prose concise; include a short `diff` hunk (max 12 lines, `-`/`+` lines only) in the patch section when reporting a defect, or report `NO_DEFECT` with no diff if all candidates are mitigated."
+            } else {
+                "- Prose and bullets only. NO code blocks and NO multi-line code excerpts."
+            };
             format!(
-                "{}\n\n[WRITE PHASE REQUIREMENTS]\nWrite the report to `{}` in ONE write_file call.\nRULES:\n- TARGET LENGTH: CRITICAL -- the ENTIRE report including END OF REPORT must be 2,500-5,000 bytes (hard limit 5,500). Tool arguments above ~8,000 bytes are silently truncated by the substrate mid-sentence. Each section = max 3 concise bullets. No tables. No repeated context. If a section does not fit, cut detail not sections.\n- Format as readable multi-line Markdown using \\n newlines between headings, numbered sections, and bullet points (do NOT collapse the report onto a single line).\n- Include every numbered section and exact ending line (such as END OF REPORT) required by the mission.\n- Finish every sentence and close every section; never end mid-expression.\n- Prose and bullets only. NO code blocks and NO multi-line code excerpts.\n- Use backticks (`) for symbols, file paths, markers, and literal phrases (for example: phrases like `anti-redundant-read`); NEVER emit double quotes (\") inside the report prose, as unescaped double quotes truncate JSON tool arguments.\n- Reference functions by name in backticks only; do NOT quote function bodies.\n- Do NOT include evidence markers like [READ_OK] in the report body.\n- Cite only symbols and line numbers that appear in the evidence you have read.\n",
-                enhanced_mission, deliverable,
+                "{}\n\n[WRITE PHASE REQUIREMENTS]\nWrite the report to `{}` in ONE write_file call.\nRULES:\n- TARGET LENGTH: CRITICAL -- the ENTIRE report including END OF REPORT must be 2,500-5,000 bytes (hard limit 5,500). Tool arguments above ~8,000 bytes are silently truncated by the substrate mid-sentence. Each section = max 3 concise bullets. No tables. No repeated context. If a section does not fit, cut detail not sections.\n- Format as readable multi-line Markdown using \\n newlines between headings, numbered sections, and bullet points (do NOT collapse the report onto a single line).\n- Include every numbered section and exact ending line (such as END OF REPORT) required by the mission.\n- Finish every sentence and close every section; never end mid-expression.\n{}\n- Use backticks (`) for symbols, file paths, markers, and literal phrases (for example: phrases like `anti-redundant-read`); NEVER emit double quotes (\") inside the report prose, as unescaped double quotes truncate JSON tool arguments.\n- Reference functions by name in backticks only; do NOT quote function bodies.\n- Do NOT include evidence markers like [READ_OK] in the report body.\n- Cite only symbols and line numbers that appear in the evidence you have read.\n",
+                enhanced_mission, deliverable, diff_rule,
             )
         } else {
             enhanced_mission
@@ -2064,7 +2145,9 @@ impl CorticalLoop {
                         || t.starts_with("[HALT_REJECTED]")
                 })
                 .count();
+            let has_required_artifacts = !session.contract.required_artifact_paths.is_empty();
             let eligible = rejections >= 2
+                && !has_required_artifacts
                 && (session.contract.read_only
                     || (status == ContractStatus::Satisfied && unwritten_targets.is_empty()));
             if eligible {
@@ -2238,10 +2321,40 @@ impl CorticalLoop {
                 && only_halt
                 && coverage_clean
             {
-                let digest = auto_halt_report_gate_pass(&session.local_evidence);
-                if session.contract.read_only {
+                let has_unresolved_epistemic_rejection = {
+                    let clean = strip_read_bodies_for_markers(&session.local_evidence);
+                    let mut blocked = false;
+                    for l in clean.lines() {
+                        let t = l.trim_start();
+                        if t.starts_with("[WRITE_OK]")
+                            || t.starts_with("[PATCH_FUNCTION_OK]")
+                            || t.starts_with("[DIFF_PATCH_OK]")
+                            || t.starts_with("[REPLACE_LINES_OK]")
+                        {
+                            blocked = false;
+                        } else if t.starts_with("[HALT_REJECTED] Mission verification failed") {
+                            blocked = true;
+                        }
+                    }
+                    blocked
+                };
+                if has_unresolved_epistemic_rejection {
                     self.log(format!(
-                        "\x1b[1;35m>> [DIGEST ESCALATION]\x1b[0m {} consecutive halt rejections on read-only contract; completing node with digest.",
+                        "\x1b[1;31m>> [EPISTEMIC ESCALATION]\x1b[0m {} consecutive halt rejections with unresolved mission-level verifier failure; failing node instead of completing with digest.",
+                        streak
+                    ));
+                    session.local_evidence.push_str(&format!(
+                        "\n[EPISTEMIC_ESCALATION_FAILED] {} consecutive halt rejections with unresolved verifier failure.\n",
+                        streak
+                    ));
+                    return Ok(CortexState::Fail {
+                        belief: current_belief.min(0.49),
+                    });
+                }
+                let digest = auto_halt_report_gate_pass(&session.local_evidence);
+                if session.contract.read_only && session.contract.required_artifact_paths.is_empty() {
+                    self.log(format!(
+                        "\x1b[1;35m>> [DIGEST ESCALATION]\x1b[0m {} consecutive halt rejections on pure read-only contract; completing node with digest.",
                         streak
                     ));
                     return Ok(CortexState::Complete {
@@ -2665,6 +2778,10 @@ impl CorticalLoop {
             let deliverable = path.ends_with(".md") || path.ends_with(".txt");
             let allowed_deliverable = is_allowed_deliverable_target(session, path);
             if deliverable && allowed_deliverable {
+                let norm_content = crate::cortical_loop::write_gate::normalize_diff_hunk_headers(
+                    content.as_str(),
+                );
+                *content = norm_content;
                 let mut contract_defects =
                     deliverable_contract_defects(&session.contract.objective, content);
                 let semantic = crate::completion_engine::requires_semantic_verification(
@@ -2705,12 +2822,13 @@ impl CorticalLoop {
                     initial_reasons.extend(contract_defects.clone());
                     let summary: String = initial_reasons.join("; ").chars().take(240).collect();
                     let path_owned = path.clone();
+                    let draft_owned = content.clone();
                     self.log(format!(
                         "\x1b[1;35m>> [DELIVERABLE PATH]\x1b[0m `{}` defective ({}); synthesizing via raw completion.",
                         path_owned, summary
                     ));
                     if let Some(doc) = self
-                        .deliverable_write(session, &path_owned, &initial_reasons, semantic)
+                        .deliverable_write(session, &path_owned, &initial_reasons, &draft_owned, semantic)
                         .await
                     {
                         if let Some(AgentAction::WriteFile { content: dst, .. }) =
@@ -3376,6 +3494,62 @@ impl CorticalLoop {
                         "[STRATEGY_VIOLATION] `{}` REQUIRES `patch_function` for `{}` (received `{}` targeting `{}`). Do NOT emit `{}` (`read_file`/`read_file_chunk` are disabled here); emit `patch_function` with a single `def` for the locked function/helper.",
                         active_strategy, rest, tool_name, target_str, tool_name
                     )
+                } else if let Some(target_path) =
+                    active_strategy.strip_prefix("read_file:")
+                {
+                    let (tool_name, actual_target) =
+                        action_tool_and_target(first_action);
+                    let target_str = actual_target.unwrap_or("unknown");
+                    format!(
+                        concat!(
+                            "[STRATEGY_VIOLATION] `{}` REQUIRES a native ",
+                            "JSON `read_file` action (not `{}` on `{}`). ",
+                            "Emit `[{{\"type\":\"read_file\",\"path\":",
+                            "\"{}\",\"reasoning\":\"read required file\"}}]`",
+                            "; do NOT emit `execute_command`."
+                        ),
+                        active_strategy,
+                        tool_name,
+                        target_str,
+                        target_path.trim()
+                    )
+                } else if let Some(target_path) =
+                    active_strategy.strip_prefix("read_file_chunk:")
+                {
+                    let (tool_name, actual_target) =
+                        action_tool_and_target(first_action);
+                    let target_str = actual_target.unwrap_or("unknown");
+                    format!(
+                        concat!(
+                            "[STRATEGY_VIOLATION] `{}` REQUIRES native ",
+                            "`read_file_chunk` (not `{}` on `{}` for `{}`)",
+                            "; do NOT emit `execute_command`."
+                        ),
+                        active_strategy,
+                        tool_name,
+                        target_str,
+                        target_path.trim()
+                    )
+                } else if let Some(target_path) =
+                    active_strategy.strip_prefix("write_file:")
+                {
+                    let (tool_name, actual_target) =
+                        action_tool_and_target(first_action);
+                    let target_str = actual_target.unwrap_or("unknown");
+                    format!(
+                        concat!(
+                            "[STRATEGY_VIOLATION] `{}` REQUIRES a native ",
+                            "JSON `write_file` action (not `{}` on `{}`). ",
+                            "Emit `[{{\"type\":\"write_file\",\"path\":",
+                            "\"{}\",\"content\":\"...\"}}]`; do NOT wrap ",
+                            "`write_file` or `read_file` in ",
+                            "`execute_command`."
+                        ),
+                        active_strategy,
+                        tool_name,
+                        target_str,
+                        target_path
+                    )
                 } else {
                     format!(
                         "[STRATEGY_VIOLATION] Selected strategy `{}` \
@@ -3839,6 +4013,7 @@ impl CorticalLoop {
         session: &EpistemicSession,
         path: &str,
         first_defects: &[String],
+        draft: &str,
         semantic: bool,
     ) -> Option<String> {
         let mut models = crate::model_config::get_heavy_models();
@@ -3855,10 +4030,64 @@ impl CorticalLoop {
             return None;
         }
 
-        let evidence = format_deliverable_evidence(
-            &session.local_evidence,
-            450_000,
-        );
+        let stripped_m = strip_read_bodies_for_markers(&session.local_evidence);
+        let last_write = stripped_m.rfind(&format!("[WRITE_OK] {path}")).unwrap_or(0);
+        let after_write = &stripped_m[last_write..];
+        let rej_pos = [
+            after_write.rfind("[HALT_REJECTED]"),
+            after_write.rfind("[CRITIC_VETO]"),
+        ]
+        .into_iter()
+        .flatten()
+        .max();
+        let latest_rejection =
+            rej_pos.map(|i| after_write[i..].chars().take(1800).collect::<String>());
+        let mut prior_target_bodies: Vec<String> = Vec::new();
+        let ev_for_synth = if latest_rejection.is_some() {
+            let hdr = format!("[READ_OK] {path}");
+            let mut out = String::with_capacity(session.local_evidence.len());
+            let mut rest = session.local_evidence.as_str();
+            while let Some(pos) = rest.find(&hdr) {
+                out.push_str(&rest[..pos]);
+                let after_hdr = &rest[pos..];
+                let body_start = after_hdr.find('\n').map(|i| i + 1).unwrap_or(after_hdr.len());
+                let tail = &after_hdr[body_start..];
+                let mut end = tail.len();
+                let mut off = 0usize;
+                for line in tail.split_inclusive('\n') {
+                    let t = line.trim_start();
+                    let b = t.starts_with("[READ_OK] ")
+                        || t.starts_with("[READ_CHUNK_OK] ")
+                        || t.starts_with("[WRITE_OK]")
+                        || t.starts_with("[WRITE_ACCEPTED]")
+                        || t.starts_with("[WRITE_TRUNCATION]")
+                        || t.starts_with("[HALT] ")
+                        || t.starts_with("[HALT_REJECTED")
+                        || t.starts_with("[CRITIC_VETO")
+                        || t.starts_with("[PROPOSITION] ");
+                    if b {
+                        end = off;
+                        break;
+                    }
+                    off += line.len();
+                }
+                let raw_b = tail[..end]
+                    .strip_prefix("FULL FILE CONTENT:\n")
+                    .unwrap_or(&tail[..end])
+                    .trim();
+                let norm_b = raw_b.lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
+                if !norm_b.is_empty() {
+                    prior_target_bodies.push(norm_b);
+                }
+                let adv = end.max(1).min(tail.len());
+                rest = &tail[adv..];
+            }
+            out.push_str(rest);
+            out
+        } else {
+            session.local_evidence.clone()
+        };
+        let evidence = format_deliverable_evidence(&ev_for_synth, 450_000);
 
         let mut feedback = if first_defects.is_empty() {
             String::new()
@@ -3869,6 +4098,21 @@ impl CorticalLoop {
             )
         };
 
+        if let Some(ref rej) = latest_rejection {
+            feedback.push_str(&format!(
+                "\nLATEST REJECTION (do NOT repeat the rejected draft; fix the substance, \
+                 or report NO_DEFECT with full per-candidate proof):\n{rej}\n"
+            ));
+        }
+        if !draft.trim().is_empty() {
+            let d: String = draft.chars().take(12_000).collect();
+            feedback.push_str(&format!(
+                "\nSTRATEGIST DRAFT (context only; keep its defect ONLY if the latest \
+                 rejection above does not disprove it, otherwise choose a different, \
+                 source-proven defect):\n{d}\n"
+            ));
+        }
+
         for attempt in 0..3usize {
             let slice = &models[attempt.min(models.len() - 1)..];
             let prompt = format!(
@@ -3878,7 +4122,8 @@ impl CorticalLoop {
                  - Use REAL multi-line newlines (NEVER collapse onto one line and NEVER emit `#n`).\n\
                  - Include EVERY required section heading in exact order and the exact terminator requested in OBJECTIVE.\n\
                  - For `file:line` citations, strip `L` and write `path/file.ext:<number>` from the `L<number>:` line in EVIDENCE.\n\
-                 - If OBJECTIVE asks to find a defect/bug/flaw, report the strongest verified defect with evidence and minimal diff (never claim code is robust unless OBJECTIVE explicitly defines a no-defect condition).\n\
+                 - Distinguish verified STRENGTHS (existing safeguards and passing `#[test]` invariants) from verified DEFECTS. Never reclassify an intentional, unit-tested invariant (or propose rewriting a passing test) as a defect.\n\
+                 - If OBJECTIVE asks to find a defect/bug/flaw: report the strongest genuinely verified defect with exact `file:line`, trigger path, and minimal diff. If every evaluated candidate is mitigated and no genuine defect exists in the inspected code, report `NO_DEFECT` with exact `file:line` and passing `#[test]` proof ruling out each candidate, plus verified strengths/observations.\n\
                  - Cite ONLY facts, numbers, paths, and outputs physically present in EVIDENCE.\n\n\
                  OBJECTIVE:\n{obj}\n\n{feedback}\nEVIDENCE:\n{evidence}\n",
                 path = path,
@@ -3906,7 +4151,9 @@ impl CorticalLoop {
                 }
             };
 
-            let doc = strip_outer_markdown_fence(&raw);
+            let doc = crate::cortical_loop::write_gate::normalize_diff_hunk_headers(
+                &strip_outer_markdown_fence(&raw),
+            );
             let mut defects = deliverable_contract_defects(&session.contract.objective, &doc);
             let (fence, ending, tiny) = deliverable_truncation_flags(&doc, semantic);
             if fence {
@@ -3917,6 +4164,17 @@ impl CorticalLoop {
             }
             if tiny {
                 defects.push("too short to be a complete deliverable".to_string());
+            }
+            {
+                let norm_doc =
+                    doc.trim().lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
+                if prior_target_bodies.iter().any(|b| b == &norm_doc) {
+                    defects.push(
+                        "output duplicates a previously rejected draft; choose a materially \
+                         different defect or report NO_DEFECT"
+                            .to_string(),
+                    );
+                }
             }
             if defects.is_empty() {
                 self.log(format!(

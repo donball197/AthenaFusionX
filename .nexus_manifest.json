@@ -7,18 +7,6 @@
   },
   {
     "provider": "Google",
-    "name": "antigravity-preview-09-2026",
-    "context": "1.0M in / 65.5K out",
-    "category": "GENERAL"
-  },
-  {
-    "provider": "Google",
-    "name": "antigravity-preview-latest",
-    "context": "1.0M in / 65.5K out",
-    "category": "GENERAL"
-  },
-  {
-    "provider": "Google",
     "name": "gemini-2.5-computer-use-preview-10-2025",
     "context": "131.1K in / 65.5K out",
     "category": "GENERAL"
@@ -187,6 +175,12 @@
   },
   {
     "provider": "Google",
+    "name": "gemini-4-helium",
+    "context": "1.0M in / 65.5K out",
+    "category": "GENERAL"
+  },
+  {
+    "provider": "Google",
     "name": "gemini-4-hydrogen",
     "context": "1.0M in / 65.5K out",
     "category": "GENERAL"
@@ -208,6 +202,12 @@
     "name": "gemini-flash-lite-latest",
     "context": "1.0M in / 65.5K out",
     "category": "FLASH"
+  },
+  {
+    "provider": "Google",
+    "name": "gemini-helium",
+    "context": "1.0M in / 65.5K out",
+    "category": "GENERAL"
   },
   {
     "provider": "Google",

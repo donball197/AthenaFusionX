@@ -201,6 +201,43 @@ fn searched_for(evidence: &str, sym: &str) -> bool {
 /// Backticked symbols the report claims are ABSENT (absence_context) that are
 /// not in `corpus` and for which no search was ever run. An unsupported
 /// negative is as fabricated as an unsupported positive. Capped at 5.
+fn is_os_signal(sym: &str) -> bool {
+    matches!(
+        sym,
+        "SIGKILL" | "SIGTERM" | "SIGINT" | "SIGHUP" | "SIGQUIT"
+            | "SIGABRT" | "SIGSEGV" | "SIGPIPE" | "SIGSTOP" | "SIGCONT"
+    )
+}
+
+fn is_fixture_single_upper_letter(content: &str, sym: &str) -> bool {
+    if sym.len() != 1 || !sym.chars().all(|c| c.is_ascii_uppercase()) {
+        return false;
+    }
+    let needle = format!("`{}`", sym);
+    let mut in_fence = false;
+    for raw_line in content.split_inclusive('\n') {
+        let line = raw_line.trim_end_matches(['\r', '\n']);
+        let t = line.trim_start();
+        if t.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if !line.contains(&needle) {
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("task")
+            || lower.contains("node")
+            || lower.contains("step")
+            || lower.contains("dep")
+            || lower.contains("fails")
+        {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn unsupported_absence_symbols(report: &str, corpus: &str, evidence: &str) -> Vec<String> {
     let mut bad: Vec<String> = Vec::new();
     let mut off = 0usize;
@@ -213,7 +250,12 @@ pub fn unsupported_absence_symbols(report: &str, corpus: &str, evidence: &str) -
         let span_end = span_start + part.len();
         let span = part.trim().trim_end_matches("()");
         let name = span.rsplit("::").next().unwrap_or("");
-        if !is_ident(name) || SKIP.contains(&name) || is_grounding_skip_token(name) {
+        if !is_ident(name)
+            || SKIP.contains(&name)
+            || is_grounding_skip_token(name)
+            || is_os_signal(name)
+            || is_fixture_single_upper_letter(report, name)
+        {
             continue;
         }
         if word_present(corpus, name) || !absence_context(report, span_start, span_end) {
@@ -229,6 +271,45 @@ pub fn unsupported_absence_symbols(report: &str, corpus: &str, evidence: &str) -
     bad
 }
 
+fn proposed_diff_scope_start(content: &str) -> Option<usize> {
+    let mut off = 0usize;
+    let mut in_fence = false;
+    let mut first_diff_off: Option<usize> = None;
+    for raw_line in content.split_inclusive('\n') {
+        let line_off = off;
+        off += raw_line.len();
+        let line = raw_line.trim_end_matches(['\r', '\n']);
+        let t = line.trim_start();
+        let lower = t.to_ascii_lowercase();
+        if let Some(rest) = t.strip_prefix("```") {
+            if !in_fence {
+                in_fence = true;
+                if rest.trim().to_ascii_lowercase().starts_with("diff") && first_diff_off.is_none() {
+                    first_diff_off = Some(line_off);
+                }
+            } else {
+                in_fence = false;
+            }
+        } else if !in_fence {
+            let is_heading = t.starts_with('#');
+            let body = t.trim_start_matches('#').trim_start();
+            let is_sec5_heading = (body.starts_with("5.") || body.starts_with("5)"))
+                && (is_heading
+                    || lower.contains("patch")
+                    || lower.contains("diff")
+                    || lower.contains("fix"));
+            let is_proposed_heading = is_heading
+                && (lower.contains("proposed patch")
+                    || lower.contains("minimal diff")
+                    || lower.contains("patch location"));
+            if is_sec5_heading || is_proposed_heading {
+                return Some(line_off);
+            }
+        }
+    }
+    first_diff_off
+}
+
 pub fn write_report_unsupported_absences(
     path: &str,
     content: &str,
@@ -238,7 +319,23 @@ pub fn write_report_unsupported_absences(
         return Vec::new();
     }
     let corpus = verification_corpus(local_evidence, "");
-    unsupported_absence_symbols(content, &corpus, local_evidence)
+    let Some(scope_start) = proposed_diff_scope_start(content) else {
+        return unsupported_absence_symbols(content, &corpus, local_evidence);
+    };
+    let diff_declared = diff_declared_idents(content);
+    let mut out = unsupported_absence_symbols(&content[..scope_start], &corpus, local_evidence);
+    for sym in unsupported_absence_symbols(&content[scope_start..], &corpus, local_evidence) {
+        if diff_declared.contains(&sym) {
+            continue;
+        }
+        if !out.iter().any(|existing| existing == &sym) {
+            out.push(sym);
+            if out.len() >= 5 {
+                break;
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -333,6 +430,287 @@ pub fn suggest_verified_similar(sym: &str, corpus: &str) -> Option<String> {
     best.map(|(_, s)| s)
 }
 
+fn diff_declared_idents(content: &str) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    let mut in_fence = false;
+    let mut fence_is_diff = false;
+    for line in content.lines() {
+        let t = line.trim_start();
+        if let Some(rest) = t.strip_prefix("```") {
+            if !in_fence {
+                in_fence = true;
+                fence_is_diff = rest.trim().to_ascii_lowercase().starts_with("diff");
+            } else {
+                in_fence = false;
+                fence_is_diff = false;
+            }
+            continue;
+        }
+        if !in_fence || !fence_is_diff || !t.starts_with('+') || t.starts_with("+++") {
+            continue;
+        }
+        let body = t[1..].trim_start();
+        let tokens: Vec<&str> = body.split_whitespace().collect();
+        let mut i = 0usize;
+        while i < tokens.len() {
+            let tok = tokens[i];
+            if tok == "pub" || tok.starts_with("pub(") || tok == "async" || tok == "unsafe" {
+                i += 1;
+                continue;
+            }
+            if tok == "extern" {
+                i += 1;
+                if i < tokens.len() && tokens[i].starts_with('"') {
+                    i += 1;
+                }
+                continue;
+            }
+            if tok == "const" && tokens.get(i + 1) == Some(&"fn") {
+                i += 1;
+                continue;
+            }
+            break;
+        }
+        let Some(&kw) = tokens.get(i) else {
+            continue;
+        };
+        if !matches!(
+            kw,
+            "fn" | "struct" | "enum" | "trait" | "type" | "const" | "static" | "mod"
+        ) {
+            continue;
+        }
+        let Some(&raw_name) = tokens.get(i + 1) else {
+            continue;
+        };
+        let name: String = raw_name
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        if is_ident(&name) {
+            out.insert(name);
+        }
+    }
+    out
+}
+
+fn is_proposed_or_fixture_symbol(content: &str, sym: &str) -> bool {
+    const OS_SIGNALS: &[&str] = &[
+        "SIGKILL", "SIGTERM", "SIGINT", "SIGHUP", "SIGQUIT",
+        "SIGABRT", "SIGSEGV", "SIGPIPE", "SIGSTOP", "SIGCONT",
+    ];
+    if OS_SIGNALS.contains(&sym) {
+        return true;
+    }
+    let scope_start = proposed_diff_scope_start(content);
+    let is_diff_declared = diff_declared_idents(content).contains(sym);
+    let is_single_upper = sym.len() == 1 && sym.chars().all(|c| c.is_ascii_uppercase());
+    let needle = format!("`{}`", sym);
+    let mut off = 0usize;
+    let mut in_fence = false;
+    let mut fence_is_diff = false;
+    let mut seen = 0usize;
+    let mut exempted = 0usize;
+    let mut fixture_declared = false;
+
+    const PROPOSAL_CUES: &[&str] = &[
+        "add one helper",
+        "add a helper",
+        "add helper",
+        "new helper",
+        "new function",
+        "new method",
+        "proposed helper",
+        "proposed function",
+        "proposed method",
+        "helper named",
+        "function named",
+        "method named",
+        "introduce ",
+        "define a ",
+        "add a test",
+        "new test",
+        "test named",
+        "for example",
+        "e.g.",
+        "synthetic",
+        "placeholder",
+        "dummy ",
+        "whose `id` is",
+        "whose id is",
+        "id is `",
+        "id: `",
+        "identifier `",
+        "named `",
+        "description `",
+        "description is ",
+        "description: ",
+        "label `",
+        "label is ",
+    ];
+
+    for raw_line in content.split_inclusive('\n') {
+        let line_off = off;
+        off += raw_line.len();
+        let line = raw_line.trim_end_matches(['\r', '\n']);
+        let t = line.trim_start();
+        if let Some(rest) = t.strip_prefix("```") {
+            if !in_fence {
+                in_fence = true;
+                fence_is_diff = rest.trim().to_ascii_lowercase().starts_with("diff");
+            } else {
+                in_fence = false;
+                fence_is_diff = false;
+            }
+            continue;
+        }
+        if !line.contains(&needle) {
+            continue;
+        }
+        seen += 1;
+        let in_diff_add = in_fence && fence_is_diff && t.starts_with('+') && !t.starts_with("+++");
+        let lower = line.to_ascii_lowercase();
+        let proposes_helper = (lower.contains("add ")
+            || lower.contains("new ")
+            || lower.contains("proposed ")
+            || lower.contains("introduce ")
+            || lower.contains("create "))
+            && (lower.contains("helper")
+                || lower.contains("function")
+                || lower.contains("method")
+                || lower.contains("test"));
+        let fixture_letter = is_single_upper
+            && (lower.contains("task")
+                || lower.contains("node")
+                || lower.contains("step")
+                || lower.contains("dep")
+                || lower.contains("fails"));
+        if fixture_letter {
+            fixture_declared = true;
+        }
+        let in_proposed_scope = scope_start.is_some_and(|start| line_off >= start);
+        if in_diff_add
+            || (in_proposed_scope && is_diff_declared)
+            || proposes_helper
+            || fixture_letter
+            || PROPOSAL_CUES.iter().any(|cue| lower.contains(cue))
+        {
+            exempted += 1;
+        }
+    }
+    if is_single_upper && fixture_declared {
+        return true;
+    }
+    seen > 0 && seen == exempted
+}
+
+/// Deterministic check: does a `[HALT]` statement's parenthesized `root cause (...)`
+/// contradict the on-disk report artifact? Returns `Some(reason)` on contradiction.
+pub fn halt_root_cause_conflicts_with_artifact(
+    halt_text: &str,
+    artifact_body: &str,
+) -> Option<String> {
+    let h_lower = halt_text.to_ascii_lowercase();
+    let rc_clause = if let Some(pos) = h_lower.find("root cause (") {
+        let start = pos + "root cause (".len();
+        let rel_end = h_lower[start..].find(')')?;
+        h_lower[start..start + rel_end].trim()
+    } else if let Some(pos) = h_lower.find("root cause:") {
+        let start = pos + "root cause:".len();
+        let rest = h_lower[start..].trim_start_matches([' ', '\t', '\r', '\n']);
+        let end = rest
+            .find("\n\n")
+            .or_else(|| rest.find("\n## "))
+            .unwrap_or(rest.len())
+            .min(400);
+        rest[..end].trim()
+    } else {
+        return None;
+    };
+    if rc_clause.is_empty() {
+        return None;
+    }
+
+    let art_lower = artifact_body.to_ascii_lowercase();
+    let sec1_end = art_lower
+        .find("
+## 2")
+        .or_else(|| art_lower.find("
+2."))
+        .or_else(|| art_lower.find("
+2)"))
+        .unwrap_or(art_lower.len());
+    let sec1 = &art_lower[..sec1_end];
+
+    const STOP: &[&str] = &[
+        "failure", "error", "status", "state", "issue", "defect", "report",
+        "check", "value", "logic", "wrong", "never", "always", "could",
+        "would", "should", "which", "there", "their", "where", "being",
+        "while", "after", "before", "without", "because", "cause", "tasks",
+        "nodes", "files", "lines", "calls", "returns", "handled", "handling",
+        "missing", "valid", "invalid", "during", "when", "from", "into",
+        "with", "that", "this", "then", "does", "have",
+    ];
+
+    let rc_files: Vec<&str> = rc_clause
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '.' && c != '/' && c != '-')
+        .filter_map(|raw| {
+            let trimmed = raw.trim_matches(['.', '-', '/']);
+            let base = trimmed.rsplit('/').next().unwrap_or(trimmed);
+            if base.ends_with(".rs") || base.ends_with(".py") || base.ends_with(".ts") || base.ends_with(".go") {
+                Some(base)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let missing_files: Vec<&str> = rc_files
+        .iter()
+        .copied()
+        .filter(|f| !sec1.contains(*f))
+        .collect();
+    if !rc_files.is_empty() && !missing_files.is_empty() {
+        return Some(format!(
+            "halt root cause cites file(s) {:?} which do not appear in Section 1 of the report on disk",
+            missing_files
+        ));
+    }
+
+    let tokens: Vec<&str> = rc_clause
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|t| t.len() >= 5 && !STOP.contains(t))
+        .collect();
+    if tokens.is_empty() {
+        return None;
+    }
+
+    let missing_idents: Vec<&str> = tokens
+        .iter()
+        .copied()
+        .filter(|t| t.contains('_') && !art_lower.contains(t))
+        .collect();
+    if !missing_idents.is_empty() {
+        return Some(format!(
+            "halt root cause cites {:?}, which does not appear in the report on disk (halt claims `{}`)",
+            missing_idents, rc_clause
+        ));
+    }
+
+    if tokens.len() >= 2 {
+        let any_in_sec1 = tokens.iter().any(|t| {
+            let stem = &t[..t.len().min(5)];
+            sec1.contains(stem)
+        });
+        if !any_in_sec1 {
+            return Some(format!(
+                "halt root cause (`{}`) shares no key terms ({:?}) with Section 1 of the report on disk",
+                rc_clause, tokens
+            ));
+        }
+    }
+    None
+}
+
 pub fn write_report_unverified_with_suggestions(
     path: &str,
     content: &str,
@@ -350,8 +728,14 @@ pub fn write_report_unverified_with_suggestions(
     }
     unverified_symbols(content, &corpus)
         .into_iter()
+        .filter(|s| !is_proposed_or_fixture_symbol(content, s))
         .map(|s| {
-            let hint = suggest_verified_similar(&s, &corpus);
+            let hint = suggest_verified_similar(&s, &corpus).filter(|h| {
+                // Avoid silly hints like `child` -> `Build` on short lowercase names.
+                let s_lower = s.chars().next().is_some_and(|c| c.is_ascii_lowercase());
+                let h_upper = h.chars().next().is_some_and(|c| c.is_ascii_uppercase());
+                !(s_lower && h_upper && s.len() <= 6)
+            });
             (s, hint)
         })
         .collect()
@@ -414,6 +798,18 @@ mod write_consistency_tests {
         assert!(write_report_unverified_symbols("src/lib.rs", "`invented_rs`", ev, "Edit", false)
             .is_empty());
         assert!(write_report_unverified_symbols("smoke.txt", "ok", "", "Write ok", true).is_empty());
+    }
+
+    #[test]
+    fn no_defect_token_is_allowed_and_test_rewrite_claim_is_rejected() {
+        let ev = "[READ_OK] src/ex.rs\nFULL FILE CONTENT:\nfn run_step_with() {}\n#[test]\nfn run_step_stops_tick_on_first_failure() {}\n";
+        assert!(write_report_unverified_symbols("audit.md", "`NO_DEFECT`", ev, "Audit", false).is_empty());
+        let bad = "1. Root Cause\n`run_step_with` stops early.\n2. Evidence\n`run_step_stops_tick_on_first_failure`\n7. Test\nUpdate `run_step_stops_tick_on_first_failure` to allow continuing.";
+        let conflicts = super::write_report_claim_conflicts("audit.md", bad, ev);
+        assert!(
+            conflicts.iter().any(|c| c.contains("run_step_stops_tick_on_first_failure")),
+            "{conflicts:?}"
+        );
     }
 }
 
@@ -1096,6 +1492,13 @@ pub fn unsupported_absence_paths(report: &str, local_evidence: &str) -> Vec<Stri
     issues
 }
 
+pub fn unverified_symbols_in_halt(report: &str, corpus: &str) -> Vec<String> {
+    unverified_symbols(report, corpus)
+        .into_iter()
+        .filter(|s| !is_proposed_or_fixture_symbol(report, s))
+        .collect()
+}
+
 pub fn halt_defects(report: &str, local_evidence: &str) -> Vec<String> {
     // Symbol verification MUST run against the raw evidence blob, not the
     // read_lines map. read_lines exists for line-number tracking
@@ -1109,7 +1512,7 @@ pub fn halt_defects(report: &str, local_evidence: &str) -> Vec<String> {
     let lines = read_lines(local_evidence);
     let spans = function_spans(&lines);
     let mut out = Vec::new();
-    let bad = unverified_symbols(report, &corpus);
+    let bad = unverified_symbols_in_halt(report, &corpus);
     if !bad.is_empty() {
         out.push(format!("symbols not found in the file content read: {}", bad.join(", ")));
     }
@@ -1282,6 +1685,14 @@ pub(crate) fn is_grounding_skip_token(name: &str) -> bool {
             | "Send" | "Sync" | "Any" | "Box" | "Duration" | "Instant"
         // Std methods and combinators.
             | "unwrap" | "expect" | "clone" | "to_string" | "from_str" | "parse"
+            | "unwrap_or" | "unwrap_or_else" | "unwrap_or_default"
+            | "ok_or" | "ok_or_else" | "and_then" | "or_else" | "map_err"
+            | "position" | "rposition" | "find_map" | "filter_map"
+            | "flat_map" | "flatten" | "enumerate"
+            | "iter_mut" | "into_iter" | "is_empty"
+            | "starts_with" | "ends_with" | "trim_start" | "trim_end"
+            | "to_owned" | "as_ref" | "as_mut" | "as_deref"
+            | "or_insert" | "or_insert_with" | "or_default"
             | "spawn" | "spawn_blocking" | "try_current" | "exit" | "drop"
             | "abort" | "panic" | "flush" | "read" | "write"
         // Entry points, FFI, libc, WASM conventions.
@@ -1299,7 +1710,7 @@ pub(crate) fn is_grounding_skip_token(name: &str) -> bool {
             | "CRITIC_VETO" | "CRITIC_BYPASS" | "HALT_PRE_GATE"
             | "HALT_REJECTED" | "HALT_REJECTED_REPORT" | "PARSE_FAULT"
             | "FACT_OVERRIDE" | "PROTECTED_PATH_GATE"
-            | "HALT" | "DAG_LINEAGE_OK" | "ANALYSIS_OK" | "TIMEOUT"
+            | "HALT" | "DAG_LINEAGE_OK" | "ANALYSIS_OK" | "NO_DEFECT" | "TIMEOUT"
         // Standard CLI inspection tools legitimately cited in audit reports.
             | "find" | "grep" | "rg" | "git" | "cargo" | "ls"
             | "cat" | "sed" | "nl" | "wc" | "head" | "tail"
@@ -1801,9 +2212,35 @@ fn claim_extract_tests(evidence: &str) -> Vec<(String, String)> {
                         .collect();
                     let mut body = String::new();
                     let mut k = j;
+                    let mut brace_depth: isize = 0;
+                    let mut saw_open_brace = false;
                     while k < lines.len() && k < j + 40 && !(k > j && lines[k].trim() == "#[test]") {
+                        let t = lines[k].trim_start();
+                        if k > j
+                            && (t.starts_with("[READ_OK]")
+                                || t.starts_with("[WRITE_OK]")
+                                || t.starts_with("[CMD_OK]")
+                                || t.starts_with("[SEARCH_")
+                                || t.starts_with("[PROPOSITION]")
+                                || t.starts_with("[HALT")
+                                || t.starts_with("FULL FILE CONTENT:")
+                                || t.starts_with("ARTIFACT CONTENT ("))
+                        {
+                            break;
+                        }
                         body.push_str(lines[k]);
                         body.push('\n');
+                        for ch in lines[k].chars() {
+                            if ch == '{' {
+                                brace_depth += 1;
+                                saw_open_brace = true;
+                            } else if ch == '}' {
+                                brace_depth -= 1;
+                            }
+                        }
+                        if saw_open_brace && brace_depth <= 0 {
+                            break;
+                        }
                         k += 1;
                     }
                     if !name.is_empty() {
@@ -1822,6 +2259,63 @@ fn claim_extract_tests(evidence: &str) -> Vec<(String, String)> {
 /// Conflicts between a report's claims and the source evidence:
 /// (a) root-cause symbol is exercised by an existing test the report never cites;
 /// (b) report says a field is never stored/set, but evidence assigns it.
+fn has_unnegated_rewrite_kw(line: &str) -> bool {
+    const REWRITE_KWS: &[&str] = &[
+        "update ",
+        "modify ",
+        "rewrite ",
+        "change ",
+        "remove ",
+        "delete ",
+        "fix `",
+        "codifying the defect",
+        "flawed",
+    ];
+    const NEGATIONS: &[&str] = &[
+        "do not ",
+        "don't ",
+        "does not ",
+        "doesn't ",
+        "should not ",
+        "shouldn't ",
+        "must not ",
+        "mustn't ",
+        "will not ",
+        "won't ",
+        "cannot ",
+        "can't ",
+        "never ",
+        "without ",
+        "avoid ",
+        "no ",
+        "not ",
+    ];
+    for &kw in REWRITE_KWS {
+        let mut from = 0usize;
+        while let Some(rel) = line[from..].find(kw) {
+            let idx = from + rel;
+            let prev_ok = line[..idx]
+                .chars()
+                .next_back()
+                .map_or(true, |c| !c.is_ascii_alphanumeric() && c != '_');
+            if prev_ok {
+                let clause_start = line[..idx]
+                    .rfind(|c: char| matches!(c, ';' | ',' | '.' | '—' | '\n'))
+                    .map_or(0, |p| p + line[p..].chars().next().map_or(1, char::len_utf8));
+                let prefix = line[clause_start..idx].trim_start();
+                let negated = NEGATIONS
+                    .iter()
+                    .any(|neg| prefix.ends_with(neg) || (prefix.len() <= 24 && prefix.contains(neg)));
+                if !negated {
+                    return true;
+                }
+            }
+            from = idx + kw.len();
+        }
+    }
+    false
+}
+
 pub fn write_report_claim_conflicts(path: &str, content: &str, evidence: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     if !is_report_artifact(path) {
@@ -1838,6 +2332,42 @@ pub fn write_report_claim_conflicts(path: &str, content: &str, evidence: &str) -
         None => content.chars().take(1500).collect(),
     };
     let tests = claim_extract_tests(evidence);
+
+    // (c) Reject claims that classify an explicitly unit-tested invariant as a defect
+    //     by proposing to update/modify/rewrite/remove that passing test (unless NO_DEFECT).
+    let lower = content.to_ascii_lowercase();
+    if !content.contains("NO_DEFECT") {
+        let mut touched_tests: Vec<&str> = Vec::new();
+        for (name, _) in &tests {
+            if !content.contains(name.as_str()) {
+                continue;
+            }
+            let nl = name.to_ascii_lowercase();
+            let mut search_from = 0usize;
+            while let Some(rel) = lower[search_from..].find(&nl) {
+                let idx = search_from + rel;
+                let line_start = lower[..idx].rfind('\n').map_or(0, |p| p + 1);
+                let line_end = lower[idx..].find('\n').map_or(lower.len(), |p| idx + p);
+                let line = &lower[line_start..line_end];
+                let rewrites_test = has_unnegated_rewrite_kw(line);
+                if rewrites_test && !touched_tests.contains(&name.as_str()) {
+                    touched_tests.push(name.as_str());
+                    break;
+                }
+                search_from = idx + nl.len();
+            }
+        }
+        for name in touched_tests {
+            let msg = format!(
+                "report proposes altering/invalidating existing passing test `{}` as a defect instead of respecting tested invariants",
+                name
+            );
+            if !out.contains(&msg) {
+                out.push(msg);
+            }
+        }
+    }
+
     for ident in claim_ticked_idents(&root) {
         for (name, body) in &tests {
             let hit = name.contains(&ident) || body.contains(&format!("{}(", ident));
@@ -1916,5 +2446,214 @@ mod claim_conflict_tests {
     fn no_conflict_without_assignment() {
         let r = "1. Root cause\nThe code never stores `result_evidence` on failure.\n\n2. Evidence\nx\n";
         assert!(write_report_claim_conflicts(P, r, "").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod rule_of_law_followup_tests {
+    use super::*;
+
+    #[test]
+    fn proposed_helpers_and_fixture_ids_are_exempt_and_case_flip_hint_suppressed() {
+        let ev = "[READ_OK] src/graph.rs\nFULL FILE CONTENT:\npub enum Build { A }\npub fn get_ready_tasks() {}\n";
+        let report = "5. Proposed patch\n- Add a helper `mark_blocked_dependents` that scans nodes.\n- Add a unit test with a task whose `id` is `child`.\n```diff\n+fn blocked_tasks() {}\n```\n";
+        assert!(
+            write_report_unverified_with_suggestions("audit.md", report, ev, "Audit", false)
+                .is_empty()
+        );
+        // Bare ungrounded claim outside proposal context is still flagged, without `child` -> `Build`.
+        let bad = "1. Root cause\n`child` is broken in production.\n";
+        let res = write_report_unverified_with_suggestions("audit.md", bad, ev, "Audit", false);
+        assert_eq!(res.len(), 1, "{res:?}");
+        assert_eq!(res[0].0, "child");
+        assert_eq!(res[0].1, None);
+    }
+
+    #[test]
+    fn claim_extract_tests_does_not_bleed_into_next_evidence_block() {
+        let ev = concat!(
+            "#[test]\n",
+            "fn short_failure_is_unchanged() {\n",
+            "    assert_eq!(failed_node_evidence(\"boom\".to_string()), \"boom\");\n",
+            "}\n",
+            "}}\n",
+            "[READ_OK] src/graph.rs\n",
+            "[PROPOSITION] Defined symbols: pub fn get_ready_tasks(&self)\n",
+        );
+        let rep = "1. Root cause\n`get_ready_tasks` hides missing deps.\n2. Details\nDone.\n";
+        let conflicts = write_report_claim_conflicts("audit.md", rep, ev);
+        assert!(
+            !conflicts.iter().any(|c| c.contains("short_failure_is_unchanged")),
+            "{conflicts:?}"
+        );
+    }
+
+    #[test]
+    fn halt_root_cause_mismatch_catches_contradiction_and_allows_match() {
+        let art = "# Report\n## 1. Root cause\n- `get_ready_tasks` returns empty on missing or cyclic dependency.\n## 2. Supporting code evidence\n- `run_dag` prints generic stall message.\n";
+        let bad_halt = "The report details the root cause (failure to store command stderr/exit status in result_evidence), supporting code evidence, and risks.";
+        assert!(halt_root_cause_conflicts_with_artifact(bad_halt, art).is_some());
+
+        let good_halt = "The report details the root cause (missing or cyclic dependency diagnostics in get_ready_tasks) and risks.";
+        assert!(halt_root_cause_conflicts_with_artifact(good_halt, art).is_none());
+    }
+
+    #[test]
+    fn grade_a_fixture_absence_stdlib_and_colon_root_cause() {
+        let report = "## 1. Root cause\n- `graph.rs:40` `get_ready_tasks` skips `InProgress`.\n## 3. Trigger\n- Trigger: node `B` depends on node `A`; `A` fails. `B` is absent because `A` never completed.\n";
+        let abs = write_report_unsupported_absences("mission_05_reliability_defect.md", report, "[READ_OK] graph.rs\npub fn get_ready_tasks() {}");
+        assert!(abs.is_empty(), "expected fixture letters A/B exempt, got {:?}", abs);
+
+        assert!(is_grounding_skip_token("position"));
+        assert!(is_grounding_skip_token("filter_map"));
+
+        let halt_proposed = "REGRESSION TEST DESIGN:\nAdd a test `downstream_tasks_recognize_failed_dependency` in `graph.rs`.";
+        assert!(unverified_symbols_in_halt(halt_proposed, "pub fn get_ready_tasks() {}").is_empty());
+
+        let art = "# Mission 05\n\n## 1. Root cause (file:line)\n- `crates/nexus_dag_orchestrator/src/executor.rs:206` `run_step_with`\n- `crates/nexus_dag_orchestrator/src/graph.rs:40` `get_ready_tasks`\n\n## 2. Supporting code evidence\n- other";
+        let bad_colon = "ROOT CAUSE:\n`crates/nexus_dag_orchestrator/src/executor.rs:249-257` (`run_step_with`) and `crates/nexus_dag_orchestrator/src/bin/nexus_orchestrator.rs:84-98` (`run_dag`).";
+        assert!(halt_root_cause_conflicts_with_artifact(bad_colon, art).is_some());
+        let good_colon = "ROOT CAUSE:\n`crates/nexus_dag_orchestrator/src/executor.rs:206` (`run_step_with`) and `crates/nexus_dag_orchestrator/src/graph.rs:40` (`get_ready_tasks`).";
+        assert!(halt_root_cause_conflicts_with_artifact(good_colon, art).is_none());
+    }
+}
+
+#[cfg(test)]
+mod rule_of_law_anti_thrash_tests {
+    use super::*;
+
+    #[test]
+    fn exempts_interposed_proposed_helper_signals_and_fixture_letters() {
+        let ev = "[READ_OK] src/graph.rs\nFULL FILE CONTENT:\npub fn get_ready_tasks() {}\n";
+        let report = concat!(
+            "4. Reproduction\n- Create two tasks: `A` (fails) and `B` (depends on `A`).\n",
+            "- Send `SIGKILL` to the process.\n",
+            "5. Proposed patch\n- Add a `reset_in_progress` helper in `graph.rs`.\n",
+        );
+        assert!(
+            write_report_unverified_with_suggestions("audit.md", report, ev, "Audit", false)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn exempts_identifiers_declared_on_diff_plus_lines_only() {
+        let ev = "[READ_OK] src/graph.rs
+FULL FILE CONTENT:
+pub fn get_ready_tasks() {}
+";
+        let report = concat!(
+            "## 5. Proposed patch
+",
+            "```diff
+",
+            "+    pub fn missing_dependencies(&self) -> Vec<(String, String)> {
+",
+            "+        self.bogus_unverified_call();
+",
+            "+        Vec::new()
+",
+            "+    }
+",
+            "     pub fn context_only_fn() {}
+",
+            "```
+",
+            "## 7. Regression tests
+",
+            "- Cycles yield an empty `missing_dependencies` result.
+",
+            "- Do not call `bogus_unverified_call` or `context_only_fn`.
+",
+            "- No `really_absent_fn` exists in `graph.rs`.
+",
+        );
+        let unverified = write_report_unverified_symbols("audit.md", report, ev, "Audit", false);
+        assert!(!unverified.iter().any(|s| s == "missing_dependencies"));
+        assert!(unverified.iter().any(|s| s == "bogus_unverified_call"));
+        assert!(unverified.iter().any(|s| s == "context_only_fn"));
+
+        let absences = write_report_unsupported_absences("audit.md", report, ev);
+        assert!(!absences.iter().any(|s| s == "missing_dependencies"));
+        assert!(absences.iter().any(|s| s == "really_absent_fn"));
+    }
+
+    #[test]
+    fn later_diff_declaration_does_not_exempt_earlier_production_claim() {
+        let ev = "[READ_OK] src/graph.rs\nFULL FILE CONTENT:\npub fn get_ready_tasks() {}\n";
+        let report = concat!(
+            "## 1. Root cause\n",
+            "The production execution path calls `invented_helper`.\n",
+            "## 5. Proposed patch\n",
+            "```diff\n",
+            "+fn invented_helper() {}\n",
+            "```\n",
+        );
+        let unverified =
+            write_report_unverified_symbols("audit.md", report, ev, "Audit", false);
+        assert!(
+            unverified.iter().any(|s| s == "invented_helper"),
+            "a later proposed declaration must not validate an earlier production claim"
+        );
+    }
+
+    #[test]
+    fn later_diff_declaration_does_not_exempt_earlier_absence_claim() {
+        let ev = "[READ_OK] src/graph.rs\nFULL FILE CONTENT:\npub fn get_ready_tasks() {}\n";
+        let report = concat!(
+            "## 1. Source verification\n",
+            "No `invented_helper` exists in the current production source.\n",
+            "## 5. Proposed patch\n",
+            "```diff\n",
+            "+fn invented_helper() {}\n",
+            "```\n",
+        );
+        let absences = write_report_unsupported_absences("audit.md", report, ev);
+        assert!(
+            absences.iter().any(|s| s == "invented_helper"),
+            "a proposed declaration must not erase an earlier source-absence finding"
+        );
+    }
+
+    #[test]
+    fn negated_test_edit_language_is_allowed_but_real_edit_is_flagged() {
+        let ev = concat!(
+            "[READ_OK] src/executor.rs\nFULL FILE CONTENT:\n",
+            "#[test]\nfn run_step_returns_zero_on_missing_dependency() {}\n",
+            "#[test]\nfn run_dag_reports_failed() {}\n",
+        );
+        let safe = concat!(
+            "## 7. Regression tests\n",
+            "- Do not modify existing tests; the new assertions must agree with `run_step_returns_zero_on_missing_dependency`.\n",
+            "- No change to `run_dag_reports_failed`.\n",
+        );
+        assert!(write_report_claim_conflicts("audit.md", safe, ev).is_empty());
+
+        let unsafe_clause = concat!(
+            "## 7. Regression tests\n",
+            "- Do not modify other files; update `run_step_returns_zero_on_missing_dependency` to expect Err.\n",
+            "- We should remove `run_dag_reports_failed`.\n",
+        );
+        let conflicts = write_report_claim_conflicts("audit.md", unsafe_clause, ev);
+        assert!(conflicts.iter().any(|c| c.contains("run_step_returns_zero_on_missing_dependency")));
+        assert!(conflicts.iter().any(|c| c.contains("run_dag_reports_failed")));
+    }
+
+    #[test]
+    fn fixture_letters_stay_exempt_across_lines_and_description_strings() {
+        let ev = "[READ_OK] src/graph.rs\nFULL FILE CONTENT:\npub fn get_ready_tasks() {}\n";
+        let report = concat!(
+            "## 3. Trigger\n",
+            "- Trigger: node `B` depends on node `A`; `A` fails.\n",
+            "- Only `A` is reported; `B` stays silent.\n",
+            "- Second entry has description `second`.\n",
+            "- Bogus `Z` and `fake_real_fn`.\n",
+        );
+        let unverified = write_report_unverified_symbols("audit.md", report, ev, "Audit", false);
+        assert!(!unverified.iter().any(|s| s == "A"));
+        assert!(!unverified.iter().any(|s| s == "B"));
+        assert!(!unverified.iter().any(|s| s == "second"));
+        assert!(unverified.iter().any(|s| s == "Z"));
+        assert!(unverified.iter().any(|s| s == "fake_real_fn"));
     }
 }

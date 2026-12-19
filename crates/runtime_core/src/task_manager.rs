@@ -398,11 +398,39 @@ async fn send_task_inner(
                 // The Cortex/OutcomeVerifier has already authorized this node
                 // completion. Reflection learns from the VERIFIED result;
                 // reflection itself does not authorize completion.
+                let cleaned_reflection_evidence = {
+                    let (head, phys) = match evidence.find("[PHYSICAL SESSION EVIDENCE]") {
+                        Some(idx) => (&evidence[..idx], &evidence[idx..]),
+                        None => (evidence.as_str(), ""),
+                    };
+                    let mut blocks: Vec<(bool, String)> = Vec::new();
+                    for line in head.lines() {
+                        if line.starts_with("- [Supports] ") || line.starts_with("- [Contradicts] ") {
+                            let is_halt = line.starts_with("- [Supports] [HALT]");
+                            blocks.push((is_halt, format!("{}\n", line)));
+                        } else if let Some((_, buf)) = blocks.last_mut() {
+                            buf.push_str(line);
+                            buf.push('\n');
+                        } else {
+                            blocks.push((false, format!("{}\n", line)));
+                        }
+                    }
+                    let last_halt = blocks.iter().rposition(|(is_halt, _)| *is_halt);
+                    let mut out = String::new();
+                    for (i, (is_halt, buf)) in blocks.into_iter().enumerate() {
+                        if is_halt && Some(i) != last_halt {
+                            continue;
+                        }
+                        out.push_str(&buf);
+                    }
+                    out.push_str(phys);
+                    out
+                };
                 let success_outcome = MissionOutcome {
                     mission_id: uuid::Uuid::parse_str(&task_id)
                         .unwrap_or_else(|_| uuid::Uuid::new_v4()),
                     success: true,
-                    evidence_summary: evidence.clone(),
+                    evidence_summary: cleaned_reflection_evidence,
                     failures: vec![],
                     successful_strategies: vec![node.objective.clone()],
                     raw_telemetry: String::new(),

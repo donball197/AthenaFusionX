@@ -1,4 +1,8 @@
-// governance/protocol.rs — v3.0 [SECURE_MERKLE_CHAIN]
+// governance/protocol.rs — v3.1 [SEQUENTIAL_HASH_CHAIN]
+// Note (G-02/G-03): GovernanceLog is a bounded (1,000-entry) in-memory
+// sequential hash chain (NOT a Merkle tree with independent branch proofs).
+// Durable boundary records are written to `.nexus_debug/journal.jsonl` via
+// `crate::journal::try_append_global_state`.
 use crate::agent_protocol::AgentAction;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -25,7 +29,10 @@ impl MerkleLeaf {
             .unwrap_or_else(|_| b"CRITICAL_SERIALIZATION_FAILURE".to_vec());
 
         let mut hasher = Sha256::new();
+        hasher.update(b"AFX_GOV_LEAF_V2\0");
+        hasher.update((action_bytes.len() as u64).to_be_bytes());
         hasher.update(&action_bytes);
+        hasher.update((actor_id.len() as u64).to_be_bytes());
         hasher.update(actor_id.as_bytes());
         hasher.update(ts.to_be_bytes());
 
@@ -69,13 +76,16 @@ impl GovernanceLog {
         Arc::new(Mutex::new(Self::init()))
     }
 
-    /// record: Chains a new leaf into the Merkle root.
-    /// Root = SHA256(OldRoot ++ NewLeaf)
+    /// Appends a leaf to the sequential hash chain (not a Merkle tree):
+    /// Head = SHA256("AFX_GOV_CHAIN_V2\0" || len(OldHead) || OldHead || len(Leaf) || Leaf)
     pub fn record(&mut self, action: AgentAction, actor_id: &str) {
         let leaf = MerkleLeaf::new(action, actor_id);
 
         let mut hasher = Sha256::new();
+        hasher.update(b"AFX_GOV_CHAIN_V2\0");
+        hasher.update((self.root_hash.len() as u64).to_be_bytes());
         hasher.update(self.root_hash.as_bytes());
+        hasher.update((leaf.hash.len() as u64).to_be_bytes());
         hasher.update(leaf.hash.as_bytes());
         self.root_hash = format!("{:x}", hasher.finalize());
 
@@ -109,3 +119,63 @@ impl GovernanceLog {
 
 pub static GOVERNANCE: LazyLock<Mutex<GovernanceLog>> =
     LazyLock::new(|| Mutex::new(GovernanceLog::init()));
+
+
+#[derive(Debug, Clone)]
+pub struct BoundaryRecordOutcome {
+    pub governance_recorded: bool,
+    pub journal_state: crate::journal::PersistState,
+}
+
+/// Observer-only governance boundary recorder. Never calls or bypasses `ActionGate`.
+/// Records to the bounded in-memory sequential hash chain (best-effort `try_lock`)
+/// and durably appends to `.nexus_debug/journal.jsonl`, returning explicit state.
+pub fn record_boundary_event(
+    action: &AgentAction,
+    actor_id: &str,
+    event_label: &str,
+    strategy: &str,
+    detail: &str,
+) -> BoundaryRecordOutcome {
+    let governance_recorded = match GOVERNANCE.try_lock() {
+        Ok(mut gov) => {
+            gov.record(action.clone(), actor_id);
+            true
+        }
+        Err(_) => false,
+    };
+    let action_key = format!("{:?}", action).chars().take(120).collect::<String>();
+    let rec = crate::journal::audit_event_record(
+        actor_id,
+        event_label,
+        strategy,
+        &action_key,
+        0.0,
+        detail,
+    );
+    let journal_state = crate::journal::try_append_global_state(rec);
+    BoundaryRecordOutcome {
+        governance_recorded,
+        journal_state,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sequential_chain_advances_head() {
+        let mut log = GovernanceLog::init();
+        let genesis = log.root().to_string();
+        assert_eq!(log.len(), 0);
+        log.record(AgentAction::Halt { _thought_process: None, reasoning: "step1".to_string() }, "test_actor");
+        let h1 = log.root().to_string();
+        assert_ne!(h1, genesis);
+        assert_eq!(log.len(), 1);
+        log.record(AgentAction::Halt { _thought_process: None, reasoning: "step2".to_string() }, "test_actor");
+        let h2 = log.root().to_string();
+        assert_ne!(h2, h1);
+        assert_eq!(log.len(), 2);
+    }
+}

@@ -333,6 +333,23 @@ impl EpistemicSession {
         self.action_attempt_count(action_key).map(|c| c > 0).unwrap_or(false)
     }
 
+    pub fn forget_last_halt(&mut self) {
+        if let Some(pos) = self
+            .executed_action_log
+            .iter()
+            .rposition(|a| matches!(a, crate::agent_protocol::AgentAction::Halt { .. }))
+        {
+            let a = self.executed_action_log.remove(pos);
+            let key = crate::cortical::action_identity::action_key(&a);
+            if let Some(c) = self.executed_actions.get_mut(&key) {
+                *c = c.saturating_sub(1);
+                if *c == 0 {
+                    self.executed_actions.remove(&key);
+                }
+            }
+        }
+    }
+
     pub fn record_evidence(&mut self, evidence: &str, eval: &CriticResponse, h_id: Uuid) {
         let event = CognitiveEvent::ObservationRecorded {
             session_id: self.session_id,

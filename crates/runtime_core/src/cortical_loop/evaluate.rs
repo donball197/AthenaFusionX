@@ -516,8 +516,10 @@ impl CorticalLoop {
                         &session.local_evidence,
                         &evidence,
                     );
-                    let bad =
-                        crate::cortical::halt_claims::unverified_symbols(&executed_action, &corpus);
+                    let bad = crate::cortical::halt_claims::unverified_symbols_in_halt(
+                        &executed_action,
+                        &corpus,
+                    );
                     if !bad.is_empty() {
                         self.log(format!(
                             "\x1b[1;31m>> [HALT CLAIM GATE] Unverified symbols in report: {:?}. Rejecting halt.\x1b[0m",
@@ -837,10 +839,21 @@ verification: {}. Rewrite the complete artifact before halting.\n",
 
                     // A write-artifact mission is judged on the artifact itself: the evidence
                     // otherwise holds only `[WRITE_OK] <path>`, never the content.
+                    let mut halt_summary_mismatch: Option<(String, String)> = None;
                     let verification_evidence = {
                         let mut v = verification_evidence;
                         for p in &session.contract.required_artifact_paths {
                             if let Ok(body) = std::fs::read_to_string(&p.path) {
+                                if halt_summary_mismatch.is_none()
+                                    && crate::cortical::halt_claims::is_report_artifact(&p.path)
+                                {
+                                    if let Some(reason) = crate::cortical::halt_claims::halt_root_cause_conflicts_with_artifact(
+                                        &executed_action,
+                                        &body,
+                                    ) {
+                                        halt_summary_mismatch = Some((p.path.clone(), reason));
+                                    }
+                                }
                                 let body: String = body.chars().take(12_000).collect();
                                 v.push_str(&format!(
                                     "\n\nARTIFACT CONTENT ({}):\n{}",
@@ -851,6 +864,107 @@ verification: {}. Rewrite the complete artifact before halting.\n",
                         v
                     };
 
+                    let _ = halt_summary_mismatch;
+                    // G-14: strict Rust deterministic artifact verifier.
+                    // Runs with no retry bypass; non-artifact contracts remain false.
+                    let (det_artifacts_verified, det_defects): (bool, Vec<String>) = if session
+                        .contract
+                        .required_artifact_paths
+                        .is_empty()
+                    {
+                        (false, Vec::new())
+                    } else {
+                        let mut errs = Vec::new();
+                        for p in &session.contract.required_artifact_paths {
+                            let meta = match std::fs::symlink_metadata(&p.path) {
+                                Ok(m) => m,
+                                Err(e) => {
+                                    errs.push(format!("`{}` missing or unreadable: {e}", p.path));
+                                    continue;
+                                }
+                            };
+                            if meta.file_type().is_symlink() {
+                                errs.push(format!("`{}` is a symlink (regular file required)", p.path));
+                                continue;
+                            }
+                            if !meta.is_file() {
+                                errs.push(format!("`{}` is not a regular file", p.path));
+                                continue;
+                            }
+                            if meta.len() == 0 {
+                                errs.push(format!("`{}` is empty", p.path));
+                                continue;
+                            }
+                            let is_doc = p.path.ends_with(".md") || p.path.ends_with(".txt");
+                            if is_doc {
+                                let raw_body = match std::fs::read_to_string(&p.path) {
+                                    Ok(b) => b,
+                                    Err(e) => {
+                                        errs.push(format!("`{}` UTF-8 read failed: {e}", p.path));
+                                        continue;
+                                    }
+                                };
+                                let mut defs = super::write_gate::deliverable_contract_defects(
+                                    &session.contract.objective,
+                                    &raw_body,
+                                );
+                                let (fence, ending, tiny) =
+                                    super::write_gate::deliverable_truncation_flags(&raw_body, true);
+                                if fence {
+                                    defs.push("unclosed ``` fence".into());
+                                }
+                                if ending {
+                                    defs.push("truncated ending".into());
+                                }
+                                if tiny {
+                                    defs.push("too short".into());
+                                }
+                                if crate::cortical::halt_claims::is_report_artifact(&p.path) {
+                                    if let Some(reason) =
+                                        crate::cortical::halt_claims::halt_root_cause_conflicts_with_artifact(
+                                            &executed_action,
+                                            &raw_body,
+                                        )
+                                    {
+                                        defs.push(format!(
+                                            "halt summary contradicts artifact: {reason}"
+                                        ));
+                                    }
+                                }
+                                if !defs.is_empty() {
+                                    errs.push(format!(
+                                        "`{}` failed verification: {}",
+                                        p.path,
+                                        defs.join("; ")
+                                    ));
+                                }
+                            }
+                        }
+                        (errs.is_empty(), errs)
+                    };
+
+                    if !det_defects.is_empty() {
+                        let msg = det_defects.join(" | ");
+                        self.log(format!(
+                            "\x1b[1;33m>> [CORTEX] Deterministic artifact verifier rejected HALT: {}\x1b[0m",
+                            msg
+                        ));
+                        session.local_evidence.push_str(&format!(
+                            "\n[HALT_REJECTED_SUMMARY_MISMATCH] Deterministic artifact verifier failed: {}. Fix the artifact(s) and retry.\n",
+                            msg
+                        ));
+                        append_eval_journal(
+                            session.best_hypothesis_id,
+                            &h_content,
+                            "halt_rejected:deterministic_artifact_verifier".into(),
+                            &evidence,
+                            belief,
+                            eval_after,
+                            eval.confidence_modifier,
+                        );
+                        return Ok(CortexState::Strategize);
+                    }
+
                     match EpistemicEngine::verify_outcome(
                         &self.client,
                         &self.api_key,
@@ -859,14 +973,21 @@ verification: {}. Rewrite the complete artifact before halting.\n",
                         &verification_evidence,
                     )
                     .await
+                    .map(|mut r| {
+                        // True only when required artifacts existed as regular non-empty files
+                        // and passed all deterministic Rust checks above.
+                        r.deterministic_checks_passed = det_artifacts_verified;
+                        r
+                    })
                     {
                         Ok(report)
                             if report.goal_satisfied
-                                && report.independent_check_passed
+                                && report.model_review_passed
+                                && report.deterministic_checks_passed
                                 && report.evidence_confidence >= 0.75 =>
                         {
                             self.log(format!(
-                                "\x1b[1;36m>> [CORTEX TERMINAL] DAG node independently verified. Confidence: {:.2}. Node complete.\x1b[0m",
+                                "\x1b[1;36m>> [CORTEX TERMINAL] DAG node passed deterministic gates and model review. Confidence: {:.2}. Node complete.\x1b[0m",
                                 report.evidence_confidence
                             ));
                             let final_belief = belief.max(report.evidence_confidence).max(0.95);
@@ -936,17 +1057,27 @@ verification: {}. Rewrite the complete artifact before halting.\n",
                                 }
                             }
                             self.log(format!(
-                                "\x1b[1;33m>> [CORTEX] HALT rejected at mission level. goal_satisfied={} independent_check_passed={} confidence={:.2}. Continuing.\x1b[0m",
+                                "\x1b[1;33m>> [CORTEX] HALT rejected at mission level. goal_satisfied={} model_review_passed={} deterministic_checks_passed={} confidence={:.2}. Continuing.\x1b[0m",
                                 report.goal_satisfied,
-                                report.independent_check_passed,
+                                report.model_review_passed,
+                                report.deterministic_checks_passed,
                                 report.evidence_confidence
                             ));
                             if let Some(pos) = session.local_evidence.rfind(evidence.as_str()) {
                                 session.local_evidence.replace_range(pos..pos + evidence.len(), "");
                             }
 
+                            let conf_note = if report.evidence_confidence < 0.75 {
+                                format!("confidence={:.2} < 0.75 required", report.evidence_confidence)
+                            } else {
+                                format!("confidence={:.2}", report.evidence_confidence)
+                            };
                             session.local_evidence.push_str(&format!(
-                                "\n[HALT_REJECTED] Mission verification failed: {}\n",
+                                "\n[HALT_REJECTED] Mission verification failed (goal_satisfied={} model_review_passed={} deterministic_checks_passed={} {}): {}\n",
+                                report.goal_satisfied,
+                                report.model_review_passed,
+                                report.deterministic_checks_passed,
+                                conf_note,
                                 report.rationale
                             ));
                             append_eval_journal(
@@ -970,6 +1101,7 @@ verification: {}. Rewrite the complete artifact before halting.\n",
                             if let Some(pos) = session.local_evidence.rfind(evidence.as_str()) {
                                 session.local_evidence.replace_range(pos..pos + evidence.len(), "");
                             }
+                            session.forget_last_halt();
                             append_eval_journal(
                                 session.best_hypothesis_id,
                                 &h_content,
@@ -1038,7 +1170,31 @@ verification: {}. Rewrite the complete artifact before halting.\n",
                     if let Some(path) = &mutation_path {
                         // argv form: a path containing shell metacharacters
                         // cannot be interpreted as a second command.
-                        let revert_ok = crate::revert::revert_mutation_path(path).is_ok();
+                        let revert_res = crate::revert::revert_mutation_path(path);
+                        let revert_ok = revert_res.is_ok();
+                        let rev_label = if revert_ok { "revert:eval_ok" } else { "revert:eval_failed" };
+                        let rev_detail = match &revert_res {
+                            Ok(()) => format!("reverted {path}"),
+                            Err(e) => format!("revert failed for {path}: {e}"),
+                        };
+                        if let crate::journal::PersistState::Failed(err) =
+                            crate::journal::try_append_global_state(
+                                crate::journal::audit_event_record(
+                                    "evaluate",
+                                    rev_label,
+                                    "negative_confidence",
+                                    path,
+                                    eval.confidence_modifier,
+                                    &rev_detail,
+                                ),
+                            )
+                        {
+                            self.log(format!("\x1b[1;31m>> [JOURNAL_PERSIST_FAILED] {}: {}\x1b[0m", rev_label, err));
+                            session.local_evidence.push_str(&format!(
+                                "[JOURNAL_PERSIST_FAILED] {}: {}\n",
+                                rev_label, err
+                            ));
+                        }
 
                         if revert_ok {
                             // Only on a confirmed successful revert may the

@@ -139,7 +139,26 @@ impl UniversalProvider {
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow!("API HTTP {} returned no content", status))?;
 
-        Ok(text.replace("```json", "").replace("```", "").trim().to_string())
+        let trimmed = text.trim();
+        let cleaned = trimmed
+            .split_once('\n')
+            .and_then(|(first, rest)| {
+                let fl = first.trim();
+                if fl != "```"
+                    && !fl.eq_ignore_ascii_case("```json")
+                {
+                    return None;
+                }
+                if let Some((body, last)) =
+                    rest.rsplit_once('\n')
+                {
+                    (last.trim() == "```").then(|| body.trim())
+                } else {
+                    (rest.trim() == "```").then_some("")
+                }
+            })
+            .unwrap_or(trimmed);
+        Ok(cleaned.to_string())
     }
 }
 

@@ -114,8 +114,30 @@ impl CorticalLoop {
         let mut all_succeeded = true;
 
         for path in &session.active_mutation_paths {
-            if crate::revert::revert_mutation_path(path).is_err() {
+            let res = crate::revert::revert_mutation_path(path);
+            let ok = res.is_ok();
+            if !ok {
                 all_succeeded = false;
+            }
+            let label = if ok { "revert:active_ok" } else { "revert:active_failed" };
+            let detail = match &res {
+                Ok(()) => format!("reverted {path}"),
+                Err(e) => format!("revert failed for {path}: {e}"),
+            };
+            if let crate::journal::PersistState::Failed(err) =
+                crate::journal::try_append_global_state(crate::journal::audit_event_record(
+                    "cortical_loop",
+                    label,
+                    "rollback_active_mutations",
+                    path,
+                    0.0,
+                    &detail,
+                ))
+            {
+                session.local_evidence.push_str(&format!(
+                    "[JOURNAL_PERSIST_FAILED] {}: {}\n",
+                    label, err
+                ));
             }
         }
 
@@ -421,8 +443,7 @@ impl CorticalLoop {
             .into_iter()
             .filter(|h| {
                 if let Some(path) = h.strip_prefix("read_file:") {
-                    let marker = format!("[READ_OK] {}", path.trim());
-                    let already_read = session.local_evidence.contains(&marker);
+                    let already_read = read_is_fresh(&session.local_evidence, path.trim());
                     if already_read {
                         self.log(format!("\x1b[90m  -> Skipped already-read: {}\x1b[0m", h));
                         return false;
@@ -631,7 +652,9 @@ impl CorticalLoop {
                 // condition_is_met's probing convention, so a
                 // MinBeliefScore condition -- the very thing that just
                 // decayed to death -- cannot circularly block this check.
-                if Self::evidence_satisfies_contract(&session) {
+                if Self::evidence_satisfies_contract(&session)
+                    && !session.local_evidence.contains("[EPISTEMIC_ESCALATION_FAILED]")
+                {
                     self.log(
                         "\x1b[1;36m>> [CORTEX TERMINAL] No hypothesis survived, but accumulated physical evidence already satisfies the contract. Node complete.\x1b[0m"
                             .to_string(),
@@ -726,7 +749,10 @@ impl CorticalLoop {
                     // even after the top-of-loop fix: Strategize -> Fail ->
                     // TurnsExhausted happens entirely inside this match
                     // block and never revisits the top-of-loop guard.
-                    if Self::evidence_satisfies_contract(&session) && !reverted_mutations {
+                    if Self::evidence_satisfies_contract(&session)
+                        && !reverted_mutations
+                        && !session.local_evidence.contains("[EPISTEMIC_ESCALATION_FAILED]")
+                    {
                         self.log(
                             "\x1b[1;36m>> [CORTEX TERMINAL] No hypothesis survived, but accumulated physical evidence already satisfies the contract. Node complete.\x1b[0m"
                                 .to_string(),
@@ -1376,4 +1402,17 @@ STDOUT:
         assert!(out.contains("87 crates/terminal_core/src/color.rs"), "STDOUT body dropped: {out}");
         assert!(out.contains("3272 total"), "STDOUT tail dropped: {out}");
     }
+}
+
+/// True only if the latest read of `path` has no mutation of `path` after it.
+fn read_is_fresh(evidence: &str, path: &str) -> bool {
+    let marker = format!("[READ_OK] {}", path);
+    let Some(pos) = evidence.rfind(&marker) else { return false };
+    let tail = crate::cortical::util::strip_read_bodies_for_markers(&evidence[pos + marker.len()..]);
+    const MUT: [&str; 5] = [
+        "[WRITE_OK]", "[DIFF_PATCH_OK]", "[REPLACE_LINES_OK]",
+        "[PATCH_FUNCTION_OK]", "[ATOMIC_PATCH_OK]",
+    ];
+    !tail.lines().map(str::trim_start)
+        .any(|l| MUT.iter().any(|m| l.starts_with(m)) && l.contains(path))
 }

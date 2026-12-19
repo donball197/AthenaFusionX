@@ -69,7 +69,7 @@ fn try_unwrap_envelope(s: &str) -> Option<Vec<crate::agent_protocol::AgentAction
         let r = &s[a + 3..];
         let r = r.strip_prefix("json").unwrap_or(r);
         let r = r.trim_start_matches(['\r', '\n']);
-        r.find("```").map(|b| r[..b].trim()).unwrap_or(r.trim())
+        r.rfind("```").map(|b| r[..b].trim()).unwrap_or(r.trim())
     } else {
         s.trim()
     };

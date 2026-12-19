@@ -1247,16 +1247,74 @@ impl RoboticExecutor {
                 }
             }
             MotorAction::AtomicPatch { patches } => {
-                let mut patched_files = Vec::new();
+                // Stage and validate all edits in memory before touching disk.
+                let mut staged: std::collections::HashMap<PathBuf, (String, String, String)> =
+                    std::collections::HashMap::new();
+                let mut order: Vec<PathBuf> = Vec::new();
                 for patch in patches {
                     let safe_path = sanitize(&patch.path)?;
-                    let original = tokio::fs::read_to_string(&safe_path).await?;
-                    let patched =
-                        crate::diff::DiffEngine::apply(&original, &patch.search, &patch.replace)?;
-                    tokio::fs::write(&safe_path, patched).await?;
-                    patched_files.push(patch.path);
+                    if !staged.contains_key(&safe_path) {
+                        let original = tokio::fs::read_to_string(&safe_path).await?;
+                        order.push(safe_path.clone());
+                        staged.insert(safe_path.clone(), (patch.path.clone(), original.clone(), original));
+                    }
+                    let (_, _, current) = staged.get_mut(&safe_path).unwrap();
+                    let next = crate::diff::DiffEngine::apply(current, &patch.search, &patch.replace)?;
+                    *current = next;
                 }
-                *self.action_cache.lock().await = crate::memory_cortex::ActionCache::new();
+                for safe_path in &order {
+                    let (disp, original, current) = &staged[safe_path];
+                    if safe_path.extension().and_then(|e| e.to_str()) == Some("py")
+                        && py_syntax_error_for_edit(original).await.is_none()
+                    {
+                        if let Some(err) = py_syntax_error_for_edit(current).await {
+                            return Ok(format!(
+                                "[DIFF_PATCH_REJECTED] AtomicPatch NOT applied (no files modified): {} would not parse as Python: {}",
+                                disp, err
+                            ));
+                        }
+                    }
+                }
+                let mut written: Vec<(PathBuf, String)> = Vec::new();
+                let mut patched_files = Vec::new();
+                for safe_path in &order {
+                    let (disp, original, current) = &staged[safe_path];
+                    if current == original {
+                        continue;
+                    }
+                    if let Err(e) = tokio::fs::write(safe_path, current).await {
+                        for (wp, orig_content) in written.iter().rev() {
+                            let _ = tokio::fs::write(wp, orig_content).await;
+                        }
+                        if !written.is_empty() {
+                            *self.action_cache.lock().await = crate::memory_cortex::ActionCache::new();
+                        }
+                        return Err(e.into());
+                    }
+                    written.push((safe_path.clone(), original.clone()));
+                    patched_files.push(disp.clone());
+                }
+                if !written.is_empty() {
+                    *self.action_cache.lock().await = crate::memory_cortex::ActionCache::new();
+                    for (safe_path, _) in &written {
+                        let (disp, _, current) = &staged[safe_path];
+                        _dist.broadcast_file_shift(disp, "atomic_patch");
+                        let snippet: String = current.chars().take(4000).collect();
+                        let emb = nexus_substrate::vector_bridge::get_embedding(&self.api_key, &snippet)
+                            .await
+                            .ok();
+                        let _ = memory
+                            .store_memory_with_episode(
+                                "AtomicPatch",
+                                disp,
+                                current,
+                                TaintLabel::MUTATED,
+                                emb,
+                                &self.episode,
+                            )
+                            .await;
+                    }
+                }
                 Ok(format!(
                     "[ATOMIC_PATCH_OK] Successfully patched {} files: {:?}",
                     patched_files.len(),
@@ -1289,14 +1347,28 @@ impl RoboticExecutor {
                         let mut ctx = String::new();
                         let win_len = search_lines.len().max(1);
                         let mut best_match: Option<(usize, usize)> = None;
+                        let is_trivial = |s: &str| {
+                            matches!(
+                                s,
+                                "}" | "{" | "};" | ");" | ")" | "(" | "else {" | "break;" | "continue;"
+                            )
+                        };
+                        let has_nontrivial = search_lines.iter().any(|l| !is_trivial(l));
                         for (i, src_line) in source_lines.iter().enumerate() {
                             let src_trimmed = src_line.trim();
-                            if search_lines.contains(&src_trimmed) {
+                            if (!has_nontrivial || !is_trivial(src_trimmed))
+                                && search_lines.contains(&src_trimmed)
+                            {
                                 let win_end = (i + win_len + 4).min(source_lines.len());
-                                let score = source_lines[i..win_end]
+                                let score: usize = source_lines[i..win_end]
                                     .iter()
-                                    .filter(|l| search_lines.contains(&l.trim()))
-                                    .count();
+                                    .map(|l| l.trim())
+                                    .filter(|l| {
+                                        (!has_nontrivial || !is_trivial(l))
+                                            && search_lines.contains(l)
+                                    })
+                                    .map(|l| l.len().min(80))
+                                    .sum();
                                 if best_match.is_none_or(|(_, best)| score > best) {
                                     best_match = Some((i, score));
                                 }
@@ -1653,29 +1725,90 @@ impl RoboticExecutor {
                 ))
             }
             MotorAction::PatchFile { path, target, replacement } => {
+                if target.is_empty() {
+                    return Err(anyhow!("PatchFile target string must not be empty"));
+                }
                 let safe_path = sanitize(&path)?;
                 let file_content = tokio::fs::read_to_string(&safe_path)
                     .await
                     .map_err(|e| anyhow!("Failed to read file: {}", e))?;
-                if !file_content.contains(&target) {
+                let match_count = file_content.matches(&target).count();
+                if match_count == 0 {
                     return Err(anyhow!("Target string not found in file: {}", target));
                 }
-                let new_content = file_content.replace(&target, &replacement);
-                tokio::fs::write(&safe_path, new_content)
+                if match_count > 1 {
+                    return Err(anyhow!(
+                        "Target string matched {} times in {} (must be unique; include more context)",
+                        match_count,
+                        path
+                    ));
+                }
+                let new_content = file_content.replacen(&target, &replacement, 1);
+                if new_content == file_content {
+                    return Ok(format!(
+                        "[WRITE_NOOP] {} -- patch produced no change",
+                        path
+                    ));
+                }
+                if safe_path.extension().and_then(|e| e.to_str()) == Some("py")
+                    && py_syntax_error_for_edit(&file_content).await.is_none()
+                {
+                    if let Some(err) = py_syntax_error_for_edit(&new_content).await {
+                        return Ok(format!(
+                            "[DIFF_PATCH_REJECTED] {} NOT applied (file unchanged): result would not parse as Python: {}",
+                            path, err
+                        ));
+                    }
+                }
+                tokio::fs::write(&safe_path, &new_content)
                     .await
                     .map_err(|e| anyhow!("Failed to write file: {}", e))?;
+                _dist.broadcast_file_shift(&path, "patch_file");
                 *self.action_cache.lock().await = crate::memory_cortex::ActionCache::new();
-                Ok(format!("Successfully patched file: {}", path))
+                let snippet: String = new_content.chars().take(4000).collect();
+                let emb = nexus_substrate::vector_bridge::get_embedding(&self.api_key, &snippet)
+                    .await
+                    .ok();
+                let _ = memory
+                    .store_memory_with_episode(
+                        "PatchFile",
+                        &path,
+                        &new_content,
+                        TaintLabel::MUTATED,
+                        emb,
+                        &self.episode,
+                    )
+                    .await;
+                Ok(format!("[DIFF_PATCH_OK] Applied changes to {}", path))
             }
             MotorAction::SynthesizeReport { output_path, source_files } => {
+                if source_files.is_empty() {
+                    return Err(anyhow::anyhow!("SynthesizeReport requires at least one source file"));
+                }
                 let mut combined_context = String::new();
-                for file in source_files {
-                    if let Ok(safe_p) = sanitize(&file) {
-                        if let Ok(content) = tokio::fs::read_to_string(&safe_p).await {
-                            combined_context
-                                .push_str(&format!("\n--- FILE: {} ---\n{}\n", file, content));
-                        }
+                let mut local_evidence = String::new();
+                let mut missing_sources = Vec::new();
+                for file in &source_files {
+                    match sanitize(file) {
+                        Ok(safe_p) => match tokio::fs::read_to_string(&safe_p).await {
+                            Ok(content) => {
+                                combined_context
+                                    .push_str(&format!("\n--- FILE: {} ---\n{}\n", file, content));
+                                local_evidence.push_str(&format!(
+                                    "[READ_OK] {}\nFULL FILE CONTENT:\n{}\n",
+                                    file, content
+                                ));
+                            }
+                            Err(e) => missing_sources.push(format!("{} ({})", file, e)),
+                        },
+                        Err(e) => missing_sources.push(format!("{} ({})", file, e)),
                     }
+                }
+                if !missing_sources.is_empty() {
+                    return Err(anyhow::anyhow!(
+                        "SynthesizeReport aborted: unreadable source file(s): {}",
+                        missing_sources.join(", ")
+                    ));
                 }
 
                 let prompt = format!("You are a Synthesis Subagent. Analyze the following source code files and output a comprehensive architectural markdown report. DO NOT output JSON. Output raw markdown only.\n\nFILES:\n{}", combined_context);
@@ -1698,10 +1831,11 @@ impl RoboticExecutor {
                     None => crate::model_config::get_heavy_models(),
                 };
 
-                let client = reqwest::Client::new();
+                static HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+                let client = HTTP_CLIENT.get_or_init(reqwest::Client::new);
 
                 match crate::epistemic_engine::EpistemicEngine::safe_api_call(
-                    &client,
+                    client,
                     &self.api_key,
                     &models,
                     &payload,
@@ -1709,6 +1843,33 @@ impl RoboticExecutor {
                 .await
                 {
                     Ok(markdown) => {
+                        if markdown.trim().is_empty() {
+                            return Err(anyhow::anyhow!("Synthesis Failed: model returned empty output"));
+                        }
+                        let unverified = crate::cortical::halt_claims::write_report_unverified_symbols(
+                            &output_path,
+                            &markdown,
+                            &local_evidence,
+                            "",
+                            false,
+                        );
+                        if !unverified.is_empty() {
+                            return Err(anyhow::anyhow!(
+                                "Synthesis rejected: report cites unverified symbol(s): {}",
+                                unverified.join(", ")
+                            ));
+                        }
+                        let absences = crate::cortical::halt_claims::write_report_unsupported_absences(
+                            &output_path,
+                            &markdown,
+                            &local_evidence,
+                        );
+                        if !absences.is_empty() {
+                            return Err(anyhow::anyhow!(
+                                "Synthesis rejected: report makes unsupported absence claim(s): {}",
+                                absences.join(", ")
+                            ));
+                        }
                         let workspace_root = resolve_workspace_root()?;
                         let safe_path = resolve_write_path_in(&workspace_root, &output_path)?;
 

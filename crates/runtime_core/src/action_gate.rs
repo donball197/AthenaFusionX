@@ -146,6 +146,39 @@ impl ActionGate {
     }
 
     pub fn approve(&self, command: &MotorCommand) -> Result<()> {
+        let action_capability = match &command.action {
+            MotorAction::ExecuteCommand { .. } | MotorAction::RunTests { .. } => {
+                crate::policy::Capability::ExecuteSystemCall
+            }
+            MotorAction::WriteFile { .. }
+            | MotorAction::ReplaceLines { .. }
+            | MotorAction::AtomicPatch { .. }
+            | MotorAction::DiffPatch { .. }
+            | MotorAction::PatchFunction { .. }
+            | MotorAction::PatchFile { .. }
+            | MotorAction::SynthesizeReport { .. }
+            | MotorAction::PolyglotAstPatch { .. } => {
+                crate::policy::Capability::WriteSubstrate
+            }
+            MotorAction::ReadFile { .. }
+            | MotorAction::ReadFunction { .. }
+            | MotorAction::ReadFileChunk { .. }
+            | MotorAction::SearchCode { .. }
+            | MotorAction::SearchMemory { .. }
+            | MotorAction::ScrapeUrl { .. } => {
+                crate::policy::Capability::ReadSubstrate
+            }
+            MotorAction::Halt { .. } => crate::policy::Capability::HaltCognition,
+        };
+
+        if command.required_capability != action_capability {
+            return Err(anyhow!(
+                "ACTION_GATE_CAPABILITY_MISMATCH: action requires {:?}, command declares {:?}",
+                action_capability,
+                command.required_capability
+            ));
+        }
+
         match &command.action {
             MotorAction::PolyglotAstPatch { path, .. } => {
                 if path.contains("..") {
@@ -515,5 +548,95 @@ mod forced_read_gate_tests {
     fn latest_forced_line_being_a_search_does_not_gate_reads() {
         let ev = format!("{L}[CONTRACT_FIRST_FORCED] search_code:.:todo\n");
         assert!(check_forced_read(&ev, &read("b.rs")).is_ok());
+    }
+}
+
+
+#[cfg(test)]
+mod authorization_boundary_regression_tests {
+    use super::*;
+    use crate::motor_cortex::{MotorAction, MotorCommand};
+    use crate::policy::Capability;
+
+    fn command(action: MotorAction, capability: Capability) -> MotorCommand {
+        MotorCommand {
+            intent_id: "authorization-test".to_string(),
+            parent_action_id: None,
+            action,
+            required_capability: capability,
+            rationale: "authorization regression test".to_string(),
+        }
+    }
+
+    #[test]
+    fn strict_lockdown_allows_read() {
+        let gate = ActionGate::new();
+        let cmd = command(
+            MotorAction::ReadFile { path: "README.md".to_string() },
+            Capability::ReadSubstrate,
+        );
+        assert!(gate.approve(&cmd).is_ok());
+    }
+
+    #[test]
+    fn strict_lockdown_allows_halt() {
+        let gate = ActionGate::new();
+        let cmd = command(
+            MotorAction::Halt { reasoning: "stop".to_string() },
+            Capability::HaltCognition,
+        );
+        assert!(gate.approve(&cmd).is_ok());
+    }
+
+    #[test]
+    fn strict_lockdown_rejects_write() {
+        let gate = ActionGate::new();
+        let cmd = command(
+            MotorAction::WriteFile {
+                path: "test.txt".to_string(),
+                content: "test".to_string(),
+            },
+            Capability::WriteSubstrate,
+        );
+        assert!(gate.approve(&cmd).is_err());
+    }
+
+    #[test]
+    fn strict_lockdown_rejects_command_execution() {
+        let gate = ActionGate::new();
+        let cmd = command(
+            MotorAction::ExecuteCommand { command: "true".to_string() },
+            Capability::ExecuteSystemCall,
+        );
+        assert!(gate.approve(&cmd).is_err());
+    }
+
+    #[test]
+    fn mismatched_declared_capability_is_rejected() {
+        let gate = ActionGate::with_capabilities(vec![
+            Capability::ReadSubstrate,
+            Capability::WriteSubstrate,
+            Capability::ExecuteSystemCall,
+            Capability::HaltCognition,
+        ]);
+        let cmd = command(
+            MotorAction::ReadFile { path: "README.md".to_string() },
+            Capability::ExecuteSystemCall,
+        );
+        assert!(gate.approve(&cmd).is_err());
+    }
+
+    #[test]
+    fn patch_file_has_a_valid_write_taxonomy() {
+        let gate = ActionGate::with_capabilities(vec![Capability::WriteSubstrate]);
+        let cmd = command(
+            MotorAction::PatchFile {
+                path: "test.txt".to_string(),
+                target: "old".to_string(),
+                replacement: "new".to_string(),
+            },
+            Capability::WriteSubstrate,
+        );
+        assert!(gate.approve(&cmd).is_ok());
     }
 }

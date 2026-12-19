@@ -173,8 +173,10 @@ impl AthenaSovereignCore {
             let mut executor = RoboticExecutor::new(self.api_key.clone());
             let mut turn_evidence = String::new();
             let mut rust_mutated = false;
+            let mut snapshots: Vec<crate::revert::MutationSnapshot> = Vec::new();
 
             for action in actions {
+                let action_snapshot = action.clone();
                 let intent = IntentContract::new(&proposal, current_belief);
                 let capability = match &action {
                     AgentAction::ExecuteCommand { .. } => Capability::ExecuteSystemCall,
@@ -187,22 +189,138 @@ impl AthenaSovereignCore {
                 };
 
                 let motor_cmd =
-                    MotorCortex::translate(&intent, None, action, capability, proposal.clone());
+                    match MotorCortex::translate(
+                        &intent, None, action, capability.clone(), proposal.clone()
+                    ) {
+                        Ok(command) => command,
+                        Err(error) => {
+                            let rejection =
+                                format!("[ACTION_TRANSLATION_REJECTED] {}", error);
+                            self.log(&format!(
+                                "\x1b[31m>> {}\x1b[0m",
+                                rejection
+                            ));
+                            let gov_out = crate::governance::protocol::record_boundary_event(
+                                &action_snapshot,
+                                "sovereign_core",
+                                "sovereign:translation_rejected",
+                                &proposal,
+                                &rejection,
+                            );
+                            if let crate::journal::PersistState::Failed(err) = gov_out.journal_state {
+                                turn_evidence.push_str(&format!("[JOURNAL_PERSIST_FAILED] sovereign:translation_rejected: {}\n", err));
+                            }
+                            turn_evidence.push_str(&rejection);
+                            turn_evidence.push('\n');
+                            continue;
+                        }
+                    };
 
                 if let Err(e) = self.action_gate.approve(&motor_cmd) {
-                    self.log(&format!("\x1b[31m>> [ACTION GATE BLOCKED]: {}\x1b[0m", e));
+                    let blocked = format!("[ACTION_GATE_BLOCKED] {}", e);
+                    self.log(&format!("\x1b[31m>> {}\x1b[0m", blocked));
+                    let gov_out = crate::governance::protocol::record_boundary_event(
+                        &action_snapshot,
+                        "sovereign_core",
+                        "sovereign:action_gate_denied",
+                        &proposal,
+                        &blocked,
+                    );
+                    if let crate::journal::PersistState::Failed(err) = gov_out.journal_state {
+                        turn_evidence.push_str(&format!("[JOURNAL_PERSIST_FAILED] sovereign:action_gate_denied: {}\n", err));
+                    }
+                    turn_evidence.push_str(&blocked);
+                    turn_evidence.push('\n');
                     continue;
                 }
 
-                let ev = executor
+                // Fail closed: require a verified pre-mutation snapshot for every WriteSubstrate action.
+                if matches!(capability, Capability::WriteSubstrate) {
+                    let maybe_path = serde_json::to_value(&action_snapshot).ok().and_then(|v| {
+                        let obj = v.as_object()?;
+                        let inner = obj.values().find_map(|x| x.as_object()).unwrap_or(obj);
+                        inner
+                            .get("path")
+                            .or_else(|| inner.get("file_path"))
+                            .or_else(|| inner.get("target"))
+                            .and_then(|x| x.as_str())
+                            .map(|s| s.to_string())
+                    });
+                    let target_path = match maybe_path {
+                        Some(p) => p,
+                        None => {
+                            let blocked = "[SNAPSHOT_BLOCKED] Could not resolve target path for WriteSubstrate action; mutation refused.".to_string();
+                            self.log(&format!("\x1b[31m>> {}\x1b[0m", blocked));
+                            let gov_out = crate::governance::protocol::record_boundary_event(
+                                &action_snapshot,
+                                "sovereign_core",
+                                "sovereign:snapshot_blocked",
+                                &proposal,
+                                &blocked,
+                            );
+                            if let crate::journal::PersistState::Failed(err) = gov_out.journal_state {
+                                turn_evidence.push_str(&format!("[JOURNAL_PERSIST_FAILED] sovereign:snapshot_blocked: {}\n", err));
+                            }
+                            turn_evidence.push_str(&blocked);
+                            turn_evidence.push('\n');
+                            continue;
+                        }
+                    };
+                    match crate::revert::MutationSnapshot::capture(&target_path) {
+                        Ok(snap) => snapshots.push(snap),
+                        Err(err) => {
+                            let blocked = format!("[SNAPSHOT_BLOCKED] {}: {}; mutation refused.", target_path, err);
+                            self.log(&format!("\x1b[31m>> {}\x1b[0m", blocked));
+                            let gov_out = crate::governance::protocol::record_boundary_event(
+                                &action_snapshot,
+                                "sovereign_core",
+                                "sovereign:snapshot_blocked",
+                                &proposal,
+                                &blocked,
+                            );
+                            if let crate::journal::PersistState::Failed(jerr) = gov_out.journal_state {
+                                turn_evidence.push_str(&format!("[JOURNAL_PERSIST_FAILED] sovereign:snapshot_blocked: {}\n", jerr));
+                            }
+                            turn_evidence.push_str(&blocked);
+                            turn_evidence.push('\n');
+                            continue;
+                        }
+                    }
+                }
+
+                let gov_attempt = crate::governance::protocol::record_boundary_event(
+                    &action_snapshot,
+                    "sovereign_core",
+                    "sovereign:approved_attempt",
+                    &proposal,
+                    "ActionGate approved; dispatching to RoboticExecutor",
+                );
+                if let crate::journal::PersistState::Failed(err) = gov_attempt.journal_state {
+                    turn_evidence.push_str(&format!("[JOURNAL_PERSIST_FAILED] sovereign:approved_attempt: {}\n", err));
+                }
+
+                let exec_res = executor
                     .execute_motor_command(
                         motor_cmd,
                         self.memory.clone(),
                         self.vmo_state.clone(),
                         self.dist.clone(),
                     )
-                    .await
-                    .unwrap_or_else(|err| format!("[ACTION_ERROR] {}", err));
+                    .await;
+                let (outcome_label, ev) = match exec_res {
+                    Ok(ev) => ("sovereign:outcome_ok", ev),
+                    Err(err) => ("sovereign:outcome_failed", format!("[ACTION_ERROR] {}", err)),
+                };
+                let gov_done = crate::governance::protocol::record_boundary_event(
+                    &action_snapshot,
+                    "sovereign_core",
+                    outcome_label,
+                    &proposal,
+                    &ev,
+                );
+                if let crate::journal::PersistState::Failed(err) = gov_done.journal_state {
+                    turn_evidence.push_str(&format!("[JOURNAL_PERSIST_FAILED] {}: {}\n", outcome_label, err));
+                }
 
                 if ev.contains(".rs")
                     && (ev.contains("[WRITE_OK]") || ev.contains("[PATCH_FUNCTION_OK]"))
@@ -227,14 +345,46 @@ impl AthenaSovereignCore {
                     }
                     _ => {
                         self.log(
-                            "\x1b[31m>> [COMPILER GATE: FAIL] Reverting changes via git...\x1b[0m",
+                            "\x1b[31m>> [COMPILER GATE: FAIL] Restoring captured snapshots (no blind git checkout)...\x1b[0m",
                         );
-                        let _ = tokio::process::Command::new("git")
-                            .args(["checkout", "--", "."])
-                            .output()
-                            .await;
-                        turn_evidence
-                            .push_str("\n[COMPILE_FAIL] Patch failed compiler check. Reverted.");
+                        if snapshots.is_empty() {
+                            self.log("\x1b[31m>> [ROLLBACK_UNVERIFIED] No pre-mutation snapshots captured.\x1b[0m");
+                            turn_evidence.push_str(
+                                "\n[COMPILE_FAIL] [ROLLBACK_UNVERIFIED] No pre-mutation snapshots captured; refusing blind git checkout.",
+                            );
+                        } else {
+                            let mut all_verified = true;
+                            let mut details = Vec::new();
+                            for snap in snapshots.iter().rev() {
+                                let rep = snap.restore_and_verify();
+                                if !rep.verified {
+                                    all_verified = false;
+                                }
+                                if !rep.journal_persisted {
+                                    turn_evidence.push_str(&format!(
+                                        "\n[JOURNAL_PERSIST_FAILED] revert for {}: {}\n",
+                                        rep.path, rep.detail
+                                    ));
+                                }
+                                details.push(format!(
+                                    "{}: change_recorded={} verified={} ({})",
+                                    rep.path, rep.change_recorded, rep.verified, rep.detail
+                                ));
+                            }
+                            if all_verified {
+                                turn_evidence.push_str(&format!(
+                                    "\n[COMPILE_FAIL] [ROLLBACK_VERIFIED] Restored and SHA-256 verified {} snapshot(s): {}",
+                                    snapshots.len(),
+                                    details.join("; ")
+                                ));
+                            } else {
+                                self.log("\x1b[31m>> [ROLLBACK_UNVERIFIED] One or more snapshot restores failed verification.\x1b[0m");
+                                turn_evidence.push_str(&format!(
+                                    "\n[COMPILE_FAIL] [ROLLBACK_UNVERIFIED] {}",
+                                    details.join("; ")
+                                ));
+                            }
+                        }
                         current_belief = (current_belief - 0.2).max(0.1);
                         continue;
                     }

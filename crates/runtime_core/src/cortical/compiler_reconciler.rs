@@ -33,34 +33,57 @@ impl CorticalLoop {
             );
             return Ok(CompilerVerificationOutcome::Passed);
         }
-        // Only verify paths that a write/patch marker actually names.
-        // Match by basename and scan this turn's evidence too, so path form
-        // and marker timing cannot cause a false skip.
-        let mutation_markers = [
-            "[WRITE_OK]",
-            "[WRITE_NOOP]",
-            "[PATCH_FUNCTION_OK]",
-            "[PATCH_IDEMPOTENT_OK]",
-            "[DIFF_PATCH_OK]",
-            "[REPLACE_LINES_OK]",
-        ];
+        // Only verify (and, on exhaustion, revert) paths that a write/patch
+        // marker actually names as an exact path token.
         let haystack = format!(
             "{}\n{}",
             crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence),
             latest_evidence.as_str()
         );
-        let has_real_mutation = mutation_paths.iter().any(|mp| {
-            let base = std::path::Path::new(mp.trim())
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            !base.is_empty()
-                && haystack.lines().any(|l| {
-                    let t = l.trim_start();
-                    mutation_markers.iter().any(|m| t.starts_with(m)) && t.contains(&base)
-                })
-        });
-        if !has_real_mutation {
+        fn norm(s: &str) -> &str { s.trim().trim_start_matches("./") }
+        let line_names_path = |line: &str, mp_norm: &str| -> bool {
+            let t = line.trim_start();
+            if let Some(rest) = t.strip_prefix("[ATOMIC_PATCH_OK]") {
+                if let (Some(lb), Some(rb)) = (rest.find('['), rest.rfind(']')) {
+                    if lb < rb {
+                        return rest[lb + 1..rb]
+                            .split(',')
+                            .any(|item| norm(item.trim().trim_matches('"')) == mp_norm);
+                    }
+                }
+                return false;
+            }
+            let extracted = if let Some(rest) = t
+                .strip_prefix("[WRITE_OK]")
+                .or_else(|| t.strip_prefix("[WRITE_NOOP]"))
+                .or_else(|| t.strip_prefix("[REPLACE_LINES_OK]"))
+            {
+                rest.split_whitespace().next()
+            } else if let Some(rest) = t.strip_prefix("[DIFF_PATCH_OK]") {
+                let r = rest.trim();
+                r.strip_prefix("Applied changes to ")
+                    .unwrap_or(r)
+                    .split_whitespace()
+                    .next()
+            } else if let Some(rest) = t
+                .strip_prefix("[PATCH_FUNCTION_OK]")
+                .or_else(|| t.strip_prefix("[PATCH_IDEMPOTENT_OK]"))
+            {
+                rest.trim().rsplit_once(':').map(|(pp, _)| pp.trim())
+            } else {
+                None
+            };
+            extracted.map(|ep| norm(ep) == mp_norm).unwrap_or(false)
+        };
+        let mutated_paths: Vec<String> = mutation_paths
+            .iter()
+            .filter(|mp| {
+                let mp_norm = norm(mp);
+                !mp_norm.is_empty() && haystack.lines().any(|l| line_names_path(l, mp_norm))
+            })
+            .cloned()
+            .collect();
+        if mutated_paths.is_empty() {
             self.log(
                 "\x1b[36m>> [COMPILER CRITIC] No write/patch markers name these paths; skipping compile verification.\x1b[0m"
                     .to_string(),
@@ -72,7 +95,7 @@ impl CorticalLoop {
                 .to_string(),
         );
 
-        let target = match CompilerGate::resolve_target(mutation_paths).await {
+        let target = match CompilerGate::resolve_target(&mutated_paths).await {
             Ok(target) => target,
             Err(error) => {
                 let message = format!("[COMPILER_FAULT] {}", error);
@@ -147,7 +170,7 @@ impl CorticalLoop {
 
                 match &decision {
                     CompileDecision::RetainForRetry { iteration } => {
-                        session.active_mutation_paths = mutation_paths.to_vec();
+                        session.active_mutation_paths = mutated_paths.clone();
                         self.log(format!(
                             "\x1b[1;33m>> [COMPILER CRITIC] Physical compile verification FAILED (iteration {}/{}). Retaining mutation; feeding diagnostic to strategist.\x1b[0m",
                             iteration,
@@ -170,9 +193,30 @@ impl CorticalLoop {
                         ));
 
                         let mut revert_all_succeeded = true;
-                        for path in mutation_paths {
-                            if crate::revert::revert_mutation_path(path).is_err() {
+                        for path in &mutated_paths {
+                            let res = crate::revert::revert_mutation_path(path);
+                            let ok = res.is_ok();
+                            if !ok {
                                 revert_all_succeeded = false;
+                            }
+                            let label = if ok { "compiler_revert:ok" } else { "compiler_revert:failed" };
+                            let detail = match &res {
+                                Ok(()) => format!("reverted {path}"),
+                                Err(e) => format!("revert failed for {path}: {e}"),
+                            };
+                            if let crate::journal::PersistState::Failed(err) =
+                                crate::journal::try_append_global_state(
+                                    crate::journal::audit_event_record(
+                                        "compiler_reconciler",
+                                        label,
+                                        "compiler_gate",
+                                        path,
+                                        0.0,
+                                        &detail,
+                                    ),
+                                )
+                            {
+                                eprintln!("[JOURNAL_PERSIST_FAILED] {}: {}", label, err);
                             }
                         }
 
@@ -187,6 +231,7 @@ impl CorticalLoop {
 
                         if revert_all_succeeded {
                             session.compile_remediation.reset();
+                            session.active_mutation_paths.clear();
                         } else {
                             session.local_evidence.push_str(
                                 "[COMPILE_REVERT_FAILED] One or more `git checkout` reverts did not succeed. Source may still be broken. The remediation episode remains open.\n",
@@ -220,14 +265,42 @@ impl CorticalLoop {
                         );
 
                         let mut revert_all_succeeded = true;
-                        for path in mutation_paths {
-                            if crate::revert::revert_mutation_path(path).is_err() {
+                        for path in &mutated_paths {
+                            let res = crate::revert::revert_mutation_path(path);
+                            let ok = res.is_ok();
+                            if !ok {
                                 revert_all_succeeded = false;
+                            }
+                            let label = if ok { "compiler_revert:ok" } else { "compiler_revert:failed" };
+                            let detail = match &res {
+                                Ok(()) => format!("reverted {path}"),
+                                Err(e) => format!("revert failed for {path}: {e}"),
+                            };
+                            if let crate::journal::PersistState::Failed(err) =
+                                crate::journal::try_append_global_state(
+                                    crate::journal::audit_event_record(
+                                        "compiler_reconciler",
+                                        label,
+                                        "compiler_gate",
+                                        path,
+                                        0.0,
+                                        &detail,
+                                    ),
+                                )
+                            {
+                                eprintln!("[JOURNAL_PERSIST_FAILED] {}: {}", label, err);
                             }
                         }
 
+                        session.local_evidence.truncate(evidence_checkpoint);
+                        session.local_evidence.push_str(&format!(
+                            "[COMPILE_FAIL] Physical compiler verification failed (internal inconsistency path; reverted={}).\n{}\n",
+                            revert_all_succeeded, err_preview
+                        ));
+
                         if revert_all_succeeded {
                             session.compile_remediation.reset();
+                            session.active_mutation_paths.clear();
                         } else {
                             session.local_evidence.push_str(
                                 "[COMPILE_REVERT_FAILED] Internal inconsistency path: revert did not complete. Episode remains open.\n",
@@ -250,7 +323,7 @@ impl CorticalLoop {
 
                 match &decision {
                     CompileDecision::RetainForRetry { iteration } => {
-                        session.active_mutation_paths = mutation_paths.to_vec();
+                        session.active_mutation_paths = mutated_paths.clone();
 
                         session.local_evidence.push_str(&format!(
                             "[COMPILER_FAULT_RETRY] iteration {}/{}\n",
@@ -264,45 +337,14 @@ impl CorticalLoop {
 
                     CompileDecision::BudgetExhausted { total_iterations } => {
                         session.local_evidence.push_str(&format!(
-                            "[COMPILER_FAULT_BUDGET_EXHAUSTED] {} failed compiler-verification attempts.\n",
+                            "[COMPILER_FAULT_BUDGET_EXHAUSTED] {} failed compiler-verification attempts; mutations were NOT reverted because the compiler did not run.\n",
                             total_iterations
                         ));
                         session.local_evidence.push_str(&message);
                         session.local_evidence.push('\n');
 
-                        let mut revert_all_succeeded = true;
-
-                        for path in mutation_paths {
-                            if crate::revert::revert_mutation_path(path).is_err() {
-                                revert_all_succeeded = false;
-                            }
-                        }
-
-                        if revert_all_succeeded {
-                            session.compile_remediation.reset();
-                            session.active_mutation_paths.clear();
-                        } else {
-                            session.local_evidence.push_str(
-                                "[COMPILE_REVERT_FAILED] One or more `git checkout` reverts did not succeed. Source may still be broken. The remediation episode remains open.\n",
-                            );
-                        }
-
-                        if let Some(h_id) = session.best_hypothesis_id {
-                            let obs_id = session.graph.add_node(
-                                NodeKind::Observation,
-                                if revert_all_succeeded {
-                                    "[COMPILER_FAULT] Compiler verification could not launch; mutation reverted."
-                                } else {
-                                    "[COMPILER_FAULT] Compiler verification could not launch; revert failed."
-                                },
-                                1.0,
-                                90,
-                            );
-
-                            session.graph.add_edge(obs_id, h_id, EdgeRelation::Contradicts, 0.99);
-
-                            session.graph.propagate_beliefs();
-                        }
+                        session.compile_remediation.reset();
+                        session.active_mutation_paths.clear();
 
                         Ok(CompilerVerificationOutcome::NeedsStrategize)
                     }

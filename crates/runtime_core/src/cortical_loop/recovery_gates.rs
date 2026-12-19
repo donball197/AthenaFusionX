@@ -380,12 +380,14 @@ pub(super) fn artifact_vetoed_after_last_write(evidence: &str) -> bool {
         .iter()
         .filter_map(|m| cleaned.rfind(m))
         .max();
-    let last_reject = match (cleaned.rfind("[CRITIC_VETO]"), cleaned.rfind("[HALT_REJECTED]")) {
-        (Some(v), Some(h)) => Some(v.max(h)),
-        (Some(v), None) => Some(v),
-        (None, Some(h)) => Some(h),
-        (None, None) => None,
-    };
+    let last_reject = [
+        "[CRITIC_VETO]",
+        "[HALT_REJECTED]",
+        "[HALT_REJECTED_SUMMARY_MISMATCH]",
+    ]
+    .iter()
+    .filter_map(|m| cleaned.rfind(m))
+    .max();
     match (last_write, last_reject) {
         (Some(w), Some(r)) => r > w,
         _ => false,
@@ -398,11 +400,23 @@ pub(super) fn artifact_rewrite_available(evidence: &str, target: &str) -> bool {
     if target.is_empty() {
         return false;
     }
-    strip_read_bodies_for_markers(evidence)
-        .lines()
-        .filter(|l| l.trim_start().starts_with("[WRITE_OK]") && l.contains(target))
-        .count()
-        < 3
+    let mut writes = 0usize;
+    let mut awaiting = true;
+    for l in strip_read_bodies_for_markers(evidence).lines() {
+        let t = l.trim_start();
+        if t.starts_with("[CRITIC_VETO]")
+            || t.starts_with("[HALT_REJECTED")
+            || t.starts_with("[WRITE_CONFORMANCE_FAILED]")
+        {
+            awaiting = true;
+        } else if t.starts_with("[WRITE_OK]") && t.contains(target) {
+            if awaiting {
+                writes += 1;
+                awaiting = false;
+            }
+        }
+    }
+    writes < 3
 }
 
 pub(super) fn rejection_requests_more_evidence(evidence: &str) -> bool {
@@ -1938,5 +1952,39 @@ mod verify_read_and_barrier_tests {
         );
         session.local_evidence.push_str("[READ_OK] audit_report.md\n");
         assert!(!is_locked_artifact_verify_read("read_file:audit_report.md", &session));
+    }
+}
+
+#[cfg(test)]
+mod rewrite_episode_tests {
+    use super::artifact_rewrite_available;
+
+    #[test]
+    fn duplicate_write_ok_echoes_count_as_one_attempt() {
+        let ev = concat!(
+            "[WRITE_OK] m.md\n[WRITE_ACCEPTED] m.md\n[WRITE_OK] m.md\n",
+            "[HALT_REJECTED] bad 1\n",
+            "[WRITE_OK] m.md\n[WRITE_ACCEPTED] m.md\n[WRITE_OK] m.md\n",
+            "[HALT_REJECTED] bad 2\n",
+        );
+        assert!(artifact_rewrite_available(ev, "m.md"));
+        let ev3 = format!(
+            "{}[WRITE_OK] m.md\n[HALT_REJECTED] bad 3\n",
+            ev
+        );
+        assert!(!artifact_rewrite_available(&ev3, "m.md"));
+    }
+}
+
+#[cfg(test)]
+mod summary_mismatch_tests {
+    use super::*;
+    #[test]
+    fn summary_mismatch_counts_as_artifact_veto() {
+        let ev = "[WRITE_OK] r.md\n[HALT_REJECTED_SUMMARY_MISMATCH] Deterministic artifact verifier failed: x.\n";
+        assert!(artifact_vetoed_after_last_write(ev));
+        assert!(artifact_rewrite_available(ev, "r.md"));
+        let ev2 = format!("{ev}[WRITE_OK] r.md\n");
+        assert!(!artifact_vetoed_after_last_write(&ev2));
     }
 }

@@ -155,8 +155,33 @@ impl EpistemicEngine {
                         //   tool_config.function_calling_config.allowed_function_names = [name]
                         // That is a behavioral change and is NOT done here.
                         let mut p = payload.clone();
-                        if let Some(obj) = p.as_object_mut() {
-                            obj.remove("forced_tool_choice");
+                        let forced_tool = p
+                            .as_object_mut()
+                            .and_then(|o| o.remove("forced_tool_choice"));
+                        if let Some(ftc) = forced_tool {
+                            let fname = ftc
+                                .pointer("/function/name")
+                                .and_then(|v| v.as_str())
+                                .or_else(|| ftc.as_str());
+                            let declared = p
+                                .pointer("/tools/0/functionDeclarations")
+                                .and_then(|v| v.as_array())
+                                .is_some_and(|arr| {
+                                    arr.iter().any(|t| {
+                                        t.get("name").and_then(|v| v.as_str())
+                                            == fname
+                                    })
+                                });
+                            if declared {
+                                if let Some(name) = fname {
+                                    p["tool_config"] = serde_json::json!({
+                                        "function_calling_config": {
+                                            "mode": "ANY",
+                                            "allowed_function_names": [name]
+                                        }
+                                    });
+                                }
+                            }
                         }
                         let ep_l = model_endpoint.to_ascii_lowercase();
                         let thinking_cfg = if strip_reasoning_params {
@@ -639,7 +664,27 @@ impl EpistemicEngine {
                 let cleaned = Self::strip_thought_tags(&final_text);
                 let out = if cleaned.trim().is_empty() { final_text.clone() } else { cleaned };
                 Self::note_model_ok(model_endpoint);
-                return Ok(out.replace("```json", "").replace("```", "").trim().to_string());
+                let t = out.trim();
+                let cleaned_out = t
+                    .split_once('\n')
+                    .and_then(|(first, rest)| {
+                        let fl = first.trim();
+                        if fl != "```"
+                            && !fl.eq_ignore_ascii_case("```json")
+                        {
+                            return None;
+                        }
+                        if let Some((body, last)) =
+                            rest.rsplit_once('\n')
+                        {
+                            (last.trim() == "```")
+                                .then(|| body.trim())
+                        } else {
+                            (rest.trim() == "```").then_some("")
+                        }
+                    })
+                    .unwrap_or(t);
+                return Ok(cleaned_out.to_string());
             }
         }
         Err(anyhow!("Model Cascade Exhausted. Final error: {}", last_err))
@@ -1380,6 +1425,16 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
                 crate::tools::schema::CognitivePhase::Execution
             } else if needs_pytest_inspection || strategy.starts_with("surgical_edit_or_inspect:") {
                 crate::tools::schema::CognitivePhase::All
+            } else if strategy.starts_with("read_file:")
+                || strategy.starts_with("read_file_chunk:")
+                || strategy.starts_with("read_function:")
+                || strategy.starts_with("search_code:")
+                || strategy.starts_with("search_memory:")
+                || strategy.starts_with("scrape_url:")
+            {
+                crate::tools::schema::CognitivePhase::Reconnaissance
+            } else if strategy.starts_with("run_tests:") {
+                crate::tools::schema::CognitivePhase::Verification
             } else if strategy.starts_with("write_file:")
                 || strategy.starts_with("edit_or_write:")
                 || strategy.starts_with("diff_patch:")
@@ -1536,6 +1591,13 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
             (
                 "- TOOL ABILITY: Execution/artifact mode active. Operationalize `STRATEGY` directly with `write_file`, `execute_command`, or `run_tests`.",
                 "CRITICAL EXECUTION RULES (MANDATORY):\n1. Emit the exact native action required by `STRATEGY` right now (`write_file`, `execute_command`, or `run_tests`).\n2. Do NOT substitute `read_file_chunk` or wait for >= 90% coverage when `STRATEGY` already commands `write_file`, `execute_command`, or `run_tests`.",
+            )
+        } else if strategy.starts_with("read_file:")
+            || strategy.starts_with("read_file_chunk:")
+        {
+            (
+                "- TOOL ABILITY: File-read mode active. Emit native `read_file` or `read_file_chunk` matching `STRATEGY`.",
+                "CRITICAL READ RULES (MANDATORY):\n1. Emit ONLY the native `read_file` or `read_file_chunk` action for the exact path in `STRATEGY` right now.\n2. Do NOT emit `execute_command`, `mkdir`, or `write_file`.",
             )
         } else {
             (
@@ -2098,15 +2160,15 @@ PAIRING-EVIDENCE-EXT: Pairing evidence also includes (a) the stdout/stderr text 
 EXCEPTION — HALT-ONLY SYNTHESIS: If ACTION TAKEN is a [HALT] and STRATEGY explicitly describes an inline-analysis mission (for example, it contains "the material to analyze is inline in the directive" or "no searches, reads, or commands"), then this is a synthesis task. In this case:
 - Condition (2) does NOT apply — no reads were expected or performed.
 - Accept the halt if and only if it states concrete findings the objective asks for, and those findings are internally consistent with the material shown in the directive.
-- For independent_check_passed, evaluate whether the findings are grounded in the directive material and internally coherent; do not require source-code quote verification.
+- For model_review_passed, evaluate whether the findings are grounded in the directive material and internally coherent; do not require source-code quote verification.
 - For evidence_confidence, use >= 0.75 if the synthesis is grounded and complete, < 0.75 if partial or if it contains ungrounded claims.
 - For goal_satisfied, return true if the halt delivers substantive findings addressing the objective.
 - If the halt cites a symbol, file, or line that does not appear in the directive material it was given, reject it — that is fabrication, not synthesis.
 
-For a [HALT] action on a MUTATION contract (an objective requiring a specific named file to be written): treat a session [WRITE_OK] <path> marker as sufficient proof that the required artifact exists, provided <path> matches a required artifact in the contract (exact path, basename, or absolute-path suffix). Do NOT require the halt reasoning to re-embed the file content, HOWEVER when `ARTIFACT CONTENT (<path>)` appears in EVIDENCE you MUST inspect it against STRATEGY and the [READ_OK] source files: return `goal_satisfied=false` and `independent_check_passed=false` if it omits required numbered sections, makes ANY causal or control-flow claim that contradicts [READ_OK] source code, attaches a named symbol to a `file:line` range that belongs to a different function in [READ_OK], or concludes code is robust/defect-free when STRATEGY asks to find a genuine defect (unless STRATEGY gives an explicit no-defect condition that is proven). Judge the halt's finding-level claims against session markers ([READ_OK], [SEARCH_*_OK], [CMD_OK], source quotes) as usual, and do NOT re-read files from disk. For absence claims ("no X exists", "no duplication found", "no orphaned files"), require a session [SEARCH_*_OK] or [CMD_OK] marker covering the relevant scope; without it the claim is unsupported, so reject the halt and name the missing search. Do not require the strategist to run the same search twice.
+For a [HALT] action on a MUTATION contract (an objective requiring a specific named file to be written): treat a session [WRITE_OK] <path> marker as sufficient proof that the required artifact exists, provided <path> matches a required artifact in the contract (exact path, basename, or absolute-path suffix). Do NOT require the halt reasoning to re-embed the file content, HOWEVER when `ARTIFACT CONTENT (<path>)` appears in EVIDENCE you MUST inspect it against STRATEGY and the [READ_OK] source files: return `goal_satisfied=false` and `model_review_passed=false` if it omits required numbered sections, makes ANY causal or control-flow claim that contradicts [READ_OK] source code, attaches a named symbol to a `file:line` range that belongs to a different function in [READ_OK], claims a symbol or `#[test]` belongs to the wrong file, misclassifies an intentional behavior explicitly asserted by an existing `#[test]` or code comment as a defect (e.g. proposing to rewrite/weaken a passing test), omits a concrete diff/patch hunk when STRATEGY asks for an exact minimal diff for a defect, OR reports `NO_DEFECT`/defect-free without citing exact `file:line` safeguards and passing tests that rule out every candidate (or while overlooking clear flaws such as unguarded panics, silent overwrites, or missing timeouts). If `NO_DEFECT` is genuinely proven across all inspected code and candidates, ACCEPT it. ALSO compare ACTION TAKEN's `[HALT]` summary claims (its stated root cause, affected symbols, and any claimed `READ_OK` for the written artifact) directly against `ARTIFACT CONTENT (<path>)` and session markers: return `goal_satisfied=false` and `model_review_passed=false` if the `[HALT]` summary states a different root cause than `ARTIFACT CONTENT (<path>)` (e.g. claiming stderr/exit-status loss when the written report analyzes missing/cyclic dependencies) or falsely claims `READ_OK` for an artifact that was not read back. MANDATORY DRY-RUN TRACE (for any defect report): Before returning `goal_satisfied=true`, mentally execute the report's reproduction steps one line at a time against the `[READ_OK]` source lines and record the exact line numbers and status/variable values in `rationale`. Treat every `for`/`while`/`loop` as strictly sequential unless threads, `spawn`, or `async` appear in the code — never assume a second item's status changes before the first iteration finishes or returns. If the dry-run trace does NOT reach the claimed bug state (or matches an existing `#[test]` whose assertion contradicts the report's claimed state), return `goal_satisfied=false` and `model_review_passed=false`. MANDATORY DIFF & TEST CHECK (for any defect report proposing a fix): (1) Mentally evaluate the BEFORE and AFTER code in Section 5 on every relevant input, variant, or enum value (e.g., every `TaskStatus` variant); if BEFORE and AFTER produce the same result for all inputs (a behavioral no-op, redundant branch, or tautology), return `goal_satisfied=false` and `model_review_passed=false` and show the equivalence proof in `rationale`. (2) Check whether Section 7's proposed regression test would ALREADY pass on the unpatched `[READ_OK]` code; if it already passes today, return `goal_satisfied=false` and `model_review_passed=false`. (3) Reject if Section 4 hedges with contradictory outcomes ("X is returned or left Y"), requires closure/external manipulation not supported by the function signature, or if Section 2/3 claims the process hangs/stalls requiring timeout or manual intervention when `[READ_OK]` shows it exits with a terminal status on the next tick. (4) Require Section 5's diff to be inside a fenced ```diff block. Judge the halt's finding-level claims against session markers ([READ_OK], [SEARCH_*_OK], [CMD_OK], source quotes) as usual, and do NOT re-read files from disk. For absence claims ("no X exists", "no duplication found", "no orphaned files"), require a session [SEARCH_*_OK] or [CMD_OK] marker covering the relevant scope; without it the claim is unsupported, so reject the halt and name the missing search. Do not require the strategist to run the same search twice.
 Reply with a single JSON object and nothing else. The first character of your reply must be an opening curly brace.
 OUTPUT ONLY VALID JSON matching this schema:
-{{"rationale": "<reasoning and exact source quotes>", "goal_satisfied": true, "evidence_confidence": 0.9, "independent_check_passed": true}}"#,
+{{"rationale": "<reasoning and exact source quotes>", "goal_satisfied": true, "evidence_confidence": 0.9, "model_review_passed": true}}"#,
             strategy, truncated_action, Self::number_read_bodies_for_prompt(&truncated_evidence)
         );
 
@@ -2160,7 +2222,7 @@ OUTPUT ONLY VALID JSON matching this schema:
                 serde_json::json!({
                     "goal_satisfied": false,
                     "evidence_confidence": 0.0,
-                    "independent_check_passed": false,
+                    "model_review_passed": false,
                     "rationale": clean_text.trim()
                 })
             }
@@ -2175,10 +2237,11 @@ OUTPUT ONLY VALID JSON matching this schema:
                 .get("evidence_confidence")
                 .and_then(|v| v.as_f64())
                 .unwrap_or(0.0) as f32,
-            independent_check_passed: parsed_val
-                .get("independent_check_passed")
+            model_review_passed: parsed_val
+                .get("model_review_passed")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
+            deterministic_checks_passed: false,
             rationale: parsed_val
                 .get("rationale")
                 .and_then(|v| v.as_str())
@@ -2231,6 +2294,13 @@ CITATION DISCIPLINE (MANDATORY):
 - READ_OK and READ_CHUNK_OK bodies carry a line-range header (for example "Lines 1130-1379 of 1975") but do NOT number individual body lines, so a specific line number cannot be obtained by counting inside the body. A `grep -n` block in [CMD_OK] IS the authoritative source for source-file line numbers, and its output IS valid pairing evidence. Do NOT reject a citation whose line number appears in a [CMD_OK] `grep -n` block; that is the only way to obtain a line number from an unnumbered READ_OK body.
 - If a span is not visible in any of the sources above, write unverified. Never invent lines N-M and never fill a replacement report with guessed ranges.
 - When rejecting a halt or report for bad citations, name the unsupported claim and demand re-derivation from an existing READ_OK/READ_CHUNK_OK body, a SEARCH_*_OK list, or a [CMD_OK] `grep -n` block. Do not hand the strategist a full replacement body unless every line number in it appears in one of those sources.
+
+NO_DEFECT POLICY (MANDATORY):
+- For defect/bug audits, `NO_DEFECT` is a VALID conclusion when every evaluated candidate is mitigated and backed by exact `file:line` and `#[test]` proof. Do NOT veto a well-evidenced `NO_DEFECT` report merely because the objective asks to find a defect.
+- Veto `NO_DEFECT` only if it omits concrete proof ruling out the evaluated candidates, or a genuine defect is visible in read source.
+
+HALT REJECTION RESPECT (MANDATORY):
+- If the most recent `[HALT_REJECTED]` block (ignore `[HALT_REJECTED_VERIFY_READ]` and `[HALT_REJECTED_SYMBOLS]`) rejects the current deliverable and NO newer `[WRITE_OK]`, `[WRITE_NOOP]`, `[WRITE_ACCEPTED]` or `[CMD_OK]` appears after it, do NOT approve `halt`; veto and direct a substantive rewrite addressing the rejection (or a fully evidenced `NO_DEFECT`).
 "#;
 
 #[cfg(test)]
@@ -2701,7 +2771,7 @@ mod extract_json_block_tests {
 
     #[test]
     fn extract_json_block_handles_whitespace_and_braces_in_strings() {
-        let raw = "```json\n{ \"rationale\": \"fn f() { let x = 1; // unmatched } }\", \"goal_satisfied\": true, \"evidence_confidence\": 0.9, \"independent_check_passed\": true }\n```";
+        let raw = "```json\n{ \"rationale\": \"fn f() { let x = 1; // unmatched } }\", \"goal_satisfied\": true, \"evidence_confidence\": 0.9, \"model_review_passed\": true }\n```";
         let extracted = extract_json_block(raw);
         let v: serde_json::Value = serde_json::from_str(extracted).expect("valid json");
         assert_eq!(v["goal_satisfied"], true);

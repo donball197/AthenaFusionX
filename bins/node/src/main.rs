@@ -298,8 +298,140 @@ async fn execute_wasm(Json(req): Json<ExecuteReq>) -> impl IntoResponse {
     }
 }
 
+fn translate_physical_action(
+    action: nexus_runtime_core::agent_protocol::AgentAction,
+) -> Result<nexus_runtime_core::motor_cortex::MotorAction, String> {
+    use nexus_runtime_core::agent_protocol::AgentAction;
+    use nexus_runtime_core::motor_cortex::MotorAction;
+
+    let motor_action = match action {
+        AgentAction::ExecuteCommand { command, .. } =>
+            MotorAction::ExecuteCommand { command },
+        AgentAction::WriteFile { path, content, .. } =>
+            MotorAction::WriteFile { path, content },
+        AgentAction::ReadFile { path, .. } =>
+            MotorAction::ReadFile { path },
+        AgentAction::ReadFileChunk {
+            path, start_line, max_lines, ..
+        } => MotorAction::ReadFileChunk {
+            path, start_line, max_lines
+        },
+        AgentAction::SearchCode { path, query, .. } =>
+            MotorAction::SearchCode { path, query },
+        AgentAction::DiffPatch { path, search, replace, .. } =>
+            MotorAction::DiffPatch { path, search, replace },
+        AgentAction::PatchFunction {
+            path, function_name, new_body, ..
+        } => MotorAction::PatchFunction {
+            path, function_name, new_body
+        },
+        AgentAction::SearchMemory { query, .. } =>
+            MotorAction::SearchMemory { query },
+        AgentAction::Halt { reasoning, .. } =>
+            MotorAction::Halt { reasoning },
+        _ => {
+            return Err(
+                "AgentAction is not supported by the physical HTTP endpoint".to_string()
+            );
+        }
+    };
+
+    Ok(motor_action)
+}
+
+#[cfg(test)]
+mod physical_action_translation_tests {
+    use super::*;
+    use nexus_runtime_core::motor_cortex::MotorAction;
+
+    fn parse_action(json: &str) -> AgentAction {
+        serde_json::from_str(json).expect("test AgentAction JSON must deserialize")
+    }
+
+    #[test]
+    fn intentional_halt_remains_halt() {
+        let action = parse_action(
+            r#"{"type":"halt","reasoning":"intentional stop"}"#
+        );
+
+        assert!(matches!(
+            translate_physical_action(action),
+            Ok(MotorAction::Halt { reasoning })
+                if reasoning == "intentional stop"
+        ));
+    }
+
+    #[test]
+    fn vmo_create_is_rejected_by_physical_endpoint() {
+        let action = parse_action(
+            r#"{"type":"vmo_create","size":4096}"#
+        );
+
+        assert!(translate_physical_action(action).is_err());
+    }
+
+    #[test]
+    fn spawn_subagent_is_rejected_by_physical_endpoint() {
+        let action = parse_action(
+            r#"{"type":"spawn_subagent","instruction":"test"}"#
+        );
+
+        assert!(translate_physical_action(action).is_err());
+    }
+    #[test]
+    fn unsupported_physical_action_returns_422_before_executor_setup() {
+        use axum::response::IntoResponse;
+
+        let runtime = tokio::runtime::Runtime::new()
+            .expect("test runtime must initialize");
+
+        runtime.block_on(async {
+            let action = parse_action(
+                r#"{"type":"vmo_create","size":4096}"#
+            );
+
+            let response = execute_physical(axum::Json(action))
+                .await
+                .into_response();
+
+            assert_eq!(
+                response.status(),
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                "unsupported physical action must return HTTP 422"
+            );
+
+            let body = axum::body::to_bytes(
+                response.into_body(),
+                usize::MAX,
+            )
+            .await
+            .expect("response body must be readable");
+
+            let body = String::from_utf8(body.to_vec())
+                .expect("response body must be UTF-8");
+
+            assert!(
+                body.contains("ACTION_TRANSLATION_REJECTED"),
+                "response must expose the translation rejection: {}",
+                body
+            );
+        });
+    }
+}
+
 // ⚡ PHASE 3: The magic endpoint that receives LLM actions from the Duet and executes them locally on the Node's filesystem.
 async fn execute_physical(Json(action): Json<AgentAction>) -> impl IntoResponse {
+    let motor_action = match translate_physical_action(action) {
+        Ok(action) => action,
+        Err(error) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!("ACTION_TRANSLATION_REJECTED: {}", error),
+            )
+                .into_response();
+        }
+    };
+
     // ⚡ FIX: ToolExecutor was deleted during the Executor Unification pass.
     // As `nexus_node` acts as a remote satellite without a true Memory Palace
     // or VmoState right now, we spin up a localized RoboticExecutor instance.
@@ -330,62 +462,47 @@ async fn execute_physical(Json(action): Json<AgentAction>) -> impl IntoResponse 
         Arc::new(nexus_runtime_core::cluster::ClusterMesh::new()),
     ));
 
-    let motor_action = match action {
-        nexus_runtime_core::agent_protocol::AgentAction::ExecuteCommand { command, .. } => {
-            nexus_runtime_core::motor_cortex::MotorAction::ExecuteCommand { command }
+    use nexus_runtime_core::motor_cortex::MotorAction;
+    use nexus_runtime_core::policy::Capability;
+
+    let required_capability = match &motor_action {
+        MotorAction::ExecuteCommand { .. } | MotorAction::RunTests { .. } => {
+            Capability::ExecuteSystemCall
         }
-        nexus_runtime_core::agent_protocol::AgentAction::WriteFile { path, content, .. } => {
-            nexus_runtime_core::motor_cortex::MotorAction::WriteFile { path, content }
-        }
-        nexus_runtime_core::agent_protocol::AgentAction::ReadFile { path, .. } => {
-            nexus_runtime_core::motor_cortex::MotorAction::ReadFile { path }
-        }
-        nexus_runtime_core::agent_protocol::AgentAction::ReadFileChunk {
-            path,
-            start_line,
-            max_lines,
-            ..
-        } => nexus_runtime_core::motor_cortex::MotorAction::ReadFileChunk {
-            path,
-            start_line,
-            max_lines,
-        },
-        nexus_runtime_core::agent_protocol::AgentAction::SearchCode { path, query, .. } => {
-            nexus_runtime_core::motor_cortex::MotorAction::SearchCode { path, query }
-        }
-        nexus_runtime_core::agent_protocol::AgentAction::DiffPatch {
-            path,
-            search,
-            replace,
-            ..
-        } => nexus_runtime_core::motor_cortex::MotorAction::DiffPatch { path, search, replace },
-        nexus_runtime_core::agent_protocol::AgentAction::PatchFunction {
-            path,
-            function_name,
-            new_body,
-            ..
-        } => nexus_runtime_core::motor_cortex::MotorAction::PatchFunction {
-            path,
-            function_name,
-            new_body,
-        },
-        nexus_runtime_core::agent_protocol::AgentAction::SearchMemory { query, .. } => {
-            nexus_runtime_core::motor_cortex::MotorAction::SearchMemory { query }
-        }
-        nexus_runtime_core::agent_protocol::AgentAction::Halt { reasoning, .. } => {
-            nexus_runtime_core::motor_cortex::MotorAction::Halt { reasoning }
-        }
-        _ => nexus_runtime_core::motor_cortex::MotorAction::Halt {
-            reasoning: "unmapped".to_string(),
-        },
+        MotorAction::WriteFile { .. }
+        | MotorAction::ReplaceLines { .. }
+        | MotorAction::AtomicPatch { .. }
+        | MotorAction::DiffPatch { .. }
+        | MotorAction::PatchFunction { .. }
+        | MotorAction::PatchFile { .. }
+        | MotorAction::SynthesizeReport { .. }
+        | MotorAction::PolyglotAstPatch { .. } => Capability::WriteSubstrate,
+        MotorAction::ReadFile { .. }
+        | MotorAction::ReadFunction { .. }
+        | MotorAction::ReadFileChunk { .. }
+        | MotorAction::SearchCode { .. }
+        | MotorAction::SearchMemory { .. }
+        | MotorAction::ScrapeUrl { .. } => Capability::ReadSubstrate,
+        MotorAction::Halt { .. } => Capability::HaltCognition,
     };
+
     let motor_cmd = nexus_runtime_core::motor_cortex::MotorCommand {
         intent_id: uuid::Uuid::new_v4().to_string(),
         parent_action_id: None,
         action: motor_action,
-        required_capability: nexus_runtime_core::policy::Capability::ExecuteSystemCall, // Human override
-        rationale: "CLI_DIRECT_INVOCATION".to_string(),
+        required_capability,
+        rationale: "HTTP_PHYSICAL_ACTION".to_string(),
     };
+
+    let gate = nexus_runtime_core::action_gate::ActionGate::new();
+    if let Err(error) = gate.approve(&motor_cmd) {
+        return (
+            StatusCode::FORBIDDEN,
+            format!("ACTION_REJECTED: {}", error),
+        )
+            .into_response();
+    }
+
     match executor.execute_motor_command(motor_cmd, memory, vmo_state, dist).await {
         Ok(obs) => (StatusCode::OK, obs).into_response(),
         Err(e) => {

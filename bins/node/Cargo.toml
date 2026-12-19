@@ -17,6 +17,9 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 dotenvy = { workspace = true }
 
+[dev-dependencies]
+serde_json = { workspace = true }
+
 [[bin]]
 name = "nexus-node"
 path = "src/main.rs"
