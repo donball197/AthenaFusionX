@@ -76,10 +76,9 @@ impl DagExecutor {
             println!(
                 "  -> [PHYSICAL ENGINE] Executing real host command: `cargo check --workspace`"
             );
-            let output = match Command::new("cargo")
-                .args(["check", "--workspace", "--color", "never"])
-                .output()
-            {
+            let mut cargo_cmd = Command::new("cargo");
+            cargo_cmd.args(["check", "--workspace", "--color", "never"]);
+            let output = match Self::run_command_with_timeout(cargo_cmd, Self::minion_timeout()) {
                 Ok(out) => out,
                 Err(e) => {
                     let msg = format!(
@@ -133,6 +132,70 @@ impl DagExecutor {
         None
     }
 
+    fn minion_timeout() -> std::time::Duration {
+        let secs = std::env::var("NEXUS_MINION_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(600);
+        std::time::Duration::from_secs(secs)
+    }
+
+    /// Runs `cmd` with piped output and kills it after `timeout`.
+    /// Pipes are drained on threads so a chatty child cannot deadlock.
+    fn run_command_with_timeout(
+        mut cmd: Command,
+        timeout: std::time::Duration,
+    ) -> std::io::Result<std::process::Output> {
+        use std::io::Read;
+        use std::os::unix::process::CommandExt;
+        use std::process::Stdio;
+
+        cmd.process_group(0); // own group so a timeout can kill grandchildren too
+        let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        let mut out_pipe = child.stdout.take().expect("piped stdout");
+        let mut err_pipe = child.stderr.take().expect("piped stderr");
+        let out_t = std::thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = out_pipe.read_to_end(&mut b);
+            b
+        });
+        let err_t = std::thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = err_pipe.read_to_end(&mut b);
+            b
+        });
+
+        let start = std::time::Instant::now();
+        let status = loop {
+            if let Some(st) = child.try_wait()? {
+                break st;
+            }
+            if start.elapsed() >= timeout {
+                let _ = Command::new("kill")
+                    .arg("-KILL")
+                    .arg("--")
+                    .arg(format!("-{}", child.id()))
+                    .status();
+                let _ = child.kill();
+                let _ = child.wait();
+                // Do not join: a surviving grandchild could still hold the pipes.
+                drop(out_t);
+                drop(err_t);
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!("command exceeded {}s and was killed", timeout.as_secs()),
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        };
+
+        Ok(std::process::Output {
+            status,
+            stdout: out_t.join().unwrap_or_default(),
+            stderr: err_t.join().unwrap_or_default(),
+        })
+    }
+
     pub fn run_step(&mut self) -> Result<usize, String> {
         let bin_path = Self::get_minion_binary_path();
         self.run_step_with(|task_id, tier, desc, p_ev| {
@@ -153,11 +216,9 @@ impl DagExecutor {
                         desc, p_ev
                     )
                 };
-                let output = Command::new(&bin_path)
-                    .arg("--tier")
-                    .arg(tier)
-                    .arg(&prompt)
-                    .output();
+                let mut minion_cmd = Command::new(&bin_path);
+                minion_cmd.arg("--tier").arg(tier).arg(&prompt);
+                let output = Self::run_command_with_timeout(minion_cmd, Self::minion_timeout());
                 match output {
                     Ok(out) if out.status.success() && !is_refused(&out.stdout) => {
                         let t = String::from_utf8_lossy(
@@ -345,5 +406,31 @@ mod refusal_tests {
     fn failure_body_unchanged_without_refusal() {
         let b = failure_body(2, "boom", b"out");
         assert_eq!(b, "[TASK_FAILED] exit=2\nSTDERR:\nboom\nSTDOUT:\nout");
+    }
+}
+
+#[cfg(test)]
+mod timeout_tests {
+    use super::DagExecutor;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn hung_child_is_killed_at_deadline() {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg("sleep 30");
+        let t = Instant::now();
+        let r = DagExecutor::run_command_with_timeout(cmd, Duration::from_millis(300));
+        assert!(t.elapsed() < Duration::from_secs(3));
+        assert_eq!(r.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn fast_child_output_is_captured() {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg("echo hi");
+        let o = DagExecutor::run_command_with_timeout(cmd, Duration::from_secs(5)).unwrap();
+        assert!(o.status.success());
+        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "hi");
     }
 }
