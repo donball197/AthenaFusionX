@@ -6,40 +6,7 @@ use crate::cortical::halt_claims::{
     is_grounding_skip_token, is_ident, word_present, SKIP,
 };
 
-pub(crate) fn strip_read_bodies_for_markers(evidence: &str) -> String {
-    let mut out = String::with_capacity(evidence.len());
-    let mut in_read_body = false;
-    for line in evidence.lines() {
-        let t = line.trim_start();
-        if in_read_body {
-            if t.starts_with("[PROPOSITION]")
-                || t.starts_with("[CONTENT TRUNCATED")
-                || t.starts_with("[READ_OK]")
-                || t.starts_with("[READ_CHUNK_OK]")
-                || t.starts_with("[WRITE_OK]")
-                || t.starts_with("[WRITE_NOOP]")
-                || t.starts_with("[WRITE_ACCEPTED]")
-                || t.starts_with("[CMD_OK]")
-                || t.starts_with("[HALT]")
-                || t.starts_with("[HALT_REJECTED")
-                || t.starts_with("[DAG LINEAGE")
-                || t.starts_with("[AUTO_VERIFY_READ]")
-                || t.starts_with("[NODE PHASE]")
-            {
-                in_read_body = false;
-            } else {
-                continue;
-            }
-        }
-        if t.starts_with("FULL FILE CONTENT:") || t == "CONTENT:" {
-            in_read_body = true;
-            continue;
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-    out
-}
+pub(crate) use crate::evidence_ledger::strip_read_bodies_for_markers;
 
 
 /// Count real strategy-violation observations, ignoring text quoted inside
@@ -340,83 +307,25 @@ pub(super) fn critic_veto_demands_halt(evidence: &str) -> bool {
 }
 
 pub(crate) fn critic_vetoed_halt_reasoning_only(evidence: &str) -> bool {
-    let cleaned = strip_read_bodies_for_markers(evidence);
-    let last_write = ["[WRITE_OK]", "[PATCH_FUNCTION_OK]", "[DIFF_PATCH_OK]", "[REPLACE_LINES_OK]"]
-        .iter()
-        .filter_map(|m| cleaned.rfind(m))
-        .max();
-    let Some(w) = last_write else {
-        return false;
-    };
-    let Some(v) = cleaned.rfind("[CRITIC_VETO]") else {
-        return false;
-    };
-    if v <= w {
-        return false;
+    let f = crate::evidence_ledger::EvidenceLedger::from_evidence(evidence).facts(None);
+    match (f.last_standard_mutation, f.last_critic_veto) {
+        (Some(w), Some(v)) => v > w && f.last_critic_veto_halt_only,
+        _ => false,
     }
-    let veto_line = cleaned[v..].lines().next().unwrap_or("").to_ascii_lowercase().replace('`', "");
-    let targets_halt = veto_line.contains("proposed action is a halt")
-        || veto_line.contains("proposed halt is vetoed")
-        || veto_line.contains("halt reasoning")
-        || veto_line.contains("proposal is a halt")
-        || veto_line.contains("halt blocked by verification barrier");
-    let rejects_artifact_or_requests_edit = veto_line.contains("write_file")
-        || veto_line.contains("diff_patch")
-        || veto_line.contains("replace_lines")
-        || veto_line.contains("missing section")
-        || veto_line.contains("incomplete report")
-        || veto_line.contains("content consistency gate")
-        || veto_line.contains("path grounding check")
-        || veto_line.contains("semantic report support");
-    targets_halt && !rejects_artifact_or_requests_edit
 }
 
 pub(super) fn artifact_vetoed_after_last_write(evidence: &str) -> bool {
-    if critic_vetoed_halt_reasoning_only(evidence) {
-        return false;
-    }
-    let cleaned = strip_read_bodies_for_markers(evidence);
-    let last_write = ["[WRITE_OK]", "[DIFF_PATCH_OK]", "[REPLACE_LINES_OK]", "[PATCH_FUNCTION_OK]"]
-        .iter()
-        .filter_map(|m| cleaned.rfind(m))
-        .max();
-    let last_reject = [
-        "[CRITIC_VETO]",
-        "[HALT_REJECTED]",
-        "[HALT_REJECTED_SUMMARY_MISMATCH]",
-    ]
-    .iter()
-    .filter_map(|m| cleaned.rfind(m))
-    .max();
-    match (last_write, last_reject) {
-        (Some(w), Some(r)) => r > w,
-        _ => false,
-    }
+    crate::evidence_ledger::EvidenceLedger::from_evidence(evidence)
+        .facts(None)
+        .rejected_after_last_write
 }
 
 /// True while the artifact has been written fewer than 3 times, bounding
 /// the critic-driven rewrite loop.
 pub(super) fn artifact_rewrite_available(evidence: &str, target: &str) -> bool {
-    if target.is_empty() {
-        return false;
-    }
-    let mut writes = 0usize;
-    let mut awaiting = true;
-    for l in strip_read_bodies_for_markers(evidence).lines() {
-        let t = l.trim_start();
-        if t.starts_with("[CRITIC_VETO]")
-            || t.starts_with("[HALT_REJECTED")
-            || t.starts_with("[WRITE_CONFORMANCE_FAILED]")
-        {
-            awaiting = true;
-        } else if t.starts_with("[WRITE_OK]") && t.contains(target) {
-            if awaiting {
-                writes += 1;
-                awaiting = false;
-            }
-        }
-    }
-    writes < 3
+    crate::evidence_ledger::EvidenceLedger::from_evidence(evidence)
+        .facts(Some(target))
+        .rewrite_available
 }
 
 pub(super) fn rejection_requests_more_evidence(evidence: &str) -> bool {
@@ -1986,5 +1895,154 @@ mod summary_mismatch_tests {
         assert!(artifact_rewrite_available(ev, "r.md"));
         let ev2 = format!("{ev}[WRITE_OK] r.md\n");
         assert!(!artifact_vetoed_after_last_write(&ev2));
+    }
+}
+
+#[cfg(test)]
+mod ledger_differential_tests {
+    use super::*;
+
+    fn critic_vetoed_halt_reasoning_only_legacy(evidence: &str) -> bool {
+        let cleaned = strip_read_bodies_for_markers(evidence);
+        let last_write = ["[WRITE_OK]", "[PATCH_FUNCTION_OK]", "[DIFF_PATCH_OK]", "[REPLACE_LINES_OK]"]
+            .iter()
+            .filter_map(|m| cleaned.rfind(m))
+            .max();
+        let Some(w) = last_write else { return false; };
+        let Some(v) = cleaned.rfind("[CRITIC_VETO]") else { return false; };
+        if v <= w { return false; }
+        let veto_line = cleaned[v..].lines().next().unwrap_or("").to_ascii_lowercase().replace('`', "");
+        let targets_halt = veto_line.contains("proposed action is a halt")
+            || veto_line.contains("proposed halt is vetoed")
+            || veto_line.contains("halt reasoning")
+            || veto_line.contains("proposal is a halt")
+            || veto_line.contains("halt blocked by verification barrier");
+        let rejects_artifact_or_requests_edit = veto_line.contains("write_file")
+            || veto_line.contains("diff_patch")
+            || veto_line.contains("replace_lines")
+            || veto_line.contains("missing section")
+            || veto_line.contains("incomplete report")
+            || veto_line.contains("content consistency gate")
+            || veto_line.contains("path grounding check")
+            || veto_line.contains("semantic report support");
+        targets_halt && !rejects_artifact_or_requests_edit
+    }
+
+    fn artifact_vetoed_after_last_write_legacy(evidence: &str) -> bool {
+        if critic_vetoed_halt_reasoning_only_legacy(evidence) {
+            return false;
+        }
+        let cleaned = strip_read_bodies_for_markers(evidence);
+        let last_write = ["[WRITE_OK]", "[DIFF_PATCH_OK]", "[REPLACE_LINES_OK]", "[PATCH_FUNCTION_OK]"]
+            .iter()
+            .filter_map(|m| cleaned.rfind(m))
+            .max();
+        let last_reject = [
+            "[CRITIC_VETO]",
+            "[HALT_REJECTED]",
+            "[HALT_REJECTED_SUMMARY_MISMATCH]",
+        ]
+        .iter()
+        .filter_map(|m| cleaned.rfind(m))
+        .max();
+        match (last_write, last_reject) {
+            (Some(w), Some(r)) => r > w,
+            _ => false,
+        }
+    }
+
+    fn artifact_rewrite_available_legacy(evidence: &str, target: &str) -> bool {
+        if target.is_empty() {
+            return false;
+        }
+        let mut writes = 0usize;
+        let mut awaiting = true;
+        for l in strip_read_bodies_for_markers(evidence).lines() {
+            let t = l.trim_start();
+            if t.starts_with("[CRITIC_VETO]")
+                || t.starts_with("[HALT_REJECTED")
+                || t.starts_with("[WRITE_CONFORMANCE_FAILED]")
+            {
+                awaiting = true;
+            } else if t.starts_with("[WRITE_OK]") && t.contains(target) {
+                if awaiting {
+                    writes += 1;
+                    awaiting = false;
+                }
+            }
+        }
+        writes < 3
+    }
+
+    #[test]
+    fn artifact_vetoed_and_halt_only_match_legacy_across_edge_cases() {
+        let cases = [
+            "",
+            "[WRITE_OK] r.md\n",
+            "[WRITE_OK] r.md\n[CRITIC_VETO] missing section\n",
+            "[WRITE_OK] r.md\n[CRITIC_VETO] Proposed action is a HALT; halt reasoning insufficient\n",
+            "[WRITE_OK] r.md\n[HALT_REJECTED] bad\n[CRITIC_VETO] Proposed action is a HALT; halt reasoning insufficient\n",
+            "[WRITE_OK] r.md\n[HALT_REJECTED] Mission verification failed\n",
+            "[WRITE_OK] r.md\n[HALT_REJECTED_SUMMARY_MISMATCH] summary diverges\n",
+            "[WRITE_OK] r.md\n[HALT_REJECTED_REPORT] thin findings\n",
+            "[WRITE_OK] r.md\n[HALT_REJECTED_SYMBOLS] missing symbol\n",
+            "[WRITE_OK] r.md\n[HALT_REJECTED_VERIFY_READ] read back\n",
+            "[WRITE_OK] r.md\n[CRITIC_VETO] bad\n[WRITE_OK] r.md\n",
+            "[READ_OK] x.rs\nFULL FILE CONTENT:\n[CRITIC_VETO] inside file\n[WRITE_OK] r.md\n",
+            "[ATOMIC_PATCH_OK] Successfully patched 2 files: [\"a.rs\", \"b.rs\"]\n[HALT_REJECTED] fail\n",
+            "[PATCH_IDEMPOTENT_OK] a.rs:f\n[HALT_REJECTED] fail\n",
+            "[WRITE_NOOP] r.md -- content identical to existing file\n[CRITIC_VETO] bad\n",
+            "[DIFF_PATCH_OK] Applied changes to a.rs\n[HALT_REJECTED] fail\n",
+            "[REPLACE_LINES_OK] Replaced lines 1-3 in a.rs\n[CRITIC_VETO] bad\n",
+            "[PATCH_FUNCTION_OK] a.rs:f\n[HALT_REJECTED_SUMMARY_MISMATCH] mismatch\n",
+        ];
+        for ev in cases {
+            assert_eq!(
+                critic_vetoed_halt_reasoning_only(ev),
+                critic_vetoed_halt_reasoning_only_legacy(ev),
+                "halt_only mismatch on:\n{ev}"
+            );
+            assert_eq!(
+                artifact_vetoed_after_last_write(ev),
+                artifact_vetoed_after_last_write_legacy(ev),
+                "artifact_vetoed mismatch on:\n{ev}"
+            );
+        }
+    }
+
+    #[test]
+    fn diff_patch_after_read_now_recognized_by_recovery_gates() {
+        let ev = "[READ_OK] a.rs\nFULL FILE CONTENT:\nfn x(){}\n[DIFF_PATCH_OK] Applied changes to a.rs\n[HALT_REJECTED] fail\n";
+        assert!(artifact_vetoed_after_last_write(ev));
+        assert!(artifact_vetoed_after_last_write_legacy(ev));
+    }
+
+    #[test]
+    fn artifact_rewrite_available_matches_legacy_on_paths_and_rejections() {
+        let cases = [
+            ("", "r.md"),
+            ("[WRITE_OK] r.md\n", ""),
+            ("[WRITE_OK] r.md\n[CRITIC_VETO] x\n[WRITE_OK] r.md\n[HALT_REJECTED] y\n[WRITE_OK] r.md\n", "r.md"),
+            ("[WRITE_OK] r.md\n[WRITE_OK] r.md\n[WRITE_OK] r.md\n", "r.md"),
+            ("[WRITE_OK] r.md\n[WRITE_CONFORMANCE_FAILED] x\n[WRITE_OK] r.md\n[CRITIC_VETO] y\n[WRITE_OK] r.md\n", "r.md"),
+            ("[WRITE_OK] r.md\n[HALT_REJECTED_REPORT] x\n[WRITE_OK] r.md\n[HALT_REJECTED_SYMBOLS] y\n[WRITE_OK] r.md\n", "r.md"),
+            ("[WRITE_OK] /root/AthenaFusionX/r.md\n[CRITIC_VETO] x\n[WRITE_OK] ./r.md\n[HALT_REJECTED] y\n[WRITE_OK] r.md\n", "r.md"),
+            ("[WRITE_OK] Successfully synthesized and wrote report to r.md\n[CRITIC_VETO] x\n[WRITE_OK] r.md\n[CRITIC_VETO] y\n[WRITE_OK] r.md\n", "r.md"),
+            ("[PATCH_IDEMPOTENT_OK] r.md:f\n[CRITIC_VETO] x\n[PATCH_IDEMPOTENT_OK] r.md:f\n[CRITIC_VETO] y\n[PATCH_IDEMPOTENT_OK] r.md:f\n", "r.md"),
+        ];
+        for (ev, target) in cases {
+            assert_eq!(
+                artifact_rewrite_available(ev, target),
+                artifact_rewrite_available_legacy(ev, target),
+                "rewrite mismatch on target={target:?}, ev:\n{ev}"
+            );
+        }
+    }
+
+    #[test]
+    fn artifact_rewrite_available_fixes_unsafe_substring_path_match() {
+        let ev = "[WRITE_OK] final_report.md\n[CRITIC_VETO] x\n[WRITE_OK] final_report.md\n[CRITIC_VETO] y\n[WRITE_OK] final_report.md\n";
+        assert!(artifact_rewrite_available(ev, "report.md"));
+        assert!(!artifact_rewrite_available_legacy(ev, "report.md"));
     }
 }

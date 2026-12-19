@@ -15,6 +15,7 @@ pub mod distributed_scheduler;
 pub mod epistemic_engine;
 pub mod event_bus;
 pub mod evidence_markers;
+pub mod evidence_ledger;
 pub mod executor;
 pub mod fitness_evaluator;
 pub mod governance;
