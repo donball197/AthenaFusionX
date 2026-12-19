@@ -936,14 +936,7 @@ impl CorticalLoop {
                     .required_artifact_paths
                     .iter()
                     .all(|a| std::path::Path::new(&a.path).is_file())
-                    || match session
-                        .local_evidence
-                        .rfind("[HALT_REJECTED")
-                        .max(session.local_evidence.rfind("[CRITIC_VETO]"))
-                    {
-                        Some(pos) => !session.local_evidence[pos..].contains("[WRITE_OK]"),
-                        None => false,
-                    }))
+                    || rejection_without_later_write(&session.local_evidence)))
             && !rejection_requests_more_evidence(&session.local_evidence)
             && session
                 .coverage
@@ -2181,10 +2174,7 @@ impl CorticalLoop {
             // duplicate that anti-loop then vetoed. Each cycle now runs
             // one more command before re-attempting the halt, so
             // successive reports carry progressively more evidence.
-            && match (
-                session.local_evidence.rfind("[HALT_REJECTED"),
-                session.local_evidence.rfind("[CMD_OK]"),
-            ) {
+            && match stripped_rfind_pair(&session.local_evidence, "[HALT_REJECTED", "[CMD_OK]") {
                 (Some(r), Some(o)) => o > r,
                 (Some(_), None) => false,
                 _ => true,
@@ -3959,6 +3949,7 @@ impl CorticalLoop {
         let after_write = &stripped_m[last_write..];
         let rej_pos = [
             after_write.rfind("[HALT_REJECTED]"),
+            after_write.rfind("[HALT_REJECTED_SUMMARY_MISMATCH]"),
             after_write.rfind("[CRITIC_VETO]"),
         ]
         .into_iter()
@@ -4183,5 +4174,45 @@ mod fallback_decision_tests {
     #[test]
     fn persistent_contract_defect_eventually_falls_back() {
         assert!(f(false, false, true, 3, false));
+    }
+}
+
+/// True if the latest halt rejection / critic veto has no `[WRITE_OK]` after it.
+/// Operates on evidence with read-file bodies stripped, so file contents that
+/// quote marker literals cannot fake a rejection or a write.
+fn rejection_without_later_write(evidence: &str) -> bool {
+    let st = strip_read_bodies_for_markers(evidence);
+    match st.rfind("[HALT_REJECTED").max(st.rfind("[CRITIC_VETO]")) {
+        Some(pos) => !st[pos..].contains("[WRITE_OK]"),
+        None => false,
+    }
+}
+
+fn stripped_rfind_pair(evidence: &str, a: &str, b: &str) -> (Option<usize>, Option<usize>) {
+    let st = strip_read_bodies_for_markers(evidence);
+    (st.rfind(a), st.rfind(b))
+}
+
+#[cfg(test)]
+mod marker_site_tests {
+    use super::*;
+
+    #[test]
+    fn summary_mismatch_counts_as_rejection_without_write() {
+        let ev = "[WRITE_OK] r.md\n[HALT_REJECTED_SUMMARY_MISMATCH] x\n";
+        assert!(rejection_without_later_write(ev));
+        let ev2 = format!("{ev}[WRITE_OK] r.md\n");
+        assert!(!rejection_without_later_write(&ev2));
+    }
+
+    #[test]
+    fn no_rejection_means_not_blocked() {
+        assert!(!rejection_without_later_write("[WRITE_OK] r.md\n"));
+    }
+
+    #[test]
+    fn rfind_pair_finds_both() {
+        let (a, b) = stripped_rfind_pair("[HALT_REJECTED] x\n[CMD_OK] y\n", "[HALT_REJECTED", "[CMD_OK]");
+        assert!(a.is_some() && b.is_some() && b > a);
     }
 }
