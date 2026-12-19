@@ -22,6 +22,27 @@ fn failure_body(code: i32, stderr: &str, stdout: &[u8]) -> String {
     )
 }
 
+/// Linux limits a single argv string to 128 KiB (MAX_ARG_STRLEN). Parent evidence is
+/// passed to the minion inside one argument, so each parent is capped (char-safe,
+/// head + tail) to keep the prompt under that limit.
+const PARENT_HEAD: usize = 12_000;
+const PARENT_TAIL: usize = 12_000;
+
+fn cap_parent_evidence(ev: &str) -> String {
+    let total = ev.chars().count();
+    if total <= PARENT_HEAD + PARENT_TAIL {
+        return ev.to_string();
+    }
+    let head: String = ev.chars().take(PARENT_HEAD).collect();
+    let tail: String = ev.chars().skip(total - PARENT_TAIL).collect();
+    format!(
+        "{}\n...[parent evidence truncated: {} chars omitted]...\n{}",
+        head,
+        total - PARENT_HEAD - PARENT_TAIL,
+        tail
+    )
+}
+
 pub struct DagExecutor {
     pub manager: DagManager,
 }
@@ -276,7 +297,8 @@ impl DagExecutor {
                     if !dep_node.result_evidence.is_empty() {
                         parent_evidence.push_str(&format!(
                             "--- [EVIDENCE FROM PREVIOUS STEP: {}] ---\n{}\n\n",
-                            dep, dep_node.result_evidence
+                            dep,
+                            cap_parent_evidence(&dep_node.result_evidence)
                         ));
                     }
                 }
@@ -432,5 +454,26 @@ mod timeout_tests {
         let o = DagExecutor::run_command_with_timeout(cmd, Duration::from_secs(5)).unwrap();
         assert!(o.status.success());
         assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "hi");
+    }
+}
+
+#[cfg(test)]
+mod parent_cap_tests {
+    use super::{cap_parent_evidence, PARENT_HEAD, PARENT_TAIL};
+
+    #[test]
+    fn small_evidence_unchanged() {
+        assert_eq!(cap_parent_evidence("ok"), "ok");
+    }
+
+    #[test]
+    fn large_evidence_keeps_both_ends() {
+        let ev = format!("HEAD{}TAIL", "x".repeat(500_000));
+        let out = cap_parent_evidence(&ev);
+        assert!(out.starts_with("HEAD"));
+        assert!(out.ends_with("TAIL"));
+        assert!(out.contains("truncated"));
+        assert!(out.len() < 131_072);
+        assert!(out.chars().count() <= PARENT_HEAD + PARENT_TAIL + 100);
     }
 }
