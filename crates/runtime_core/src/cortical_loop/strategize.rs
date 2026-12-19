@@ -2320,9 +2320,10 @@ impl CorticalLoop {
         // loop on prose-only (unparseable) proposals until PARSE_LOOP kills the node.
         // Regenerate the whole file via the coder path with the latest failure and the
         // current file as feedback. Bounded to 3 per node.
-        let coder_recovery_count = strip_read_bodies_for_markers(&session.local_evidence)
-            .matches("[CODER_RECOVERY]")
-            .count();
+        let coder_recovery_count =
+            crate::evidence_ledger::EvidenceLedger::from_evidence(&session.local_evidence)
+                .facts(None)
+                .coder_recovery_count;
         let mut used_coder_recovery = false;
         let deadlock_trigger = deadlock_coder_target.is_some();
         if ((actions.is_empty() && consecutive_parse_faults(&session.local_evidence) >= 2)

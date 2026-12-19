@@ -1379,3 +1379,20 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod coder_recovery_swap_tests {
+    use super::*;
+
+    #[test]
+    fn coder_recovery_matches_line_start_count() {
+        let ev = "[WRITE_OK] a.py\n[CODER_RECOVERY] x\n  [CODER_RECOVERY] y\n";
+        let old = strip_read_bodies_for_markers(ev)
+            .lines()
+            .filter(|l| l.trim_start().starts_with("[CODER_RECOVERY]"))
+            .count();
+        let new = EvidenceLedger::from_evidence(ev).facts(None).coder_recovery_count;
+        assert_eq!(old, 2);
+        assert_eq!(old, new);
+    }
+}
