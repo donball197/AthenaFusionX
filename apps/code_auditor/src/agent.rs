@@ -127,21 +127,11 @@ Do NOT wrap the final JSON array in markdown formatting like ```json.",
                 ..Default::default()
             };
 
-            debug!(
-                "Orchestrator audit attempt {}/{}",
-                attempt,
-                self.max_iterations
-            );
+            debug!("Orchestrator audit attempt {}/{}", attempt, self.max_iterations);
 
             let raw_response = self
                 .orchestrator
-                .run(
-                    current_prompt,
-                    ctx,
-                    &self.client,
-                    &self.api_key,
-                    None,
-                )
+                .run(current_prompt, ctx, &self.client, &self.api_key, None)
                 .await
                 .map_err(anyhow::Error::msg)
                 .context("Nexus Orchestrator audit execution failed")?;
@@ -166,8 +156,7 @@ Do NOT wrap the final JSON array in markdown formatting like ```json.",
 
                     // Bound the feedback size so repeated retries cannot
                     // grow the prompt without limit.
-                    let previous_response: String =
-                        raw_response.chars().take(4000).collect();
+                    let previous_response: String = raw_response.chars().take(4000).collect();
 
                     current_prompt = format!(
                         "{}\n\n\
@@ -177,9 +166,7 @@ Do NOT wrap the final JSON array in markdown formatting like ```json.",
                          Return ONLY a valid JSON array matching the \
                          required ReportedIssue schema.\n\
                          Previous response (truncated if necessary):\n{}",
-                        mission_prompt,
-                        error_message,
-                        previous_response
+                        mission_prompt, error_message, previous_response
                     );
                 }
             }

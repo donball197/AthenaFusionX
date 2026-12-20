@@ -11,8 +11,7 @@ fn evaluator_strategy_label(
     unresolved_pytest: bool,
     mutation_path: Option<&str>,
 ) -> String {
-    let is_read = evidence.contains("[READ_CHUNK_OK]")
-        || evidence.contains("[READ_OK]");
+    let is_read = evidence.contains("[READ_CHUNK_OK]") || evidence.contains("[READ_OK]");
     let is_search = evidence.contains("[SEARCH_CODE_OK]");
     let is_write = !is_read
         && [
@@ -29,8 +28,7 @@ fn evaluator_strategy_label(
         || graph_h_content.starts_with("search_code:")
         || unresolved_pytest;
     if is_halt_action && read_only {
-        "halt: deliver the complete read-only audit findings in the halt reasoning"
-            .to_string()
+        "halt: deliver the complete read-only audit findings in the halt reasoning".to_string()
     } else if !is_halt_action
         && is_read
         && (graph_h_content.starts_with("read_file:") || unresolved_pytest)
@@ -41,12 +39,10 @@ fn evaluator_strategy_label(
         "search_code: verify contract or diagnostic source search targets".to_string()
     } else if !is_halt_action && is_write && is_recon_hyp {
         match mutation_path.map(str::trim).filter(|p| !p.is_empty()) {
-            Some(p) => format!(
-                "write_file / patch deliverable: write or update {}",
-                p
-            ),
-            None => "write_file / patch deliverable: write or update the target deliverable"
-                .to_string(),
+            Some(p) => format!("write_file / patch deliverable: write or update {}", p),
+            None => {
+                "write_file / patch deliverable: write or update the target deliverable".to_string()
+            }
         }
     } else {
         graph_h_content.to_string()
@@ -56,10 +52,7 @@ fn evaluator_strategy_label(
 fn truncate_action_for_evaluator(action: &str, max_chars: usize) -> String {
     let mut iter = action.char_indices();
     if let Some((byte_end, _)) = iter.nth(max_chars) {
-        format!(
-            "{}\n[... ACTION PAYLOAD ELIDED FOR EVALUATOR ...]",
-            &action[..byte_end]
-        )
+        format!("{}\n[... ACTION PAYLOAD ELIDED FOR EVALUATOR ...]", &action[..byte_end])
     } else {
         action.to_string()
     }
@@ -75,22 +68,18 @@ fn apply_error_fallback(
     let conformance_failed = current_evidence_has_conformance_failure(evidence);
     let has_compile = evidence.contains("[COMPILE_OK]") && !conformance_failed;
     let has_patch = evidence.contains("[PATCH_FUNCTION_OK]") && !conformance_failed;
-    let has_recon = [
-        "[READ_CHUNK_OK]",
-        "[READ_OK]",
-        "[READ_FUNCTION_OK]",
-        "[SEARCH_CODE_OK]",
-    ]
-    .iter()
-    .any(|m| evidence.contains(m));
+    let has_recon = ["[READ_CHUNK_OK]", "[READ_OK]", "[READ_FUNCTION_OK]", "[SEARCH_CODE_OK]"]
+        .iter()
+        .any(|m| evidence.contains(m));
 
     let (tag, mod_val, maybe_eval) = if has_compile {
         (
             "eval_err_fallback:compile",
             0.35,
             Some(CriticResponse {
-                critique: "Deterministic physical compiler check passed; evaluator fallback applied."
-                    .to_string(),
+                critique:
+                    "Deterministic physical compiler check passed; evaluator fallback applied."
+                        .to_string(),
                 confidence_modifier: 0.35,
                 approved: true,
             }),
@@ -137,6 +126,22 @@ fn apply_error_fallback(
     (tag, mod_val)
 }
 
+pub(crate) fn deterministic_checks_pass(
+    has_required_artifacts: bool,
+    det_artifacts_verified: bool,
+    contract_satisfied: bool,
+    physical_ready: bool,
+    compile_remediation_resolved: bool,
+    has_unread_gap: bool,
+) -> bool {
+    let contract_ok = contract_satisfied || physical_ready;
+    if has_required_artifacts {
+        det_artifacts_verified && contract_ok
+    } else {
+        contract_ok && compile_remediation_resolved && !has_unread_gap
+    }
+}
+
 impl CorticalLoop {
     pub(super) async fn handle_evaluate(
         &mut self,
@@ -163,9 +168,14 @@ impl CorticalLoop {
         // The Cortex force-pins `halt` for read-only audits once coverage is complete,
         // but the graph hypothesis still reads `read_file:...`. Judge the halt against
         // what it was actually asked to do.
-        let graph_h_content = session.graph.content_of(h_id);
-        let unresolved_pytest = super::strategize::
-            unresolved_pytest_conformance_failure(&session.local_evidence);
+        let graph_h_content = session
+            .active_strategy
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| session.graph.content_of(h_id));
+        let unresolved_pytest =
+            super::strategize::unresolved_pytest_conformance_failure(&session.local_evidence);
         let h_content = evaluator_strategy_label(
             &graph_h_content,
             &evidence,
@@ -197,7 +207,8 @@ impl CorticalLoop {
         // Append the recent success-marker lines from the session. Every other
         // turn keeps the strict current-turn-only boundary above.
         let eval_evidence_context = if is_halt_action {
-            let support = crate::halt_support::success_marker_lines(&session.local_evidence, 6);
+            let n = session.contract.required_artifact_paths.len().saturating_mul(3).max(6);
+            let support = crate::halt_support::success_marker_lines(&session.local_evidence, n);
             if support.is_empty() {
                 eval_evidence_context
             } else {
@@ -224,8 +235,7 @@ impl CorticalLoop {
 
                 let typed_max_rel =
                     typed_evidence.iter().map(|r| r.reliability).fold(0.0_f32, f32::max);
-                let (tag, mod_val) =
-                    apply_error_fallback(session, &evidence, typed_max_rel, h_id);
+                let (tag, mod_val) = apply_error_fallback(session, &evidence, typed_max_rel, h_id);
                 let after =
                     session.graph.nodes.get(&h_id).map(|n| n.belief_score).unwrap_or(belief);
                 append_eval_journal(
@@ -241,11 +251,9 @@ impl CorticalLoop {
             }
             Ok(eval) => {
                 if is_halt_action
-                    && crate::cortical::util::strip_read_bodies_for_markers(
-                        &session.local_evidence,
-                    )
-                    .lines()
-                    .any(|line| line.starts_with("[WRITE_CONFORMANCE_FAILED]"))
+                    && crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
+                        .lines()
+                        .any(|line| line.starts_with("[WRITE_CONFORMANCE_FAILED]"))
                 {
                     self.log(
                         "\x1b[1;33m>> [CORTEX] HALT rejected: unresolved Python write-conformance failure.\x1b[0m"
@@ -351,8 +359,7 @@ impl CorticalLoop {
                 {
                     eval.confidence_modifier = 0.0;
                 }
-                let is_read_or_search_only =
-                    is_read_or_search_only_evidence(&evidence);
+                let is_read_or_search_only = is_read_or_search_only_evidence(&evidence);
                 if is_read_or_search_only
                     && session.contract.is_mutation_task
                     && eval.confidence_modifier > 0.15
@@ -776,25 +783,19 @@ impl CorticalLoop {
                         evidence, sanitized_history
                     );
                     for p in &session.contract.required_artifact_paths {
-                        let is_doc =
-                            p.path.ends_with(".md") || p.path.ends_with(".txt");
+                        let is_doc = p.path.ends_with(".md") || p.path.ends_with(".txt");
                         if !is_doc {
                             continue;
                         }
-                        let Ok(raw_body) = std::fs::read_to_string(&p.path)
-                        else {
+                        let Ok(raw_body) = std::fs::read_to_string(&p.path) else {
                             continue;
                         };
-                        let mut defs =
-                            super::write_gate::deliverable_contract_defects(
-                                &session.contract.objective,
-                                &raw_body,
-                            );
+                        let mut defs = super::write_gate::deliverable_contract_defects(
+                            &session.contract.objective,
+                            &raw_body,
+                        );
                         let (fence, ending, tiny) =
-                            super::write_gate::deliverable_truncation_flags(
-                                &raw_body,
-                                true,
-                            );
+                            super::write_gate::deliverable_truncation_flags(&raw_body, true);
                         if fence {
                             defs.push("unclosed ``` fence".into());
                         }
@@ -811,13 +812,8 @@ impl CorticalLoop {
 `{}` invalid: {}\x1b[0m",
                                 p.path, msg
                             ));
-                            if let Some(pos) =
-                                session.local_evidence.rfind(evidence.as_str())
-                            {
-                                session.local_evidence.replace_range(
-                                    pos..pos + evidence.len(),
-                                    "",
-                                );
+                            if let Some(pos) = session.local_evidence.rfind(evidence.as_str()) {
+                                session.local_evidence.replace_range(pos..pos + evidence.len(), "");
                             }
                             session.local_evidence.push_str(&format!(
                                 "\n[HALT_REJECTED] Deliverable `{}` fails \
@@ -884,7 +880,10 @@ verification: {}. Rewrite the complete artifact before halting.\n",
                                 }
                             };
                             if meta.file_type().is_symlink() {
-                                errs.push(format!("`{}` is a symlink (regular file required)", p.path));
+                                errs.push(format!(
+                                    "`{}` is a symlink (regular file required)",
+                                    p.path
+                                ));
                                 continue;
                             }
                             if !meta.is_file() {
@@ -909,7 +908,9 @@ verification: {}. Rewrite the complete artifact before halting.\n",
                                     &raw_body,
                                 );
                                 let (fence, ending, tiny) =
-                                    super::write_gate::deliverable_truncation_flags(&raw_body, true);
+                                    super::write_gate::deliverable_truncation_flags(
+                                        &raw_body, true,
+                                    );
                                 if fence {
                                     defs.push("unclosed ``` fence".into());
                                 }
@@ -942,6 +943,14 @@ verification: {}. Rewrite the complete artifact before halting.\n",
                         }
                         (errs.is_empty(), errs)
                     };
+                    let det_checks_passed = deterministic_checks_pass(
+                        !session.contract.required_artifact_paths.is_empty(),
+                        det_artifacts_verified,
+                        deterministic_contract_satisfied,
+                        physical_completion_ready,
+                        term_gate.compile_remediation_resolved,
+                        term_gate.has_unread_gap,
+                    );
 
                     if !det_defects.is_empty() {
                         let msg = det_defects.join(" | ");
@@ -975,12 +984,11 @@ verification: {}. Rewrite the complete artifact before halting.\n",
                     )
                     .await
                     .map(|mut r| {
-                        // True only when required artifacts existed as regular non-empty files
-                        // and passed all deterministic Rust checks above.
-                        r.deterministic_checks_passed = det_artifacts_verified;
+                        // Artifact contracts require all deliverables verified on disk;
+                        // non-artifact contracts require contract + clean gates.
+                        r.deterministic_checks_passed = det_checks_passed;
                         r
-                    })
-                    {
+                    }) {
                         Ok(report)
                             if report.goal_satisfied
                                 && report.model_review_passed
@@ -1069,7 +1077,10 @@ verification: {}. Rewrite the complete artifact before halting.\n",
                             }
 
                             let conf_note = if report.evidence_confidence < 0.75 {
-                                format!("confidence={:.2} < 0.75 required", report.evidence_confidence)
+                                format!(
+                                    "confidence={:.2} < 0.75 required",
+                                    report.evidence_confidence
+                                )
                             } else {
                                 format!("confidence={:.2}", report.evidence_confidence)
                             };
@@ -1174,7 +1185,8 @@ verification: {}. Rewrite the complete artifact before halting.\n",
                         // cannot be interpreted as a second command.
                         let revert_res = crate::revert::revert_mutation_path(path);
                         let revert_ok = revert_res.is_ok();
-                        let rev_label = if revert_ok { "revert:eval_ok" } else { "revert:eval_failed" };
+                        let rev_label =
+                            if revert_ok { "revert:eval_ok" } else { "revert:eval_failed" };
                         let rev_detail = match &revert_res {
                             Ok(()) => format!("reverted {path}"),
                             Err(e) => format!("revert failed for {path}: {e}"),
@@ -1191,7 +1203,10 @@ verification: {}. Rewrite the complete artifact before halting.\n",
                                 ),
                             )
                         {
-                            self.log(format!("\x1b[1;31m>> [JOURNAL_PERSIST_FAILED] {}: {}\x1b[0m", rev_label, err));
+                            self.log(format!(
+                                "\x1b[1;31m>> [JOURNAL_PERSIST_FAILED] {}: {}\x1b[0m",
+                                rev_label, err
+                            ));
                             session.local_evidence.push_str(&format!(
                                 "[JOURNAL_PERSIST_FAILED] {}: {}\n",
                                 rev_label, err
@@ -1217,8 +1232,7 @@ verification: {}. Rewrite the complete artifact before halting.\n",
                 }
 
                 // Generic harness: unresolved conformance must not leave high belief.
-                if has_unresolved_conformance_failure(&session.local_evidence)
-                {
+                if has_unresolved_conformance_failure(&session.local_evidence) {
                     if let Some(n) = session.graph.nodes.get_mut(&h_id) {
                         if n.belief_score > 0.45 {
                             n.belief_score = 0.45;
@@ -1307,32 +1321,13 @@ fn current_evidence_has_conformance_failure(evidence: &str) -> bool {
     }
     let clean = crate::cortical::util::strip_read_bodies_for_markers(evidence);
     evidence_has_line_marker(&clean, "[WRITE_CONFORMANCE_FAILED]")
-        || evidence_has_line_marker(
-            &clean,
-            ">> [WRITE CONFORMANCE] [WRITE_CONFORMANCE_FAILED]",
-        )
+        || evidence_has_line_marker(&clean, ">> [WRITE CONFORMANCE] [WRITE_CONFORMANCE_FAILED]")
 }
 
 fn has_unresolved_conformance_failure(local_evidence: &str) -> bool {
-    let clean =
-        crate::cortical::util::strip_read_bodies_for_markers(local_evidence);
-    let mut last_fail: Option<usize> = None;
-    let mut last_pass: Option<usize> = None;
-    for (idx, line) in clean.lines().enumerate() {
-        let t = line.trim_start();
-        if t.starts_with("[WRITE_CONFORMANCE_FAILED]")
-            || t.starts_with(">> [WRITE CONFORMANCE] [WRITE_CONFORMANCE_FAILED]")
-        {
-            last_fail = Some(idx);
-        } else if t.starts_with("[CONFORMANCE_PASSED]") {
-            last_pass = Some(idx);
-        }
-    }
-    match (last_fail, last_pass) {
-        (Some(f), Some(p)) => f > p,
-        (Some(_), None) => true,
-        _ => false,
-    }
+    crate::evidence_ledger::EvidenceLedger::from_evidence(local_evidence)
+        .facts(None)
+        .conformance_currently_failed
 }
 
 #[cfg(test)]
@@ -1412,18 +1407,15 @@ mod evaluator_label_tests {
 
 #[cfg(test)]
 mod eval_err_fallback_patch_vs_compile_tests {
-    use super::apply_error_fallback;
+    use super::{apply_error_fallback, deterministic_checks_pass};
     use crate::cognition::epistemic_session::EpistemicSession;
     use crate::cognition_graph::NodeKind;
-    use crate::completion_engine::{
-        CompletionCondition as CC, SubgoalCompletionEngine,
-    };
+    use crate::completion_engine::{CompletionCondition as CC, SubgoalCompletionEngine};
 
     #[test]
     fn patch_only_fallback_stays_below_min_belief_on_halt() {
         let mut session = EpistemicSession::new("Patch src/lib.rs");
-        session.contract.conditions =
-            vec![CC::PatchMarkerAcquired, CC::MinBeliefScore(0.65)];
+        session.contract.conditions = vec![CC::PatchMarkerAcquired, CC::MinBeliefScore(0.65)];
         let h_id = session.graph.add_node(
             NodeKind::Hypothesis,
             "patch_function:src/lib.rs:foo",
@@ -1436,51 +1428,45 @@ mod eval_err_fallback_patch_vs_compile_tests {
             "[PATCH_FUNCTION_OK] src/lib.rs:foo\n",
             "Updated function 'foo' in src/lib.rs\n"
         );
-        let (tag, mod_val) =
-            apply_error_fallback(&mut session, patch_ev, 1.0, h_id);
+        let (tag, mod_val) = apply_error_fallback(&mut session, patch_ev, 1.0, h_id);
         assert_eq!(tag, "eval_err_fallback:patch_only");
         assert!(mod_val.abs() < 1e-6);
 
         let belief = session.graph.nodes[&h_id].belief_score;
         assert!(belief < 0.65, "belief={belief}");
-        assert!(!SubgoalCompletionEngine::evaluate(
-            &session.contract,
-            patch_ev,
-            belief,
-        ));
-        assert!(SubgoalCompletionEngine::evaluate(
-            &session.contract,
-            patch_ev,
-            0.7975,
-        ));
+        assert!(!SubgoalCompletionEngine::evaluate(&session.contract, patch_ev, belief,));
+        assert!(SubgoalCompletionEngine::evaluate(&session.contract, patch_ev, 0.7975,));
     }
 
     #[test]
     fn compile_ok_fallback_boosts_and_conformance_fail_blocks() {
         let mut session = EpistemicSession::new("Fix t.py");
-        let h_id = session.graph.add_node(
-            NodeKind::Hypothesis,
-            "patch_function:t.py:f",
-            0.50,
-            100,
-        );
+        let h_id = session.graph.add_node(NodeKind::Hypothesis, "patch_function:t.py:f", 0.50, 100);
         session.best_hypothesis_id = Some(h_id);
 
         let bad_ev = concat!(
             "[PATCH_FUNCTION_OK] t.py:f\n",
             "[WRITE_CONFORMANCE_FAILED] t.py: pytest failed\n"
         );
-        let (bad_tag, bad_mod) =
-            apply_error_fallback(&mut session, bad_ev, 1.0, h_id);
+        let (bad_tag, bad_mod) = apply_error_fallback(&mut session, bad_ev, 1.0, h_id);
         assert_eq!(bad_tag, "eval_err_fallback:unrecorded");
         assert!(bad_mod.abs() < 1e-6);
 
         let ok_ev = "[COMPILE_OK] Package(s) foo ok.\n";
-        let (ok_tag, ok_mod) =
-            apply_error_fallback(&mut session, ok_ev, 1.0, h_id);
+        let (ok_tag, ok_mod) = apply_error_fallback(&mut session, ok_ev, 1.0, h_id);
         assert_eq!(ok_tag, "eval_err_fallback:compile");
         assert!((ok_mod - 0.35).abs() < 1e-6);
         let belief = session.graph.nodes[&h_id].belief_score;
         assert!((belief - 0.7975).abs() < 1e-4, "belief={belief}");
+    }
+
+    #[test]
+    fn deterministic_checks_non_artifact_and_artifact_contracts() {
+        assert!(deterministic_checks_pass(false, false, true, false, true, false));
+        assert!(deterministic_checks_pass(false, false, false, true, true, false));
+        assert!(!deterministic_checks_pass(false, false, true, false, false, false));
+        assert!(!deterministic_checks_pass(false, false, true, false, true, true));
+        assert!(!deterministic_checks_pass(true, false, true, false, true, false));
+        assert!(deterministic_checks_pass(true, true, true, false, true, false));
     }
 }

@@ -134,10 +134,9 @@ impl CorticalLoop {
                     &detail,
                 ))
             {
-                session.local_evidence.push_str(&format!(
-                    "[JOURNAL_PERSIST_FAILED] {}: {}\n",
-                    label, err
-                ));
+                session
+                    .local_evidence
+                    .push_str(&format!("[JOURNAL_PERSIST_FAILED] {}: {}\n", label, err));
             }
         }
 
@@ -1408,11 +1407,17 @@ STDOUT:
 fn read_is_fresh(evidence: &str, path: &str) -> bool {
     let marker = format!("[READ_OK] {}", path);
     let Some(pos) = evidence.rfind(&marker) else { return false };
-    let tail = crate::cortical::util::strip_read_bodies_for_markers(&evidence[pos + marker.len()..]);
+    let tail =
+        crate::cortical::util::strip_read_bodies_for_markers(&evidence[pos + marker.len()..]);
     const MUT: [&str; 5] = [
-        "[WRITE_OK]", "[DIFF_PATCH_OK]", "[REPLACE_LINES_OK]",
-        "[PATCH_FUNCTION_OK]", "[ATOMIC_PATCH_OK]",
+        "[WRITE_OK]",
+        "[DIFF_PATCH_OK]",
+        "[REPLACE_LINES_OK]",
+        "[PATCH_FUNCTION_OK]",
+        "[ATOMIC_PATCH_OK]",
     ];
-    !tail.lines().map(str::trim_start)
+    !tail
+        .lines()
+        .map(str::trim_start)
         .any(|l| MUT.iter().any(|m| l.starts_with(m)) && l.contains(path))
 }

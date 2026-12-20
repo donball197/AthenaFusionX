@@ -120,7 +120,6 @@ impl GovernanceLog {
 pub static GOVERNANCE: LazyLock<Mutex<GovernanceLog>> =
     LazyLock::new(|| Mutex::new(GovernanceLog::init()));
 
-
 #[derive(Debug, Clone)]
 pub struct BoundaryRecordOutcome {
     pub governance_recorded: bool,
@@ -154,10 +153,7 @@ pub fn record_boundary_event(
         detail,
     );
     let journal_state = crate::journal::try_append_global_state(rec);
-    BoundaryRecordOutcome {
-        governance_recorded,
-        journal_state,
-    }
+    BoundaryRecordOutcome { governance_recorded, journal_state }
 }
 
 #[cfg(test)]
@@ -169,11 +165,17 @@ mod tests {
         let mut log = GovernanceLog::init();
         let genesis = log.root().to_string();
         assert_eq!(log.len(), 0);
-        log.record(AgentAction::Halt { _thought_process: None, reasoning: "step1".to_string() }, "test_actor");
+        log.record(
+            AgentAction::Halt { _thought_process: None, reasoning: "step1".to_string() },
+            "test_actor",
+        );
         let h1 = log.root().to_string();
         assert_ne!(h1, genesis);
         assert_eq!(log.len(), 1);
-        log.record(AgentAction::Halt { _thought_process: None, reasoning: "step2".to_string() }, "test_actor");
+        log.record(
+            AgentAction::Halt { _thought_process: None, reasoning: "step2".to_string() },
+            "test_actor",
+        );
         let h2 = log.root().to_string();
         assert_ne!(h2, h1);
         assert_eq!(log.len(), 2);

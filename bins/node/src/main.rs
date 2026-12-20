@@ -167,11 +167,7 @@ fn bridge_status_payload(
         ),
         Err(()) => (
             StatusCode::SERVICE_UNAVAILABLE,
-            BridgeStatusRes {
-                connected: false,
-                ping: false,
-                capabilities: None,
-            },
+            BridgeStatusRes { connected: false, ping: false, capabilities: None },
         ),
     }
 }
@@ -193,9 +189,7 @@ async fn auth_guard(
     req: Request<Body>,
     next: axum::middleware::Next,
 ) -> impl IntoResponse {
-    let hdr = req.headers().get("Authorization")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim);
+    let hdr = req.headers().get("Authorization").and_then(|v| v.to_str().ok()).map(str::trim);
     let tok = hdr.map(|h| h.strip_prefix("Bearer ").unwrap_or(h).trim());
     if matches!(
         tok,
@@ -305,34 +299,23 @@ fn translate_physical_action(
     use nexus_runtime_core::motor_cortex::MotorAction;
 
     let motor_action = match action {
-        AgentAction::ExecuteCommand { command, .. } =>
-            MotorAction::ExecuteCommand { command },
-        AgentAction::WriteFile { path, content, .. } =>
-            MotorAction::WriteFile { path, content },
-        AgentAction::ReadFile { path, .. } =>
-            MotorAction::ReadFile { path },
-        AgentAction::ReadFileChunk {
-            path, start_line, max_lines, ..
-        } => MotorAction::ReadFileChunk {
-            path, start_line, max_lines
-        },
-        AgentAction::SearchCode { path, query, .. } =>
-            MotorAction::SearchCode { path, query },
-        AgentAction::DiffPatch { path, search, replace, .. } =>
-            MotorAction::DiffPatch { path, search, replace },
-        AgentAction::PatchFunction {
-            path, function_name, new_body, ..
-        } => MotorAction::PatchFunction {
-            path, function_name, new_body
-        },
-        AgentAction::SearchMemory { query, .. } =>
-            MotorAction::SearchMemory { query },
-        AgentAction::Halt { reasoning, .. } =>
-            MotorAction::Halt { reasoning },
+        AgentAction::ExecuteCommand { command, .. } => MotorAction::ExecuteCommand { command },
+        AgentAction::WriteFile { path, content, .. } => MotorAction::WriteFile { path, content },
+        AgentAction::ReadFile { path, .. } => MotorAction::ReadFile { path },
+        AgentAction::ReadFileChunk { path, start_line, max_lines, .. } => {
+            MotorAction::ReadFileChunk { path, start_line, max_lines }
+        }
+        AgentAction::SearchCode { path, query, .. } => MotorAction::SearchCode { path, query },
+        AgentAction::DiffPatch { path, search, replace, .. } => {
+            MotorAction::DiffPatch { path, search, replace }
+        }
+        AgentAction::PatchFunction { path, function_name, new_body, .. } => {
+            MotorAction::PatchFunction { path, function_name, new_body }
+        }
+        AgentAction::SearchMemory { query, .. } => MotorAction::SearchMemory { query },
+        AgentAction::Halt { reasoning, .. } => MotorAction::Halt { reasoning },
         _ => {
-            return Err(
-                "AgentAction is not supported by the physical HTTP endpoint".to_string()
-            );
+            return Err("AgentAction is not supported by the physical HTTP endpoint".to_string());
         }
     };
 
@@ -350,9 +333,7 @@ mod physical_action_translation_tests {
 
     #[test]
     fn intentional_halt_remains_halt() {
-        let action = parse_action(
-            r#"{"type":"halt","reasoning":"intentional stop"}"#
-        );
+        let action = parse_action(r#"{"type":"halt","reasoning":"intentional stop"}"#);
 
         assert!(matches!(
             translate_physical_action(action),
@@ -363,18 +344,14 @@ mod physical_action_translation_tests {
 
     #[test]
     fn vmo_create_is_rejected_by_physical_endpoint() {
-        let action = parse_action(
-            r#"{"type":"vmo_create","size":4096}"#
-        );
+        let action = parse_action(r#"{"type":"vmo_create","size":4096}"#);
 
         assert!(translate_physical_action(action).is_err());
     }
 
     #[test]
     fn spawn_subagent_is_rejected_by_physical_endpoint() {
-        let action = parse_action(
-            r#"{"type":"spawn_subagent","instruction":"test"}"#
-        );
+        let action = parse_action(r#"{"type":"spawn_subagent","instruction":"test"}"#);
 
         assert!(translate_physical_action(action).is_err());
     }
@@ -382,17 +359,12 @@ mod physical_action_translation_tests {
     fn unsupported_physical_action_returns_422_before_executor_setup() {
         use axum::response::IntoResponse;
 
-        let runtime = tokio::runtime::Runtime::new()
-            .expect("test runtime must initialize");
+        let runtime = tokio::runtime::Runtime::new().expect("test runtime must initialize");
 
         runtime.block_on(async {
-            let action = parse_action(
-                r#"{"type":"vmo_create","size":4096}"#
-            );
+            let action = parse_action(r#"{"type":"vmo_create","size":4096}"#);
 
-            let response = execute_physical(axum::Json(action))
-                .await
-                .into_response();
+            let response = execute_physical(axum::Json(action)).await.into_response();
 
             assert_eq!(
                 response.status(),
@@ -400,15 +372,11 @@ mod physical_action_translation_tests {
                 "unsupported physical action must return HTTP 422"
             );
 
-            let body = axum::body::to_bytes(
-                response.into_body(),
-                usize::MAX,
-            )
-            .await
-            .expect("response body must be readable");
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("response body must be readable");
 
-            let body = String::from_utf8(body.to_vec())
-                .expect("response body must be UTF-8");
+            let body = String::from_utf8(body.to_vec()).expect("response body must be UTF-8");
 
             assert!(
                 body.contains("ACTION_TRANSLATION_REJECTED"),
@@ -440,23 +408,14 @@ async fn execute_physical(Json(action): Json<AgentAction>) -> impl IntoResponse 
     );
 
     // Mock up the substrate dependencies for the edge node
-    let palace = match nexus_substrate::memory::MemoryPalace::new(
-        ":memory:",
-    )
-    .await
-    {
+    let palace = match nexus_substrate::memory::MemoryPalace::new(":memory:").await {
         Ok(p) => Arc::new(p),
         Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("MEMORY_INIT_FAILED: {}", e),
-            )
+            return (StatusCode::INTERNAL_SERVER_ERROR, format!("MEMORY_INIT_FAILED: {}", e))
                 .into_response();
         }
     };
-    let memory = Arc::new(
-        nexus_runtime_core::memory_cortex::MemoryCortex::new(palace),
-    );
+    let memory = Arc::new(nexus_runtime_core::memory_cortex::MemoryCortex::new(palace));
     let vmo_state = Arc::new(Mutex::new(nexus_runtime_core::shared_state::VmoState::default()));
     let dist = Arc::new(nexus_runtime_core::distributed_scheduler::DistributedScheduler::new(
         Arc::new(nexus_runtime_core::cluster::ClusterMesh::new()),
@@ -496,11 +455,7 @@ async fn execute_physical(Json(action): Json<AgentAction>) -> impl IntoResponse 
 
     let gate = nexus_runtime_core::action_gate::ActionGate::new();
     if let Err(error) = gate.approve(&motor_cmd) {
-        return (
-            StatusCode::FORBIDDEN,
-            format!("ACTION_REJECTED: {}", error),
-        )
-            .into_response();
+        return (StatusCode::FORBIDDEN, format!("ACTION_REJECTED: {}", error)).into_response();
     }
 
     match executor.execute_motor_command(motor_cmd, memory, vmo_state, dist).await {
@@ -563,12 +518,7 @@ async fn bridge_inventory(State(state): State<Arc<NodeState>>) -> impl IntoRespo
 
 fn start_bridge_diagnostic() {
     let enabled = std::env::var("AFX_BRIDGE_CHECK")
-        .map(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes"
-            )
-        })
+        .map(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
         .unwrap_or(false);
 
     if !enabled {
@@ -590,10 +540,14 @@ fn start_bridge_diagnostic() {
                 tracing::info!("AthenaBridge diagnostic: authenticated PING and CAPS passed");
             }
             Ok(Err(_)) => {
-                tracing::warn!("AthenaBridge diagnostic failed; node HTTP service remains available");
+                tracing::warn!(
+                    "AthenaBridge diagnostic failed; node HTTP service remains available"
+                );
             }
             Err(_) => {
-                tracing::warn!("AthenaBridge diagnostic task failed; node HTTP service remains available");
+                tracing::warn!(
+                    "AthenaBridge diagnostic task failed; node HTTP service remains available"
+                );
             }
         }
     });
@@ -632,10 +586,7 @@ async fn main() {
         .route("/api/bridge/status", get(bridge_status))
         .route("/api/bridge/inventory", get(bridge_inventory))
         .route("/", get(|| async { "Sovereign Muscle Node Online" }))
-        .layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            auth_guard,
-        ))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), auth_guard))
         .with_state(state);
 
     let listener = match tokio::net::TcpListener::bind(&bind_addr).await {
@@ -659,10 +610,7 @@ mod bridge_status_tests {
 
     #[test]
     fn bridge_status_success_contains_capabilities() {
-        let capabilities = afx_bridge::Capabilities {
-            value: 42,
-            platform_id: 0x414E4452,
-        };
+        let capabilities = afx_bridge::Capabilities { value: 42, platform_id: 0x414E4452 };
 
         let (status, payload) = bridge_status_payload(Ok(capabilities));
 
@@ -686,7 +634,6 @@ mod bridge_status_tests {
     }
 }
 
-
 #[cfg(test)]
 mod bridge_status_limit_tests {
     use tokio::sync::Semaphore;
@@ -707,17 +654,14 @@ mod bridge_status_limit_tests {
     }
 }
 
-
 #[cfg(test)]
 mod bridge_inventory_tests {
     use super::*;
 
     #[test]
     fn inventory_success_reports_only_verified_operations() {
-        let capabilities = afx_bridge::Capabilities {
-            value: 42,
-            platform_id: afx_bridge::ANDROID_PLATFORM_ID,
-        };
+        let capabilities =
+            afx_bridge::Capabilities { value: 42, platform_id: afx_bridge::ANDROID_PLATFORM_ID };
 
         let (status, payload) = bridge_inventory_payload(Ok(capabilities));
 

@@ -16,7 +16,8 @@ pub async fn dispatch_to_planner(system_prompt: String) -> Result<String, Box<dy
         return Err(format!(
             ">> [FATAL] API key missing for {} ({})",
             planner_model, res.provider_name
-        ).into());
+        )
+        .into());
     }
     let payload = json!({
         "model": planner_model,
@@ -32,22 +33,16 @@ pub async fn dispatch_to_planner(system_prompt: String) -> Result<String, Box<dy
         .await?;
     if response.status().is_success() {
         let res_json: serde_json::Value = response.json().await?;
-        if let Some(text) = res_json["choices"][0]["message"]
-            ["content"].as_str()
-        {
+        if let Some(text) = res_json["choices"][0]["message"]["content"].as_str() {
             let bar = "=".repeat(54);
-            let hdr = concat!(
-                "\n================ [ EVOLUTION REPORT ] ",
-                "================\n",
-            );
+            let hdr = concat!("\n================ [ EVOLUTION REPORT ] ", "================\n",);
             println!("{hdr}");
             println!("{}", text);
             println!("\n{}\n", bar);
             return Ok(text.to_string());
         }
     } else {
-        eprintln!(">> [NETWORK ERROR] {} API: {}",
-            res.provider_name, response.text().await?);
+        eprintln!(">> [NETWORK ERROR] {} API: {}", res.provider_name, response.text().await?);
     }
 
     Ok("API Call Completed but failed to parse standard response.".to_string())

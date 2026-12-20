@@ -10,6 +10,31 @@ pub(crate) fn is_python_test_file(path: &str) -> bool {
     name.starts_with("test_") || name.ends_with("_test.py")
 }
 
+fn inline_def_is_non_stub(line: &str) -> bool {
+    let mut depth = 0i32;
+    let mut seen_paren = line.starts_with("class ");
+    for (i, ch) in line.char_indices() {
+        match ch {
+            '(' => {
+                depth += 1;
+                seen_paren = true;
+            }
+            ')' if depth > 0 => depth -= 1,
+            ':' if depth == 0 && seen_paren => {
+                let b = line[i + 1..].split('#').next().unwrap_or("").trim();
+                return !b.is_empty()
+                    && b != "pass"
+                    && b != "..."
+                    && !b.starts_with("raise NotImplementedError")
+                    && !b.starts_with("\"\"\"")
+                    && !b.starts_with("'''");
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Deterministic stub/completeness check for a written Python file, independent
 /// of objective phrasing: rejects tiny files (except `__init__.py`), pure
 /// import/TODO/`__main__` skeletons, and `test_*.py`/`*_test.py` modules with
@@ -22,16 +47,11 @@ pub(crate) fn python_deliverable_stub_defects(path: &str, content: &str) -> Vec<
     }
 
     let trimmed = content.trim();
-    if trimmed.len() < 40 {
-        defects.push(format!(
-            "Python deliverable is too short ({} bytes); likely a stub",
-            trimmed.len()
-        ));
-        return defects;
-    }
+    let is_short = trimmed.len() < 40;
 
     let mut has_def_or_class = false;
     let mut has_non_stub_stmt = false;
+    let mut has_real_def_body = false;
     let mut has_todo_comment = false;
     let mut in_import_parens: i32 = 0;
 
@@ -50,6 +70,9 @@ pub(crate) fn python_deliverable_stub_defects(path: &str, content: &str) -> Vec<
         if t.starts_with("def ") || t.starts_with("async def ") || t.starts_with("class ") {
             has_def_or_class = true;
             has_non_stub_stmt = true;
+            if inline_def_is_non_stub(t) {
+                has_real_def_body = true;
+            }
             continue;
         }
         if in_import_parens > 0 {
@@ -75,6 +98,17 @@ pub(crate) fn python_deliverable_stub_defects(path: &str, content: &str) -> Vec<
             continue;
         }
         has_non_stub_stmt = true;
+        if has_def_or_class {
+            has_real_def_body = true;
+        }
+    }
+
+    if is_short && (is_python_test_file(path) || !has_real_def_body || has_todo_comment) {
+        defects.push(format!(
+            "Python deliverable is too short ({} bytes); likely a stub",
+            trimmed.len()
+        ));
+        return defects;
     }
 
     if !has_def_or_class && !has_non_stub_stmt {
@@ -1366,8 +1400,7 @@ pub(crate) fn python_test_reference_defects(
                                     let ap = &sig_buf[o + off + 1..];
                                     let (_, t) = ap.split_once(':')?;
                                     let ts = t.trim();
-                                    let ok = !ts.is_empty()
-                                        && !ts.starts_with('#');
+                                    let ok = !ts.is_empty() && !ts.starts_with('#');
                                     return ok.then(|| ts.to_string());
                                 }
                             }
@@ -1474,27 +1507,21 @@ pub(crate) fn python_test_reference_defects(
                     let lhs = lhs.trim();
                     let rhs = rhs.trim();
                     if lhs.is_empty()
-                        || !lhs.chars().all(|c| {
-                            c.is_ascii_alphanumeric() || c == '_'
-                        })
+                        || !lhs.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
                         || rhs.starts_with('=')
                     {
                         return false;
                     }
                     let callee = rhs.split('(').next().unwrap_or("").trim();
                     let cls = callee.rsplit('.').next().unwrap_or(callee);
-                    let is_cls = cls
-                        .chars()
-                        .next()
-                        .is_some_and(|c| c.is_ascii_uppercase())
+                    let is_cls = cls.chars().next().is_some_and(|c| c.is_ascii_uppercase())
                         && rhs.contains('(');
                     is_cls
                         && (body_joined.contains(&format!("{lhs}("))
                             || body_joined.contains(&format!("{lhs}.forward(")))
                 });
                 let is_trivial = (!has_math_or_weights && body_lines.len() <= 5)
-                    || ((calls_param_directly || calls_local_inst)
-                        && !has_math_or_weights);
+                    || ((calls_param_directly || calls_local_inst) && !has_math_or_weights);
 
                 if is_trivial {
                     if !trivial_refs.iter().any(|n| n == name) {
@@ -1581,9 +1608,7 @@ pub(crate) fn python_test_reference_defects(
                 continue;
             }
             for r in &ref_names {
-                if !reachable_refs.iter().any(|x| x == r)
-                    && calls_ident(rbody, r)
-                {
+                if !reachable_refs.iter().any(|x| x == r) && calls_ident(rbody, r) {
                     reachable_refs.push(r.clone());
                     changed = true;
                 }
@@ -1601,11 +1626,8 @@ pub(crate) fn python_test_reference_defects(
             tests_using_ref
         ));
     }
-    let unused_refs: Vec<String> = ref_names
-        .iter()
-        .filter(|r| !reachable_refs.iter().any(|x| x == *r))
-        .cloned()
-        .collect();
+    let unused_refs: Vec<String> =
+        ref_names.iter().filter(|r| !reachable_refs.iter().any(|x| x == *r)).cloned().collect();
     if !unused_refs.is_empty() {
         defects.push(format!(
             "reference helper(s) {} are defined but never called by any `def test_*`; invoke them to verify seeded module outputs or remove dead stubs",
@@ -1863,6 +1885,20 @@ if __name__ == '__main__':
             "from glm53_flash.tokenizer import ByteTokenizer\n\ndef test_ok():\n    assert True\n";
         let d_ok = python_deliverable_stub_defects("tests/test_zero_hints_eval.py", ok);
         assert!(d_ok.is_empty(), "{d_ok:?}");
+    }
+
+    #[test]
+    fn accepts_compact_real_python_function_under_40_bytes() {
+        assert!(python_deliverable_stub_defects("tmp/a1/add.py", "def add(a, b): return a + b",)
+            .is_empty());
+        assert!(python_deliverable_stub_defects(
+            "tmp/a1/add.py",
+            "def add(a, b):\n    return a + b",
+        )
+        .is_empty());
+        assert!(!python_deliverable_stub_defects("tmp/a1/add.py", "def f(): pass",).is_empty());
+        assert!(!python_deliverable_stub_defects("tests/test_add.py", "def test_a(): assert 1",)
+            .is_empty());
     }
 }
 

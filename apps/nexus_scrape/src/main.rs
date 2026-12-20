@@ -22,10 +22,7 @@ async fn main() {
         std::env::var("NEXUS_SCRAPER_BIND").ok().as_deref(),
     );
     let (endpoint, payload) = if let Some(prompt) = args.extract {
-        (
-            format!("{}/extract", base),
-            json!({"url": args.url, "prompt": prompt}),
-        )
+        (format!("{}/extract", base), json!({"url": args.url, "prompt": prompt}))
     } else {
         (format!("{}/scrape", base), json!({"url": args.url}))
     };
@@ -68,17 +65,11 @@ async fn main() {
     }
 }
 
-fn scraper_base_from_env(
-    url: Option<&str>,
-    bind: Option<&str>,
-) -> String {
+fn scraper_base_from_env(url: Option<&str>, bind: Option<&str>) -> String {
     if let Some(u) = url.map(str::trim).filter(|s| !s.is_empty()) {
         return u.trim_end_matches('/').to_string();
     }
-    let b = bind
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("127.0.0.1:5000");
+    let b = bind.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("127.0.0.1:5000");
     if let Some(port) = b.strip_prefix("0.0.0.0:") {
         format!("http://127.0.0.1:{}", port)
     } else {
@@ -92,14 +83,8 @@ mod tests {
 
     #[test]
     fn resolves_default_url_and_bind() {
-        assert_eq!(
-            scraper_base_from_env(None, None),
-            "http://127.0.0.1:5000"
-        );
-        assert_eq!(
-            scraper_base_from_env(None, Some("0.0.0.0:5005")),
-            "http://127.0.0.1:5005"
-        );
+        assert_eq!(scraper_base_from_env(None, None), "http://127.0.0.1:5000");
+        assert_eq!(scraper_base_from_env(None, Some("0.0.0.0:5005")), "http://127.0.0.1:5005");
         assert_eq!(
             scraper_base_from_env(Some("http://10.0.0.2:5000/"), None),
             "http://10.0.0.2:5000"

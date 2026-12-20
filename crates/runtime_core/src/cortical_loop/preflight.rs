@@ -44,7 +44,6 @@ pub(super) fn consecutive_parse_faults(evidence: &str) -> usize {
     n
 }
 
-
 fn is_deliverable_keep_header(ts: &str) -> bool {
     ts.starts_with("[CMD_OK]")
         || ts.starts_with("[READ_OK]")
@@ -61,9 +60,7 @@ fn is_deliverable_stop_marker(ts: &str) -> bool {
         && ts.find(']').is_some_and(|idx| {
             idx >= 3
                 && ts[1..idx].chars().all(|c| {
-                    c.is_ascii_uppercase()
-                        || c.is_ascii_digit()
-                        || matches!(c, '_' | ' ' | '-')
+                    c.is_ascii_uppercase() || c.is_ascii_digit() || matches!(c, '_' | ' ' | '-')
                 })
         })
 }
@@ -91,8 +88,7 @@ pub(super) fn format_deliverable_evidence(raw: &str, max_chars: usize) -> String
             }
             in_keep = true;
             next_line = None;
-            pending_body = ts.starts_with("[READ_OK]")
-                || ts.starts_with("[READ_CHUNK_OK]");
+            pending_body = ts.starts_with("[READ_OK]") || ts.starts_with("[READ_CHUNK_OK]");
             if ts.starts_with("[READ_CHUNK_OK]") {
                 next_line = Some(parse_chunk_start_line(ts));
             } else if ts.starts_with("[READ_OK]") {
@@ -125,9 +121,7 @@ pub(super) fn format_deliverable_evidence(raw: &str, max_chars: usize) -> String
             }
             continue;
         }
-        if ts.starts_with("[CONTENT TRUNCATED")
-            || ts.starts_with("[INHERITED_EVIDENCE_BODY_")
-        {
+        if ts.starts_with("[CONTENT TRUNCATED") || ts.starts_with("[INHERITED_EVIDENCE_BODY_") {
             next_line = None;
         }
         if let Some(n) = next_line {
@@ -1095,7 +1089,6 @@ mod mirror_python_test_check_tests {
     }
 }
 
-
 /// True when the most recent [CRITIC_VETO] block mentions line numbers,
 /// citations, or grep -n. Used by the citation pre-flight gate: after this
 /// veto, the strategist's drafts will keep failing without authoritative
@@ -1152,7 +1145,6 @@ pub(super) fn grep_evidence_present(evidence: &str) -> bool {
 // citations, or grep -n. Used by the citation pre-flight gate: after this
 // veto, a fourth draft without authoritative line numbers will fail the
 // same way, so the cortex forces grep before re-strategizing.
-
 
 #[cfg(test)]
 mod proposal_sanity_tests {
@@ -1430,7 +1422,6 @@ mod still_needs_read_tests {
         assert!(!needs_read("read_file things", "[READ_OK] x"));
     }
 }
-
 
 fn normalized_py_test_signature(block: &str) -> String {
     let mut tokens: Vec<String> = Vec::new();
@@ -1941,4 +1932,3 @@ pub(super) fn extract_min_test_target(defects: &[String]) -> usize {
     }
     0
 }
-

@@ -73,9 +73,7 @@ fn is_section_list_intro(ll: &str) -> bool {
 
 fn expected_numbered_sections(scoped_objective: &str) -> Vec<(usize, String)> {
     let lines: Vec<&str> = scoped_objective.lines().map(str::trim).collect();
-    let Some(start_idx) = lines
-        .iter()
-        .position(|l| is_section_list_intro(&l.to_ascii_lowercase()))
+    let Some(start_idx) = lines.iter().position(|l| is_section_list_intro(&l.to_ascii_lowercase()))
     else {
         return Vec::new();
     };
@@ -125,11 +123,7 @@ fn expected_numbered_sections(scoped_objective: &str) -> Vec<(usize, String)> {
     }
 }
 
-fn contains_numbered_section_marker(
-    content: &str,
-    num: usize,
-    label: &str,
-) -> bool {
+fn contains_numbered_section_marker(content: &str, num: usize, label: &str) -> bool {
     let label_lower = label.trim().to_ascii_lowercase();
     content.lines().any(|line| {
         if is_num_sec_heading(line, num, label) {
@@ -232,10 +226,8 @@ pub(super) fn deliverable_contract_defects(objective: &str, content: &str) -> Ve
         ));
     }
 
-    let terminator_scope = scoped
-        .split("\nMANDATORY NODE SUCCESS CRITERIA:")
-        .next()
-        .unwrap_or(scoped);
+    let terminator_scope =
+        scoped.split("\nMANDATORY NODE SUCCESS CRITERIA:").next().unwrap_or(scoped);
     let mandates_term = |src: &str, terminator: &str| -> bool {
         let term_lines: Vec<&str> = src.lines().collect();
         let term_lower = terminator.to_ascii_lowercase();
@@ -265,48 +257,34 @@ pub(super) fn deliverable_contract_defects(objective: &str, content: &str) -> Ve
             false
         })
     };
-    let root_term_scope = objective
-        .find("\nROOT DIRECTIVE CONTEXT:")
-        .and_then(|rs| {
-            let rt = &objective[rs + "\nROOT DIRECTIVE CONTEXT:".len()..];
-            let rp = rt.split("\nLINEAGE CONTEXT:").next().unwrap_or(rt);
-            let root_lower = rp.to_ascii_lowercase();
-            let shares_deliv = scoped_lower
-                .split_whitespace()
-                .map(|w| {
-                    let t = w.trim_matches(|c: char| {
-                        matches!(c, '`' | '"' | '\'' | ',' | '.' | ';' | ':')
-                    });
-                    t.strip_prefix("write_ok:").unwrap_or(t)
-                })
-                .any(|w| {
-                    (w.ends_with(".md") || w.ends_with(".txt"))
-                        && root_lower.contains(w)
-                });
-            if shares_deliv
-                || scoped_lower.contains("synthesize")
-                || scoped_lower.contains("deliverable")
-                || scoped_lower.contains("audit report")
-            {
-                Some(
-                    rp.split("\nMANDATORY NODE SUCCESS CRITERIA:")
-                        .next()
-                        .unwrap_or(rp),
-                )
-            } else {
-                None
-            }
-        });
+    let root_term_scope = objective.find("\nROOT DIRECTIVE CONTEXT:").and_then(|rs| {
+        let rt = &objective[rs + "\nROOT DIRECTIVE CONTEXT:".len()..];
+        let rp = rt.split("\nLINEAGE CONTEXT:").next().unwrap_or(rt);
+        let root_lower = rp.to_ascii_lowercase();
+        let shares_deliv = scoped_lower
+            .split_whitespace()
+            .map(|w| {
+                let t =
+                    w.trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | ',' | '.' | ';' | ':'));
+                t.strip_prefix("write_ok:").unwrap_or(t)
+            })
+            .any(|w| (w.ends_with(".md") || w.ends_with(".txt")) && root_lower.contains(w));
+        if shares_deliv
+            || scoped_lower.contains("synthesize")
+            || scoped_lower.contains("deliverable")
+            || scoped_lower.contains("audit report")
+        {
+            Some(rp.split("\nMANDATORY NODE SUCCESS CRITERIA:").next().unwrap_or(rp))
+        } else {
+            None
+        }
+    });
 
     for terminator in ["END OF REPORT", "ANALYSIS_OK"] {
         let mandated = mandates_term(terminator_scope, terminator)
-            || root_term_scope
-                .is_some_and(|rp| mandates_term(rp, terminator));
+            || root_term_scope.is_some_and(|rp| mandates_term(rp, terminator));
         if mandated && !content_trimmed.ends_with(terminator) {
-            defects.push(format!(
-                "missing mandated terminator `{}` at end of file",
-                terminator
-            ));
+            defects.push(format!("missing mandated terminator `{}` at end of file", terminator));
         }
     }
 
@@ -326,10 +304,7 @@ pub(super) fn deliverable_contract_defects(objective: &str, content: &str) -> Ve
                     });
                     t.strip_prefix("write_ok:").unwrap_or(t)
                 })
-                .any(|w| {
-                    (w.ends_with(".md") || w.ends_with(".txt"))
-                        && root_lower.contains(w)
-                });
+                .any(|w| (w.ends_with(".md") || w.ends_with(".txt")) && root_lower.contains(w));
             if !root_sections.is_empty()
                 && (shares_deliverable
                     || scoped_lower.contains("synthesize")
@@ -386,17 +361,10 @@ pub(super) fn deliverable_contract_defects(objective: &str, content: &str) -> Ve
         );
     }
     if !content.trim().is_empty() {
-        check_cited_file_lines_on_disk(
-            objective, content, &mut defects,
-        );
-        check_inspected_source_coverage(
-            objective, content, &sections, &mut defects,
-        );
-        let diff_req_lower = objective
-            .split("\nLINEAGE CONTEXT:")
-            .next()
-            .unwrap_or(objective)
-            .to_ascii_lowercase();
+        check_cited_file_lines_on_disk(objective, content, &mut defects);
+        check_inspected_source_coverage(objective, content, &sections, &mut defects);
+        let diff_req_lower =
+            objective.split("\nLINEAGE CONTEXT:").next().unwrap_or(objective).to_ascii_lowercase();
         let _ = &scoped_lower;
         if !content.contains("NO_DEFECT")
             && (diff_req_lower.contains("exact minimal diff")
@@ -462,11 +430,8 @@ pub(super) fn deliverable_contract_defects(objective: &str, content: &str) -> Ve
                         if !(saw_minus_hdr && saw_plus_hdr) {
                             return Err("hunk header missing ---/+++ file headers".to_string());
                         }
-                        let (old_expected, new_expected) =
-                            parse_unified_hunk_header(line)
-                            .ok_or_else(|| format!(
-                                "malformed @@ hunk header: {line}"
-                            ))?;
+                        let (old_expected, new_expected) = parse_unified_hunk_header(line)
+                            .ok_or_else(|| format!("malformed @@ hunk header: {line}"))?;
                         saw_hunk = true;
                         idx += 1;
                         let mut old_seen = 0usize;
@@ -523,8 +488,7 @@ pub(super) fn deliverable_contract_defects(objective: &str, content: &str) -> Ve
                 }
                 // W-02: exact raw line equality is a structural heuristic only,
                 // NOT a proof of semantic equivalence.
-                let is_structural_noop =
-                    !minus_lines.is_empty() && minus_lines == plus_lines;
+                let is_structural_noop = !minus_lines.is_empty() && minus_lines == plus_lines;
                 Ok(is_structural_noop)
             }
 
@@ -572,10 +536,12 @@ pub(super) fn deliverable_contract_defects(objective: &str, content: &str) -> Ve
                     if t.starts_with("@@ ") {
                         has_unified_hdr = true;
                     }
-                    if line.starts_with('-') && !line.starts_with("---") && !line.starts_with("- ") {
+                    if line.starts_with('-') && !line.starts_with("---") && !line.starts_with("- ")
+                    {
                         has_raw_minus = true;
                     }
-                    if line.starts_with('+') && !line.starts_with("+++") && !line.starts_with("+ ") {
+                    if line.starts_with('+') && !line.starts_with("+++") && !line.starts_with("+ ")
+                    {
                         has_raw_plus = true;
                     }
                 }
@@ -617,10 +583,7 @@ pub(super) fn deliverable_contract_defects(objective: &str, content: &str) -> Ve
     defects
 }
 fn extract_line_file_citations(line: &str) -> Vec<(String, usize)> {
-    const EXTS: &[&str] = &[
-        ".rs", ".py", ".ts", ".tsx", ".js", ".go", ".c", ".cpp", ".h",
-        ".toml",
-    ];
+    const EXTS: &[&str] = &[".rs", ".py", ".ts", ".tsx", ".js", ".go", ".c", ".cpp", ".h", ".toml"];
     let mut out = Vec::new();
     let b = line.as_bytes();
     for (i, &ch) in b.iter().enumerate() {
@@ -636,8 +599,7 @@ fn extract_line_file_citations(line: &str) -> Vec<(String, usize)> {
         };
         let mut s = i;
         while s > 0
-            && (b[s - 1].is_ascii_alphanumeric()
-                || matches!(b[s - 1], b'_' | b'-' | b'/' | b'.'))
+            && (b[s - 1].is_ascii_alphanumeric() || matches!(b[s - 1], b'_' | b'-' | b'/' | b'.'))
         {
             s -= 1;
         }
@@ -654,11 +616,7 @@ fn line_backtick_idents(line: &str, path: &str) -> Vec<String> {
     let parts: Vec<&str> = line.split('`').collect();
     for seg in parts.iter().skip(1).step_by(2) {
         let trimmed = seg.trim();
-        if trimmed.is_empty()
-            || trimmed.contains(' ')
-            || trimmed.contains('/')
-            || trimmed == path
-        {
+        if trimmed.is_empty() || trimmed.contains(' ') || trimmed.contains('/') || trimmed == path {
             continue;
         }
         let leaf = trimmed
@@ -669,9 +627,7 @@ fn line_backtick_idents(line: &str, path: &str) -> Vec<String> {
             .next()
             .unwrap_or(trimmed)
             .trim_end_matches("()");
-        if leaf.len() >= 6
-            && leaf.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        {
+        if leaf.len() >= 6 && leaf.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             out.push(leaf.to_string());
         }
     }
@@ -679,9 +635,7 @@ fn line_backtick_idents(line: &str, path: &str) -> Vec<String> {
 }
 
 fn extract_known_source_paths(objective: &str, content: &str) -> Vec<String> {
-    const EXTS: &[&str] = &[
-        ".rs", ".py", ".ts", ".tsx", ".js", ".go", ".c", ".cpp", ".h", ".toml",
-    ];
+    const EXTS: &[&str] = &[".rs", ".py", ".ts", ".tsx", ".js", ".go", ".c", ".cpp", ".h", ".toml"];
     let mut out = Vec::new();
     for src in [objective, content] {
         for tok in src.split_whitespace() {
@@ -689,8 +643,7 @@ fn extract_known_source_paths(objective: &str, content: &str) -> Vec<String> {
                 matches!(c, '`' | '"' | '\'' | ',' | '.' | ';' | ':' | '(' | ')')
             });
             let base = match w.rsplit_once(':') {
-                Some((p, n))
-                    if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => p,
+                Some((p, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => p,
                 _ => w,
             };
             let clean = base.trim_start_matches("./");
@@ -705,10 +658,7 @@ fn extract_known_source_paths(objective: &str, content: &str) -> Vec<String> {
     out
 }
 
-fn resolve_cited_file_text(
-    cited: &str,
-    known: &[String],
-) -> Option<(String, String)> {
+fn resolve_cited_file_text(cited: &str, known: &[String]) -> Option<(String, String)> {
     if let Ok(text) = std::fs::read_to_string(cited) {
         return Some((cited.to_string(), text));
     }
@@ -761,9 +711,7 @@ fn strip_comments_and_strings(line: &str) -> String {
             continue;
         }
         if c == '\'' {
-            if chars.get(i + 1) == Some(&'\\')
-                && chars.get(i + 3) == Some(&'\'')
-            {
+            if chars.get(i + 1) == Some(&'\\') && chars.get(i + 3) == Some(&'\'') {
                 i += 4;
                 continue;
             }
@@ -784,10 +732,7 @@ fn line_inside_symbol_block(
     target_line: usize,
     path: &str,
 ) -> bool {
-    if sym_line == 0
-        || sym_line >= target_line
-        || target_line > flines.len()
-    {
+    if sym_line == 0 || sym_line >= target_line || target_line > flines.len() {
         return false;
     }
     let start_idx = sym_line - 1;
@@ -842,17 +787,11 @@ fn line_inside_symbol_block(
     seen_open && depth >= 0
 }
 
-fn check_cited_file_lines_on_disk(
-    objective: &str,
-    content: &str,
-    defects: &mut Vec<String>,
-) {
+fn check_cited_file_lines_on_disk(objective: &str, content: &str, defects: &mut Vec<String>) {
     let known = extract_known_source_paths(objective, content);
     for raw_line in content.lines() {
         for (path, lno) in extract_line_file_citations(raw_line) {
-            let Some((resolved_path, text)) =
-                resolve_cited_file_text(&path, &known)
-            else {
+            let Some((resolved_path, text)) = resolve_cited_file_text(&path, &known) else {
                 continue;
             };
             let flines: Vec<&str> = text.lines().collect();
@@ -887,9 +826,7 @@ fn check_cited_file_lines_on_disk(
                 let hits: Vec<usize> = flines
                     .iter()
                     .enumerate()
-                    .filter_map(|(idx, l)| {
-                        if l.contains(&sym) { Some(idx + 1) } else { None }
-                    })
+                    .filter_map(|(idx, l)| if l.contains(&sym) { Some(idx + 1) } else { None })
                     .collect();
                 if !hits.is_empty() {
                     in_file.push((sym, hits));
@@ -899,21 +836,13 @@ fn check_cited_file_lines_on_disk(
                 let any_near = in_file.iter().any(|(_, hits)| {
                     hits.iter().any(|&h| {
                         h.abs_diff(lno) <= 25
-                            || line_inside_symbol_block(
-                                &flines,
-                                h,
-                                lno,
-                                &resolved_path,
-                            )
+                            || line_inside_symbol_block(&flines, h, lno, &resolved_path)
                     })
                 });
                 if !any_near {
                     let (sym, hits) = &in_file[0];
-                    let near = hits
-                        .iter()
-                        .min_by_key(|&&h| h.abs_diff(lno))
-                        .copied()
-                        .unwrap_or(hits[0]);
+                    let near =
+                        hits.iter().min_by_key(|&&h| h.abs_diff(lno)).copied().unwrap_or(hits[0]);
                     defects.push(format!(
                         concat!(
                             "citation `{}:{}` pairs `{}` which is not near ",
@@ -926,14 +855,8 @@ fn check_cited_file_lines_on_disk(
             if extract_line_file_citations(raw_line).len() == 1 {
                 let lower_line = raw_line.to_ascii_lowercase();
                 for seg in raw_line.split('`').skip(1).step_by(2) {
-                    let sym = seg
-                        .trim()
-                        .rsplit("::")
-                        .next()
-                        .unwrap_or("")
-                        .trim_end_matches("()");
-                    if sym.len() < 6
-                        || !sym.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    let sym = seg.trim().rsplit("::").next().unwrap_or("").trim_end_matches("()");
+                    if sym.len() < 6 || !sym.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
                     {
                         continue;
                     }
@@ -978,8 +901,12 @@ mod rule_of_law_write_gate_tests {
     #[test]
     fn catches_wrong_file_test_attribution_on_single_file_line() {
         let tmp = std::env::temp_dir().join("athena_rule_of_law_graph.rs");
-        std::fs::write(&tmp, "fn fail_task() {}
-").unwrap();
+        std::fs::write(
+            &tmp,
+            "fn fail_task() {}
+",
+        )
+        .unwrap();
         let report = format!(
             "- `{}:1`: `fail_task` verified by `stops_when_incomplete_graph_has_no_failed_tasks` (line 141).
 ",
@@ -1024,7 +951,8 @@ No patch needed.
     #[test]
     fn enforces_diff_from_root_directive_and_rejects_markdown_bullets() {
         let obj = "Write audit.md with proposed patch.\n\nROOT DIRECTIVE CONTEXT:\n5. Proposed patch location and exact minimal diff design.\nLINEAGE CONTEXT:\nnone";
-        let bullets_only = "1. Root\n`x`\n5. Proposed patch\n- Remove old line\n+ Add bullet text\n";
+        let bullets_only =
+            "1. Root\n`x`\n5. Proposed patch\n- Remove old line\n+ Add bullet text\n";
         let defs = deliverable_contract_defects(obj, bullets_only);
         assert!(defs.iter().any(|d| d.contains("real diff hunk")), "{defs:?}");
 
@@ -1039,13 +967,20 @@ No patch needed.
         std::fs::write(
             &tmp,
             "enum S { Pending, Failed }
-".to_string() + &"
-".repeat(45) + "fn err_arm() {}
+"
+            .to_string()
+                + &"
+"
+                .repeat(45)
+                + "fn err_arm() {}
 ",
         )
         .unwrap();
-        let report = format!("- `{}:47`: returns early leaving siblings `Pending`.
-", tmp.display());
+        let report = format!(
+            "- `{}:47`: returns early leaving siblings `Pending`.
+",
+            tmp.display()
+        );
         let mut defs = Vec::new();
         check_cited_file_lines_on_disk("Audit", &report, &mut defs);
         let _ = std::fs::remove_file(&tmp);
@@ -1054,13 +989,8 @@ No patch needed.
 }
 
 fn required_inspected_sources(objective: &str) -> Vec<String> {
-    const EXTS: &[&str] = &[
-        ".rs", ".py", ".ts", ".tsx", ".js", ".go", ".c", ".cpp", ".h",
-    ];
-    let root = objective
-        .split("\nROOT DIRECTIVE CONTEXT:")
-        .nth(1)
-        .unwrap_or("");
+    const EXTS: &[&str] = &[".rs", ".py", ".ts", ".tsx", ".js", ".go", ".c", ".cpp", ".h"];
+    let root = objective.split("\nROOT DIRECTIVE CONTEXT:").nth(1).unwrap_or("");
     let mut srcs = Vec::new();
     for block in [objective, root] {
         let head = block
@@ -1087,10 +1017,7 @@ fn required_inspected_sources(objective: &str) -> Vec<String> {
             }
             for tok in t.split_whitespace() {
                 let w = tok.trim_matches(|c: char| {
-                    matches!(
-                        c,
-                        '`' | '"' | '\u{27}' | ',' | '.' | ';' | ':' | '-'
-                    )
+                    matches!(c, '`' | '"' | '\u{27}' | ',' | '.' | ';' | ':' | '-')
                 });
                 if w.contains('/')
                     && EXTS.iter().any(|e| w.ends_with(e))
@@ -1120,9 +1047,7 @@ fn check_inspected_source_coverage(
     let doc_lines: Vec<&str> = content.lines().collect();
     let sec2 = sections
         .get(1)
-        .and_then(|(n, l)| {
-            doc_lines.iter().position(|line| is_num_sec_heading(line, *n, l))
-        })
+        .and_then(|(n, l)| doc_lines.iter().position(|line| is_num_sec_heading(line, *n, l)))
         .unwrap_or(0);
     if sec2 == 0 {
         return;
@@ -1137,8 +1062,7 @@ fn check_inspected_source_coverage(
                 .and_then(|f| f.to_str())
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            !body_lower.contains(&full)
-                && (base.is_empty() || !body_lower.contains(&base))
+            !body_lower.contains(&full) && (base.is_empty() || !body_lower.contains(&base))
         })
         .collect();
     if !missing.is_empty() {
@@ -1148,7 +1072,6 @@ fn check_inspected_source_coverage(
         ));
     }
 }
-
 
 /// Extract section headings from a draft report for size-budget guidance.
 fn extract_sections(content: &str) -> Vec<String> {
@@ -1443,10 +1366,7 @@ mod write_truncation_gate_tests {
 
     #[test]
     fn resolves_short_cited_paths_via_known_sources() {
-        let dir = std::env::temp_dir().join(format!(
-            "af_short_cite_{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("af_short_cite_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let file = dir.join("short_target_mod.rs");
         let mut src = String::new();
@@ -1471,10 +1391,7 @@ mod write_truncation_gate_tests {
             "END OF REPORT"
         );
         let d = super::deliverable_contract_defects(&obj, bad);
-        assert!(
-            d.iter().any(|x| x.contains("line 20") && x.contains("140")),
-            "{d:?}"
-        );
+        assert!(d.iter().any(|x| x.contains("line 20") && x.contains("140")), "{d:?}");
         let ok = concat!(
             "## 1. Mechanism Comparison\n",
             "- `short_cite_fn` (`short_target_mod.rs:140`)\n",
@@ -1501,10 +1418,7 @@ mod write_truncation_gate_tests {
             "END OF REPORT"
         );
         let d = super::deliverable_contract_defects(obj, three_sec);
-        assert!(
-            d.iter().any(|x| x.contains("4. Reproduction path")),
-            "{d:?}"
-        );
+        assert!(d.iter().any(|x| x.contains("4. Reproduction path")), "{d:?}");
         let ok = concat!(
             "1. Root cause\n`a.rs:10`\n",
             "2. Supporting code evidence\n`a.rs:10`\n",
@@ -1533,16 +1447,13 @@ mod write_truncation_gate_tests {
             tp = tp
         );
         let inside = format!("1. Root\n- `long_fn` at `{tp}:61`\nEND OF REPORT");
-        assert!(
-            super::deliverable_contract_defects(&obj, &inside).is_empty()
-        );
+        assert!(super::deliverable_contract_defects(&obj, &inside).is_empty());
         let out = format!("1. Root\n- `long_fn` at `{tp}:106`\nEND OF REPORT");
         let d = super::deliverable_contract_defects(&obj, &out);
         assert!(d.iter().any(|x| x.contains("not near line 106")), "{d:?}");
         let _ = std::fs::remove_file(&tmp);
     }
 }
-
 
 #[cfg(test)]
 mod unified_diff_gate_tests {
@@ -1559,7 +1470,8 @@ mod unified_diff_gate_tests {
 
     #[test]
     fn rejects_prose_bullets_inside_diff_fence() {
-        let report = "1. Root\n`x`\n5. Proposed patch\n```diff\n- remove old bug\n+ add new fix\n```\n";
+        let report =
+            "1. Root\n`x`\n5. Proposed patch\n```diff\n- remove old bug\n+ add new fix\n```\n";
         let defs = deliverable_contract_defects(OBJ, report);
         assert!(defs.iter().any(|d| d.contains("real diff hunk")), "{defs:?}");
     }
@@ -1603,7 +1515,6 @@ mod unified_diff_gate_tests {
         assert!(defs.is_empty(), "{defs:?}");
     }
 }
-
 
 /// Recompute `@@ -a,b +c,d @@` counts from the hunk body inside ```diff fences,
 /// and turn empty lines inside a hunk into context lines.

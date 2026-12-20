@@ -37,9 +37,7 @@ fn verify_against_secret(password: &str, secret: &str) -> bool {
     ct_eq(password.as_bytes(), secret.as_bytes())
 }
 
-pub async fn login_handler(
-    Json(payload): Json<LoginRequest>,
-) -> impl IntoResponse {
+pub async fn login_handler(Json(payload): Json<LoginRequest>) -> impl IntoResponse {
     let Ok(secret) = load_key() else {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -49,11 +47,9 @@ pub async fn login_handler(
     };
     if verify_against_secret(&payload.password, &secret) {
         match issue_sovereign_token() {
-            Ok(token) => (
-                StatusCode::OK,
-                Json(serde_json::json!({ "token": token })),
-            )
-                .into_response(),
+            Ok(token) => {
+                (StatusCode::OK, Json(serde_json::json!({ "token": token }))).into_response()
+            }
             Err(_) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": "TOKEN_GEN_FAIL" })),

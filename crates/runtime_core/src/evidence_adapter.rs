@@ -178,12 +178,29 @@ pub fn from_executed_action(action: &AgentAction, raw_evidence: &str) -> TypedEv
 /// Parse raw evidence lines into typed `nexus_evidence_requirements::evidence::Evidence`
 /// records for verifier consumption.
 pub fn parse_read_evidence_records(evidence: &str) -> Vec<TypedEvidence> {
+    let mut last_mut: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (i, line) in evidence.lines().enumerate() {
+        if let Some(mp) = crate::evidence_paths::mutation_marker_path(line) {
+            let k = canonical_target(mp);
+            if !k.is_empty() {
+                last_mut.insert(k, i);
+            }
+        }
+    }
     let mut out = Vec::new();
-    for line in evidence.lines() {
+    for (idx, line) in evidence.lines().enumerate() {
+        let fresh = |p: &str| {
+            last_mut
+                .iter()
+                .filter(|(k, _)| crate::evidence_paths::paths_equivalent(k, p))
+                .map(|(_, &m)| m)
+                .max()
+                .is_none_or(|m| idx > m)
+        };
         let t = line.trim_start();
         if let Some(rest) = t.strip_prefix("[READ_OK]") {
             let path = canonical_target(rest.trim());
-            if !path.is_empty() {
+            if !path.is_empty() && fresh(&path) {
                 out.push(TypedEvidence::new(
                     ActionIdentity(format!("read_file:{}", path)),
                     Some(TargetId(path)),
@@ -195,7 +212,7 @@ pub fn parse_read_evidence_records(evidence: &str) -> Vec<TypedEvidence> {
         } else if let Some(rest) = t.strip_prefix("[READ_CHUNK_OK] File:") {
             if let Some(path_raw) = rest.split(" | ").next() {
                 let path = canonical_target(path_raw.trim());
-                if !path.is_empty() {
+                if !path.is_empty() && fresh(&path) {
                     out.push(TypedEvidence::new(
                         ActionIdentity(format!("read_file_chunk:{}", path)),
                         Some(TargetId(path)),
@@ -208,7 +225,7 @@ pub fn parse_read_evidence_records(evidence: &str) -> Vec<TypedEvidence> {
         } else if let Some(rest) = t.strip_prefix("[SEARCH_CODE_OK] Path:") {
             if let Some(path_raw) = rest.split(" | ").next() {
                 let path = canonical_target(path_raw.trim());
-                if !path.is_empty() {
+                if !path.is_empty() && fresh(&path) {
                     out.push(TypedEvidence::new(
                         ActionIdentity(format!("search_code:{}", path)),
                         Some(TargetId(path)),
@@ -222,7 +239,7 @@ pub fn parse_read_evidence_records(evidence: &str) -> Vec<TypedEvidence> {
             if let Some(path_raw) = rest.split(" OS rejected action").next() {
                 let path = canonical_target(path_raw.trim());
                 let confirmed = crate::evidence_paths::is_confirmed_absence(rest);
-                if !path.is_empty() {
+                if !path.is_empty() && fresh(&path) {
                     out.push(TypedEvidence::new(
                         ActionIdentity(format!("read_file:{}", path)),
                         Some(TargetId(path)),

@@ -1,31 +1,19 @@
 use crate::agent_protocol::AgentAction;
-use nexus_action_identity_algorithms::{
-    action_key as calculate_action_key, ActionIdentityInput,
-};
+use nexus_action_identity_algorithms::{action_key as calculate_action_key, ActionIdentityInput};
 
 pub(crate) fn action_key(action: &AgentAction) -> String {
     let input = match action {
-        AgentAction::ReadFile { path, .. } => {
-            Some(ActionIdentityInput::ReadFile { path })
+        AgentAction::ReadFile { path, .. } => Some(ActionIdentityInput::ReadFile { path }),
+        AgentAction::ReadFunction { path, function_name, .. } => {
+            Some(ActionIdentityInput::ReadFunction { path, function_name })
         }
-        AgentAction::ReadFunction {
-            path,
-            function_name,
-            ..
-        } => Some(ActionIdentityInput::ReadFunction {
-            path,
-            function_name,
-        }),
-        AgentAction::ReadFileChunk {
-            path,
-            start_line,
-            max_lines,
-            ..
-        } => Some(ActionIdentityInput::ReadFileChunk {
-            path,
-            start_line: *start_line,
-            max_lines: *max_lines,
-        }),
+        AgentAction::ReadFileChunk { path, start_line, max_lines, .. } => {
+            Some(ActionIdentityInput::ReadFileChunk {
+                path,
+                start_line: *start_line,
+                max_lines: *max_lines,
+            })
+        }
         AgentAction::SearchCode { path, query, .. } => {
             Some(ActionIdentityInput::SearchCode { path, query })
         }
@@ -35,47 +23,27 @@ pub(crate) fn action_key(action: &AgentAction) -> String {
         AgentAction::WriteFile { path, content, .. } => {
             Some(ActionIdentityInput::WriteFile { path, content })
         }
-        AgentAction::DiffPatch {
-            path,
-            search,
-            replace,
-            ..
-        } => Some(ActionIdentityInput::DiffPatch {
-            path,
-            search,
-            replace,
-        }),
-        AgentAction::ReplaceLines {
-            path,
-            start_line,
-            end_line,
-            replacement,
-            ..
-        } => Some(ActionIdentityInput::ReplaceLines {
-            path,
-            start_line: *start_line,
-            end_line: *end_line,
-            replacement,
-        }),
-        AgentAction::PatchFunction {
-            path,
-            function_name,
-            new_body,
-            ..
-        } => Some(ActionIdentityInput::PatchFunction {
-            path,
-            function_name,
-            new_body,
-        }),
+        AgentAction::DiffPatch { path, search, replace, .. } => {
+            Some(ActionIdentityInput::DiffPatch { path, search, replace })
+        }
+        AgentAction::ReplaceLines { path, start_line, end_line, replacement, .. } => {
+            Some(ActionIdentityInput::ReplaceLines {
+                path,
+                start_line: *start_line,
+                end_line: *end_line,
+                replacement,
+            })
+        }
+        AgentAction::PatchFunction { path, function_name, new_body, .. } => {
+            Some(ActionIdentityInput::PatchFunction { path, function_name, new_body })
+        }
         AgentAction::SynthesizeReport { output_path, .. } => {
             Some(ActionIdentityInput::SynthesizeReport { output_path })
         }
         AgentAction::ExecuteCommand { command, .. } => {
             Some(ActionIdentityInput::ExecuteCommand { command })
         }
-        AgentAction::Halt { reasoning, .. } => {
-            Some(ActionIdentityInput::Halt { reasoning })
-        }
+        AgentAction::Halt { reasoning, .. } => Some(ActionIdentityInput::Halt { reasoning }),
         _ => None,
     };
 

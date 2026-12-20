@@ -38,48 +38,40 @@ pub struct MotorCortex;
 impl MotorCortex {
     fn translate_action(action: AgentAction) -> Result<MotorAction, String> {
         let motor_action = match action {
-            AgentAction::ExecuteCommand { command, .. } =>
-                MotorAction::ExecuteCommand { command },
-            AgentAction::WriteFile { path, content, .. } =>
-                MotorAction::WriteFile { path, content },
-            AgentAction::ReadFile { path, .. } =>
-                MotorAction::ReadFile { path },
-            AgentAction::ReadFunction { path, function_name, .. } =>
-                MotorAction::ReadFunction { path, function_name },
-            AgentAction::ReadFileChunk { path, start_line, max_lines, .. } =>
-                MotorAction::ReadFileChunk { path, start_line, max_lines },
-            AgentAction::SearchCode { path, query, .. } =>
-                MotorAction::SearchCode { path, query },
-            AgentAction::SearchMemory { query, .. } =>
-                MotorAction::SearchMemory { query },
-            AgentAction::ScrapeUrl { url, prompt, .. } =>
-                MotorAction::ScrapeUrl { url, prompt },
-            AgentAction::ReplaceLines {
-                path, start_line, end_line, replacement, ..
-            } => MotorAction::ReplaceLines {
-                path, start_line, end_line, replacement
-            },
-            AgentAction::RunTests { test_target, .. } =>
-                MotorAction::RunTests { test_target },
-            AgentAction::AtomicPatch { patches, .. } =>
-                MotorAction::AtomicPatch { patches },
-            AgentAction::DiffPatch { path, search, replace, .. } =>
-                MotorAction::DiffPatch { path, search, replace },
-            AgentAction::PatchFunction {
-                path, function_name, new_body, ..
-            } => MotorAction::PatchFunction {
-                path, function_name, new_body
-            },
-            AgentAction::PatchFile { path, target, replacement, .. } =>
-                MotorAction::PatchFile { path, target, replacement },
-            AgentAction::SynthesizeReport { output_path, source_files, .. } =>
-                MotorAction::SynthesizeReport { output_path, source_files },
-            AgentAction::Halt { reasoning, .. } =>
-                MotorAction::Halt { reasoning },
+            AgentAction::ExecuteCommand { command, .. } => MotorAction::ExecuteCommand { command },
+            AgentAction::WriteFile { path, content, .. } => {
+                MotorAction::WriteFile { path, content }
+            }
+            AgentAction::ReadFile { path, .. } => MotorAction::ReadFile { path },
+            AgentAction::ReadFunction { path, function_name, .. } => {
+                MotorAction::ReadFunction { path, function_name }
+            }
+            AgentAction::ReadFileChunk { path, start_line, max_lines, .. } => {
+                MotorAction::ReadFileChunk { path, start_line, max_lines }
+            }
+            AgentAction::SearchCode { path, query, .. } => MotorAction::SearchCode { path, query },
+            AgentAction::SearchMemory { query, .. } => MotorAction::SearchMemory { query },
+            AgentAction::ScrapeUrl { url, prompt, .. } => MotorAction::ScrapeUrl { url, prompt },
+            AgentAction::ReplaceLines { path, start_line, end_line, replacement, .. } => {
+                MotorAction::ReplaceLines { path, start_line, end_line, replacement }
+            }
+            AgentAction::RunTests { test_target, .. } => MotorAction::RunTests { test_target },
+            AgentAction::AtomicPatch { patches, .. } => MotorAction::AtomicPatch { patches },
+            AgentAction::DiffPatch { path, search, replace, .. } => {
+                MotorAction::DiffPatch { path, search, replace }
+            }
+            AgentAction::PatchFunction { path, function_name, new_body, .. } => {
+                MotorAction::PatchFunction { path, function_name, new_body }
+            }
+            AgentAction::PatchFile { path, target, replacement, .. } => {
+                MotorAction::PatchFile { path, target, replacement }
+            }
+            AgentAction::SynthesizeReport { output_path, source_files, .. } => {
+                MotorAction::SynthesizeReport { output_path, source_files }
+            }
+            AgentAction::Halt { reasoning, .. } => MotorAction::Halt { reasoning },
             _ => {
-                return Err(
-                    "AgentAction has no supported MotorAction translation".to_string()
-                );
+                return Err("AgentAction has no supported MotorAction translation".to_string());
             }
         };
 
@@ -115,9 +107,7 @@ mod action_translation_tests {
 
     #[test]
     fn intentional_halt_remains_halt() {
-        let action = parse_action(
-            r#"{"type":"halt","reasoning":"intentional stop"}"#
-        );
+        let action = parse_action(r#"{"type":"halt","reasoning":"intentional stop"}"#);
 
         let translated = MotorCortex::translate_action(action).unwrap();
 
@@ -130,7 +120,7 @@ mod action_translation_tests {
     #[test]
     fn patch_file_maps_to_patch_file() {
         let action = parse_action(
-            r#"{"type":"patch_file","path":"src/lib.rs","target":"old","replacement":"new"}"#
+            r#"{"type":"patch_file","path":"src/lib.rs","target":"old","replacement":"new"}"#,
         );
 
         let translated = MotorCortex::translate_action(action).unwrap();
@@ -146,18 +136,14 @@ mod action_translation_tests {
 
     #[test]
     fn vmo_create_is_rejected_instead_of_becoming_halt() {
-        let action = parse_action(
-            r#"{"type":"vmo_create","size":4096}"#
-        );
+        let action = parse_action(r#"{"type":"vmo_create","size":4096}"#);
 
         assert!(MotorCortex::translate_action(action).is_err());
     }
 
     #[test]
     fn spawn_subagent_is_rejected_instead_of_becoming_halt() {
-        let action = parse_action(
-            r#"{"type":"spawn_subagent","instruction":"test"}"#
-        );
+        let action = parse_action(r#"{"type":"spawn_subagent","instruction":"test"}"#);
 
         assert!(MotorCortex::translate_action(action).is_err());
     }

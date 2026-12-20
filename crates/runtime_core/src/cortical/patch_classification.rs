@@ -19,38 +19,26 @@ pub(crate) async fn classify_patch_action(action: &AgentAction) -> anyhow::Resul
     {
         let original = tokio::fs::read_to_string(path).await?;
         Ok(if original == *new_body {
-            PatchClass::Idempotent {
-                path: path.clone(),
-                function_name: function_name.clone(),
-            }
+            PatchClass::Idempotent { path: path.clone(), function_name: function_name.clone() }
         } else {
-            PatchClass::Mutation {
-                path: path.clone(),
-                function_name: function_name.clone(),
-            }
+            PatchClass::Mutation { path: path.clone(), function_name: function_name.clone() }
         })
     }
     #[cfg(feature = "ast-mutation")]
     {
-    let original = tokio::fs::read_to_string(path).await?;
-    let patched = nexus_ast_tool::mutation::ReplaceFunctionBody::apply_for_path(
-        std::path::Path::new(path),
-        &original,
-        function_name,
-        new_body,
-    )?;
+        let original = tokio::fs::read_to_string(path).await?;
+        let patched = nexus_ast_tool::mutation::ReplaceFunctionBody::apply_for_path(
+            std::path::Path::new(path),
+            &original,
+            function_name,
+            new_body,
+        )?;
 
-    Ok(if patched != original {
-        PatchClass::Mutation {
-            path: path.clone(),
-            function_name: function_name.clone(),
-        }
-    } else {
-        PatchClass::Idempotent {
-            path: path.clone(),
-            function_name: function_name.clone(),
-        }
-    })
+        Ok(if patched != original {
+            PatchClass::Mutation { path: path.clone(), function_name: function_name.clone() }
+        } else {
+            PatchClass::Idempotent { path: path.clone(), function_name: function_name.clone() }
+        })
     }
 }
 

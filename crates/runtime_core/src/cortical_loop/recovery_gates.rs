@@ -2,12 +2,9 @@
 //! for `CorticalLoop::handle_strategize`.
 
 use super::*;
-use crate::cortical::halt_claims::{
-    is_grounding_skip_token, is_ident, word_present, SKIP,
-};
+use crate::cortical::halt_claims::{is_grounding_skip_token, is_ident, word_present, SKIP};
 
 pub(crate) use crate::evidence_ledger::strip_read_bodies_for_markers;
-
 
 /// Count real strategy-violation observations, ignoring text quoted inside
 /// READ_OK bodies (this file contains the marker literally).
@@ -702,16 +699,16 @@ mod leaked_call_tests {
 #[cfg(test)]
 fn strip_lineage_blocks(evidence: &str) -> String {
     let mut out = String::new();
-    let mut skipping = false;
+    let mut depth: usize = 0;
     for line in evidence.lines() {
         let t = line.trim_start();
         if t.starts_with("[DAG LINEAGE INHERITED EVIDENCE") {
-            skipping = true;
+            depth += 1;
             continue;
         }
-        if skipping {
+        if depth > 0 {
             if t.starts_with("[DAG LINEAGE COMPLETE") {
-                skipping = false;
+                depth -= 1;
             }
             continue;
         }
@@ -1503,10 +1500,7 @@ mod veto_pivot_tests {
     }
 }
 
-pub(crate) fn is_allowed_deliverable_target(
-    session: &EpistemicSession,
-    path: &str,
-) -> bool {
+pub(crate) fn is_allowed_deliverable_target(session: &EpistemicSession, path: &str) -> bool {
     !session.contract.read_only
         || session
             .contract
@@ -1595,27 +1589,18 @@ mod citation_recovery_tests {
             reasoning: "w".into(),
             confidence: 0.9,
         };
-        assert!(!is_citation_verify_recon_action(
-            "write_file:audit.md", false, &s, &grep));
+        assert!(!is_citation_verify_recon_action("write_file:audit.md", false, &s, &grep));
         s.local_evidence.push_str("\n[WRITE_TRUNCATION] bad\n");
-        assert!(is_citation_verify_recon_action(
-            "write_file:audit.md", false, &s, &grep));
-        assert!(is_citation_verify_recon_action(
-            "write_file:audit.md", false, &s, &chunk));
-        assert!(!is_citation_verify_recon_action(
-            "write_file:audit.md", true, &s, &grep));
-        assert!(!is_citation_verify_recon_action(
-            "read_file:src/lib.rs", false, &s, &grep));
-        assert!(!is_citation_verify_recon_action(
-            "write_file:audit.md", false, &s, &mutating));
-        assert!(!is_citation_verify_recon_action(
-            "write_file:audit.md", false, &s, &write));
+        assert!(is_citation_verify_recon_action("write_file:audit.md", false, &s, &grep));
+        assert!(is_citation_verify_recon_action("write_file:audit.md", false, &s, &chunk));
+        assert!(!is_citation_verify_recon_action("write_file:audit.md", true, &s, &grep));
+        assert!(!is_citation_verify_recon_action("read_file:src/lib.rs", false, &s, &grep));
+        assert!(!is_citation_verify_recon_action("write_file:audit.md", false, &s, &mutating));
+        assert!(!is_citation_verify_recon_action("write_file:audit.md", false, &s, &write));
         s.local_evidence.push_str("\n[WRITE_OK] audit.md\n");
-        assert!(!is_citation_verify_recon_action(
-            "write_file:audit.md", false, &s, &grep));
+        assert!(!is_citation_verify_recon_action("write_file:audit.md", false, &s, &grep));
     }
 }
-
 
 #[cfg(test)]
 mod batch5_regression_tests {
@@ -1648,10 +1633,7 @@ mod batch5_regression_tests {
     #[test]
     fn strip_outer_markdown_fence_cleans_wrapper_and_preserves_body() {
         let raw = "markdown\n# Report\n\nSection body\n\nEND OF REPORT\n";
-        assert_eq!(
-            strip_outer_markdown_fence(raw),
-            "# Report\n\nSection body\n\nEND OF REPORT\n"
-        );
+        assert_eq!(strip_outer_markdown_fence(raw), "# Report\n\nSection body\n\nEND OF REPORT\n");
         let normal = "# Heading\n\nBody line.\n";
         assert_eq!(strip_outer_markdown_fence(normal), normal);
     }
@@ -1669,12 +1651,10 @@ mod batch5_regression_tests {
     }
 }
 
-
 #[cfg(test)]
 mod auto_halt_symbol_tests {
     use super::super::preflight::{
-        condense_pytest_output,
-        unresolved_pytest_conformance_failure,
+        condense_pytest_output, unresolved_pytest_conformance_failure,
         unresolved_pytest_conformance_needs_inspection,
     };
     use super::auto_halt_report_aggregated;
@@ -1774,8 +1754,10 @@ mod breaker_fix_tests {
     }
 }
 
-
-pub(super) fn is_locked_artifact_verify_read(active_strategy: &str, session: &EpistemicSession) -> bool {
+pub(super) fn is_locked_artifact_verify_read(
+    active_strategy: &str,
+    session: &EpistemicSession,
+) -> bool {
     let Some(target) = active_strategy.strip_prefix("read_file:").map(str::trim) else {
         return false;
     };
@@ -1877,10 +1859,7 @@ mod rewrite_episode_tests {
             "[HALT_REJECTED] bad 2\n",
         );
         assert!(artifact_rewrite_available(ev, "m.md"));
-        let ev3 = format!(
-            "{}[WRITE_OK] m.md\n[HALT_REJECTED] bad 3\n",
-            ev
-        );
+        let ev3 = format!("{}[WRITE_OK] m.md\n[HALT_REJECTED] bad 3\n", ev);
         assert!(!artifact_rewrite_available(&ev3, "m.md"));
     }
 }
@@ -1904,14 +1883,22 @@ mod ledger_differential_tests {
 
     fn critic_vetoed_halt_reasoning_only_legacy(evidence: &str) -> bool {
         let cleaned = strip_read_bodies_for_markers(evidence);
-        let last_write = ["[WRITE_OK]", "[PATCH_FUNCTION_OK]", "[DIFF_PATCH_OK]", "[REPLACE_LINES_OK]"]
-            .iter()
-            .filter_map(|m| cleaned.rfind(m))
-            .max();
-        let Some(w) = last_write else { return false; };
-        let Some(v) = cleaned.rfind("[CRITIC_VETO]") else { return false; };
-        if v <= w { return false; }
-        let veto_line = cleaned[v..].lines().next().unwrap_or("").to_ascii_lowercase().replace('`', "");
+        let last_write =
+            ["[WRITE_OK]", "[PATCH_FUNCTION_OK]", "[DIFF_PATCH_OK]", "[REPLACE_LINES_OK]"]
+                .iter()
+                .filter_map(|m| cleaned.rfind(m))
+                .max();
+        let Some(w) = last_write else {
+            return false;
+        };
+        let Some(v) = cleaned.rfind("[CRITIC_VETO]") else {
+            return false;
+        };
+        if v <= w {
+            return false;
+        }
+        let veto_line =
+            cleaned[v..].lines().next().unwrap_or("").to_ascii_lowercase().replace('`', "");
         let targets_halt = veto_line.contains("proposed action is a halt")
             || veto_line.contains("proposed halt is vetoed")
             || veto_line.contains("halt reasoning")
@@ -1933,18 +1920,15 @@ mod ledger_differential_tests {
             return false;
         }
         let cleaned = strip_read_bodies_for_markers(evidence);
-        let last_write = ["[WRITE_OK]", "[DIFF_PATCH_OK]", "[REPLACE_LINES_OK]", "[PATCH_FUNCTION_OK]"]
+        let last_write =
+            ["[WRITE_OK]", "[DIFF_PATCH_OK]", "[REPLACE_LINES_OK]", "[PATCH_FUNCTION_OK]"]
+                .iter()
+                .filter_map(|m| cleaned.rfind(m))
+                .max();
+        let last_reject = ["[CRITIC_VETO]", "[HALT_REJECTED]", "[HALT_REJECTED_SUMMARY_MISMATCH]"]
             .iter()
             .filter_map(|m| cleaned.rfind(m))
             .max();
-        let last_reject = [
-            "[CRITIC_VETO]",
-            "[HALT_REJECTED]",
-            "[HALT_REJECTED_SUMMARY_MISMATCH]",
-        ]
-        .iter()
-        .filter_map(|m| cleaned.rfind(m))
-        .max();
         match (last_write, last_reject) {
             (Some(w), Some(r)) => r > w,
             _ => false,

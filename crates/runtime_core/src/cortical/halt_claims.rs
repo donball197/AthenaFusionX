@@ -204,8 +204,16 @@ fn searched_for(evidence: &str, sym: &str) -> bool {
 fn is_os_signal(sym: &str) -> bool {
     matches!(
         sym,
-        "SIGKILL" | "SIGTERM" | "SIGINT" | "SIGHUP" | "SIGQUIT"
-            | "SIGABRT" | "SIGSEGV" | "SIGPIPE" | "SIGSTOP" | "SIGCONT"
+        "SIGKILL"
+            | "SIGTERM"
+            | "SIGINT"
+            | "SIGHUP"
+            | "SIGQUIT"
+            | "SIGABRT"
+            | "SIGSEGV"
+            | "SIGPIPE"
+            | "SIGSTOP"
+            | "SIGCONT"
     )
 }
 
@@ -284,7 +292,8 @@ fn proposed_diff_scope_start(content: &str) -> Option<usize> {
         if let Some(rest) = t.strip_prefix("```") {
             if !in_fence {
                 in_fence = true;
-                if rest.trim().to_ascii_lowercase().starts_with("diff") && first_diff_off.is_none() {
+                if rest.trim().to_ascii_lowercase().starts_with("diff") && first_diff_off.is_none()
+                {
                     first_diff_off = Some(line_off);
                 }
             } else {
@@ -474,19 +483,14 @@ fn diff_declared_idents(content: &str) -> std::collections::BTreeSet<String> {
         let Some(&kw) = tokens.get(i) else {
             continue;
         };
-        if !matches!(
-            kw,
-            "fn" | "struct" | "enum" | "trait" | "type" | "const" | "static" | "mod"
-        ) {
+        if !matches!(kw, "fn" | "struct" | "enum" | "trait" | "type" | "const" | "static" | "mod") {
             continue;
         }
         let Some(&raw_name) = tokens.get(i + 1) else {
             continue;
         };
-        let name: String = raw_name
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-            .collect();
+        let name: String =
+            raw_name.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
         if is_ident(&name) {
             out.insert(name);
         }
@@ -496,8 +500,8 @@ fn diff_declared_idents(content: &str) -> std::collections::BTreeSet<String> {
 
 fn is_proposed_or_fixture_symbol(content: &str, sym: &str) -> bool {
     const OS_SIGNALS: &[&str] = &[
-        "SIGKILL", "SIGTERM", "SIGINT", "SIGHUP", "SIGQUIT",
-        "SIGABRT", "SIGSEGV", "SIGPIPE", "SIGSTOP", "SIGCONT",
+        "SIGKILL", "SIGTERM", "SIGINT", "SIGHUP", "SIGQUIT", "SIGABRT", "SIGSEGV", "SIGPIPE",
+        "SIGSTOP", "SIGCONT",
     ];
     if OS_SIGNALS.contains(&sym) {
         return true;
@@ -618,11 +622,7 @@ pub fn halt_root_cause_conflicts_with_artifact(
     } else if let Some(pos) = h_lower.find("root cause:") {
         let start = pos + "root cause:".len();
         let rest = h_lower[start..].trim_start_matches([' ', '\t', '\r', '\n']);
-        let end = rest
-            .find("\n\n")
-            .or_else(|| rest.find("\n## "))
-            .unwrap_or(rest.len())
-            .min(400);
+        let end = rest.find("\n\n").or_else(|| rest.find("\n## ")).unwrap_or(rest.len()).min(400);
         rest[..end].trim()
     } else {
         return None;
@@ -633,23 +633,32 @@ pub fn halt_root_cause_conflicts_with_artifact(
 
     let art_lower = artifact_body.to_ascii_lowercase();
     let sec1_end = art_lower
-        .find("
-## 2")
-        .or_else(|| art_lower.find("
-2."))
-        .or_else(|| art_lower.find("
-2)"))
+        .find(
+            "
+## 2",
+        )
+        .or_else(|| {
+            art_lower.find(
+                "
+2.",
+            )
+        })
+        .or_else(|| {
+            art_lower.find(
+                "
+2)",
+            )
+        })
         .unwrap_or(art_lower.len());
     let sec1 = &art_lower[..sec1_end];
 
     const STOP: &[&str] = &[
-        "failure", "error", "status", "state", "issue", "defect", "report",
-        "check", "value", "logic", "wrong", "never", "always", "could",
-        "would", "should", "which", "there", "their", "where", "being",
-        "while", "after", "before", "without", "because", "cause", "tasks",
-        "nodes", "files", "lines", "calls", "returns", "handled", "handling",
-        "missing", "valid", "invalid", "during", "when", "from", "into",
-        "with", "that", "this", "then", "does", "have",
+        "failure", "error", "status", "state", "issue", "defect", "report", "check", "value",
+        "logic", "wrong", "never", "always", "could", "would", "should", "which", "there", "their",
+        "where", "being", "while", "after", "before", "without", "because", "cause", "tasks",
+        "nodes", "files", "lines", "calls", "returns", "handled", "handling", "missing", "valid",
+        "invalid", "during", "when", "from", "into", "with", "that", "this", "then", "does",
+        "have",
     ];
 
     let rc_files: Vec<&str> = rc_clause
@@ -657,18 +666,19 @@ pub fn halt_root_cause_conflicts_with_artifact(
         .filter_map(|raw| {
             let trimmed = raw.trim_matches(['.', '-', '/']);
             let base = trimmed.rsplit('/').next().unwrap_or(trimmed);
-            if base.ends_with(".rs") || base.ends_with(".py") || base.ends_with(".ts") || base.ends_with(".go") {
+            if base.ends_with(".rs")
+                || base.ends_with(".py")
+                || base.ends_with(".ts")
+                || base.ends_with(".go")
+            {
                 Some(base)
             } else {
                 None
             }
         })
         .collect();
-    let missing_files: Vec<&str> = rc_files
-        .iter()
-        .copied()
-        .filter(|f| !sec1.contains(*f))
-        .collect();
+    let missing_files: Vec<&str> =
+        rc_files.iter().copied().filter(|f| !sec1.contains(*f)).collect();
     if !rc_files.is_empty() && !missing_files.is_empty() {
         return Some(format!(
             "halt root cause cites file(s) {:?} which do not appear in Section 1 of the report on disk",
@@ -684,11 +694,8 @@ pub fn halt_root_cause_conflicts_with_artifact(
         return None;
     }
 
-    let missing_idents: Vec<&str> = tokens
-        .iter()
-        .copied()
-        .filter(|t| t.contains('_') && !art_lower.contains(t))
-        .collect();
+    let missing_idents: Vec<&str> =
+        tokens.iter().copied().filter(|t| t.contains('_') && !art_lower.contains(t)).collect();
     if !missing_idents.is_empty() {
         return Some(format!(
             "halt root cause cites {:?}, which does not appear in the report on disk (halt claims `{}`)",
@@ -803,7 +810,8 @@ mod write_consistency_tests {
     #[test]
     fn no_defect_token_is_allowed_and_test_rewrite_claim_is_rejected() {
         let ev = "[READ_OK] src/ex.rs\nFULL FILE CONTENT:\nfn run_step_with() {}\n#[test]\nfn run_step_stops_tick_on_first_failure() {}\n";
-        assert!(write_report_unverified_symbols("audit.md", "`NO_DEFECT`", ev, "Audit", false).is_empty());
+        assert!(write_report_unverified_symbols("audit.md", "`NO_DEFECT`", ev, "Audit", false)
+            .is_empty());
         let bad = "1. Root Cause\n`run_step_with` stops early.\n2. Evidence\n`run_step_stops_tick_on_first_failure`\n7. Test\nUpdate `run_step_stops_tick_on_first_failure` to allow continuing.";
         let conflicts = super::write_report_claim_conflicts("audit.md", bad, ev);
         assert!(
@@ -2192,7 +2200,11 @@ fn claim_ticked_idents(s: &str) -> Vec<String> {
             let ok = last.len() >= 4
                 && last.contains('_')
                 && last.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-            if ok { Some(last.to_string()) } else { None }
+            if ok {
+                Some(last.to_string())
+            } else {
+                None
+            }
         })
         .collect()
 }
@@ -2214,7 +2226,8 @@ fn claim_extract_tests(evidence: &str) -> Vec<(String, String)> {
                     let mut k = j;
                     let mut brace_depth: isize = 0;
                     let mut saw_open_brace = false;
-                    while k < lines.len() && k < j + 40 && !(k > j && lines[k].trim() == "#[test]") {
+                    while k < lines.len() && k < j + 40 && !(k > j && lines[k].trim() == "#[test]")
+                    {
                         let t = lines[k].trim_start();
                         if k > j
                             && (t.starts_with("[READ_OK]")
@@ -2270,6 +2283,9 @@ fn has_unnegated_rewrite_kw(line: &str) -> bool {
         "fix `",
         "codifying the defect",
         "flawed",
+        "reconcile ",
+        "alter ",
+        "adapt ",
     ];
     const NEGATIONS: &[&str] = &[
         "do not ",
@@ -2303,9 +2319,9 @@ fn has_unnegated_rewrite_kw(line: &str) -> bool {
                     .rfind(|c: char| matches!(c, ';' | ',' | '.' | '—' | '\n'))
                     .map_or(0, |p| p + line[p..].chars().next().map_or(1, char::len_utf8));
                 let prefix = line[clause_start..idx].trim_start();
-                let negated = NEGATIONS
-                    .iter()
-                    .any(|neg| prefix.ends_with(neg) || (prefix.len() <= 24 && prefix.contains(neg)));
+                let negated = NEGATIONS.iter().any(|neg| {
+                    prefix.ends_with(neg) || (prefix.len() <= 24 && prefix.contains(neg))
+                });
                 if !negated {
                     return true;
                 }
@@ -2316,6 +2332,79 @@ fn has_unnegated_rewrite_kw(line: &str) -> bool {
     false
 }
 
+fn has_diff_patch_hunk(content: &str) -> bool {
+    let mut in_diff = false;
+    let mut saw_change = false;
+    for raw in content.lines() {
+        let t = raw.trim_start();
+        if t.starts_with("```") {
+            let lang = t.trim_start_matches('`').trim();
+            if in_diff {
+                if saw_change {
+                    return true;
+                }
+                in_diff = false;
+            } else if lang.eq_ignore_ascii_case("diff") {
+                in_diff = true;
+                saw_change = false;
+            }
+            continue;
+        }
+        if in_diff
+            && ((t.starts_with('+') && !t.starts_with("+++"))
+                || (t.starts_with('-') && !t.starts_with("---")))
+        {
+            saw_change = true;
+        }
+    }
+    false
+}
+
+fn self_contradicts_intended_design(content: &str) -> Option<&'static str> {
+    if content.contains("NO_DEFECT") || !has_diff_patch_hunk(content) {
+        return None;
+    }
+    const AFFIRM: &[&str] = &[
+        "is the intended design",
+        "is intended design",
+        "is the intended behavior",
+        "works as intended",
+        "functioning as intended",
+        "not a reliability defect",
+        "not a genuine defect",
+        "no genuine defect",
+    ];
+    const NEG: &[&str] = &[
+        "not the intended",
+        "isn't the intended",
+        "not intended",
+        "does not work as intended",
+        "doesn't work as intended",
+        "never intended",
+    ];
+    const CONCESSIVE: &[&str] = &["while ", "although ", "even though ", "whereas "];
+    for raw in content.lines() {
+        let low = raw.to_ascii_lowercase();
+        for &phrase in AFFIRM {
+            let Some(pos) = low.find(phrase) else { continue };
+            let pre = &low[..pos];
+            if NEG.iter().any(|n| pre.contains(n)) {
+                continue;
+            }
+            let head = pre.trim_start();
+            if CONCESSIVE.iter().any(|c| head.starts_with(c)) {
+                continue;
+            }
+            let post = &low[pos + phrase.len()..];
+            if post.contains(", but ") || post.contains("however") {
+                continue;
+            }
+            return Some(phrase);
+        }
+    }
+    None
+}
+
 pub fn write_report_claim_conflicts(path: &str, content: &str, evidence: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     if !is_report_artifact(path) {
@@ -2323,10 +2412,8 @@ pub fn write_report_claim_conflicts(path: &str, content: &str, evidence: &str) -
     }
 
     // (a) test contradiction
-    let root_end = content
-        .find("\n2.")
-        .or_else(|| content.find("\n## 2"))
-        .or_else(|| content.find("\n2)"));
+    let root_end =
+        content.find("\n2.").or_else(|| content.find("\n## 2")).or_else(|| content.find("\n2)"));
     let root: String = match root_end {
         Some(e) => content[..e].to_string(),
         None => content.chars().take(1500).collect(),
@@ -2385,9 +2472,20 @@ pub fn write_report_claim_conflicts(path: &str, content: &str, evidence: &str) -
 
     // (b) never-stored claims vs assignments in source
     const PHRASES: [&str; 14] = [
-        "never stored", "not stored", "never stores", "does not store", "doesn't store",
-        "fails to store", "never persisted", "not persisted", "never captured",
-        "fails to capture", "never propagated", "not propagated", "never set", "never updated",
+        "never stored",
+        "not stored",
+        "never stores",
+        "does not store",
+        "doesn't store",
+        "fails to store",
+        "never persisted",
+        "not persisted",
+        "never captured",
+        "fails to capture",
+        "never propagated",
+        "not propagated",
+        "never set",
+        "never updated",
     ];
     for line in content.lines() {
         let low = line.to_lowercase();
@@ -2396,9 +2494,8 @@ pub fn write_report_claim_conflicts(path: &str, content: &str, evidence: &str) -
         }
         for ident in claim_ticked_idents(line) {
             let needle = format!(".{} = ", ident);
-            if let Some(src) = evidence
-                .lines()
-                .find(|l| l.contains(&needle) && l.trim_end().ends_with(';'))
+            if let Some(src) =
+                evidence.lines().find(|l| l.contains(&needle) && l.trim_end().ends_with(';'))
             {
                 let snippet: String = src.trim().chars().take(100).collect();
                 let msg = format!(
@@ -2409,6 +2506,15 @@ pub fn write_report_claim_conflicts(path: &str, content: &str, evidence: &str) -
                     out.push(msg);
                 }
             }
+        }
+    }
+    if let Some(phrase) = self_contradicts_intended_design(content) {
+        let msg = format!(
+            "report proposes a diff patch while also concluding existing behavior `{}` (contradictory defect claim; either report NO_DEFECT or report a genuine defect)",
+            phrase
+        );
+        if !out.contains(&msg) {
+            out.push(msg);
         }
     }
     out.truncate(3);
@@ -2447,6 +2553,23 @@ mod claim_conflict_tests {
         let r = "1. Root cause\nThe code never stores `result_evidence` on failure.\n\n2. Evidence\nx\n";
         assert!(write_report_claim_conflicts(P, r, "").is_empty());
     }
+
+    #[test]
+    fn flags_reconcile_alter_and_intended_design_paradox() {
+        let r1 = "1. Root cause\n`run_step_with` returns Ok.\n".to_string()
+            + "2. Tests\nPatch must reconcile `run_step_stops_tick_on_first_failure`.\n";
+        let c1 = write_report_claim_conflicts(P, &r1, TEST_SRC);
+        assert!(c1.iter().any(|m| m.contains("altering/invalidating")));
+        let r2 = concat!(
+            "1. Root cause\n`run_step_with` returns Ok.\n",
+            "2. Patch\n```diff\n- return Ok(n);\n+ return Err(e);\n```\n",
+            "8. Risks\nKeeping Ok is the intended design (not `run_step_stops_tick_on_first_failure`).\n"
+        );
+        let c2 = write_report_claim_conflicts(P, r2, TEST_SRC);
+        assert!(c2.iter().any(|m| m.contains("is the intended design")));
+        let ok = "1. Root cause\n`get_ready` hangs.\n2. Patch\n```diff\n- a\n+ b\n```\n8. Notes\nWhile X works as intended, Y hangs.\n";
+        assert!(write_report_claim_conflicts(P, ok, "").is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -2457,10 +2580,8 @@ mod rule_of_law_followup_tests {
     fn proposed_helpers_and_fixture_ids_are_exempt_and_case_flip_hint_suppressed() {
         let ev = "[READ_OK] src/graph.rs\nFULL FILE CONTENT:\npub enum Build { A }\npub fn get_ready_tasks() {}\n";
         let report = "5. Proposed patch\n- Add a helper `mark_blocked_dependents` that scans nodes.\n- Add a unit test with a task whose `id` is `child`.\n```diff\n+fn blocked_tasks() {}\n```\n";
-        assert!(
-            write_report_unverified_with_suggestions("audit.md", report, ev, "Audit", false)
-                .is_empty()
-        );
+        assert!(write_report_unverified_with_suggestions("audit.md", report, ev, "Audit", false)
+            .is_empty());
         // Bare ungrounded claim outside proposal context is still flagged, without `child` -> `Build`.
         let bad = "1. Root cause\n`child` is broken in production.\n";
         let res = write_report_unverified_with_suggestions("audit.md", bad, ev, "Audit", false);
@@ -2501,7 +2622,11 @@ mod rule_of_law_followup_tests {
     #[test]
     fn grade_a_fixture_absence_stdlib_and_colon_root_cause() {
         let report = "## 1. Root cause\n- `graph.rs:40` `get_ready_tasks` skips `InProgress`.\n## 3. Trigger\n- Trigger: node `B` depends on node `A`; `A` fails. `B` is absent because `A` never completed.\n";
-        let abs = write_report_unsupported_absences("mission_05_reliability_defect.md", report, "[READ_OK] graph.rs\npub fn get_ready_tasks() {}");
+        let abs = write_report_unsupported_absences(
+            "mission_05_reliability_defect.md",
+            report,
+            "[READ_OK] graph.rs\npub fn get_ready_tasks() {}",
+        );
         assert!(abs.is_empty(), "expected fixture letters A/B exempt, got {:?}", abs);
 
         assert!(is_grounding_skip_token("position"));
@@ -2530,10 +2655,8 @@ mod rule_of_law_anti_thrash_tests {
             "- Send `SIGKILL` to the process.\n",
             "5. Proposed patch\n- Add a `reset_in_progress` helper in `graph.rs`.\n",
         );
-        assert!(
-            write_report_unverified_with_suggestions("audit.md", report, ev, "Audit", false)
-                .is_empty()
-        );
+        assert!(write_report_unverified_with_suggestions("audit.md", report, ev, "Audit", false)
+            .is_empty());
     }
 
     #[test]
@@ -2589,8 +2712,7 @@ pub fn get_ready_tasks() {}
             "+fn invented_helper() {}\n",
             "```\n",
         );
-        let unverified =
-            write_report_unverified_symbols("audit.md", report, ev, "Audit", false);
+        let unverified = write_report_unverified_symbols("audit.md", report, ev, "Audit", false);
         assert!(
             unverified.iter().any(|s| s == "invented_helper"),
             "a later proposed declaration must not validate an earlier production claim"
@@ -2635,7 +2757,9 @@ pub fn get_ready_tasks() {}
             "- We should remove `run_dag_reports_failed`.\n",
         );
         let conflicts = write_report_claim_conflicts("audit.md", unsafe_clause, ev);
-        assert!(conflicts.iter().any(|c| c.contains("run_step_returns_zero_on_missing_dependency")));
+        assert!(conflicts
+            .iter()
+            .any(|c| c.contains("run_step_returns_zero_on_missing_dependency")));
         assert!(conflicts.iter().any(|c| c.contains("run_dag_reports_failed")));
     }
 

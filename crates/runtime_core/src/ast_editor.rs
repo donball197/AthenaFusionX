@@ -1,6 +1,6 @@
-use anyhow::Result;
 #[cfg(feature = "ast-mutation")]
 use anyhow::Context;
+use anyhow::Result;
 #[cfg(feature = "ast-mutation")]
 use nexus_ast_tool::mutation::{MutationStrategy, ReplaceFunctionBody};
 #[cfg(feature = "ast-mutation")]
@@ -10,37 +10,23 @@ pub struct AstEditor;
 
 impl AstEditor {
     #[cfg(feature = "ast-mutation")]
-    pub fn update_function(
-        path: &str,
-        function_name: &str,
-        new_body: &str,
-    ) -> Result<String> {
-        let source = std::fs::read_to_string(path).with_context(|| {
-            format!("AstEditor failed to read source at '{}'", path)
-        })?;
+    pub fn update_function(path: &str, function_name: &str, new_body: &str) -> Result<String> {
+        let source = std::fs::read_to_string(path)
+            .with_context(|| format!("AstEditor failed to read source at '{}'", path))?;
         let target_path = std::path::Path::new(path);
         let patched = if SupportedLanguage::from_path(target_path).is_some() {
-            ReplaceFunctionBody::apply_for_path(
-                target_path, &source, function_name, new_body,
-            )
+            ReplaceFunctionBody::apply_for_path(target_path, &source, function_name, new_body)
         } else {
             ReplaceFunctionBody.apply(&source, function_name, new_body)
         }
         .map_err(|e| {
-            anyhow::anyhow!(
-                "AstEditor failed '{}' in '{}': {}",
-                function_name, path, e,
-            )
+            anyhow::anyhow!("AstEditor failed '{}' in '{}': {}", function_name, path, e,)
         })?;
         Ok(patched)
     }
 
     #[cfg(not(feature = "ast-mutation"))]
-    pub fn update_function(
-        _path: &str,
-        _function_name: &str,
-        _new_body: &str,
-    ) -> Result<String> {
+    pub fn update_function(_path: &str, _function_name: &str, _new_body: &str) -> Result<String> {
         anyhow::bail!("AstEditor requires ast-mutation feature")
     }
 }

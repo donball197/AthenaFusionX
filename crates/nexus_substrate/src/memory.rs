@@ -5,9 +5,7 @@ use crate::taint::TaintLabel;
 /// is propagated: a security migration must not be swallowed
 /// by `.ok()`.
 fn is_safe_sql_ident(s: &str) -> bool {
-    !s.is_empty()
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 async fn ensure_column(
@@ -22,14 +20,10 @@ async fn ensure_column(
         || definition.contains("--")
         || definition.contains("/*")
     {
-        return Err(sqlx::Error::Protocol(
-            "unsafe SQL identifier in ensure_column".into(),
-        ));
+        return Err(sqlx::Error::Protocol("unsafe SQL identifier in ensure_column".into()));
     }
     let pragma = format!("PRAGMA table_info({table})");
-    let rows = sqlx::query(sqlx::AssertSqlSafe(pragma))
-        .fetch_all(pool)
-        .await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(pragma)).fetch_all(pool).await?;
     let exists = rows.iter().any(|r| {
         let name: String = r.get("name");
         name == column
@@ -37,9 +31,7 @@ async fn ensure_column(
     if exists {
         return Ok(());
     }
-    let sql = format!(
-        "ALTER TABLE {table} ADD COLUMN {column} {definition}",
-    );
+    let sql = format!("ALTER TABLE {table} ADD COLUMN {column} {definition}",);
     sqlx::query(sqlx::AssertSqlSafe(sql)).execute(pool).await?;
     Ok(())
 }
@@ -665,9 +657,7 @@ impl MemoryPalace {
         let fts_hits = if query_text.trim().is_empty() {
             Vec::new()
         } else {
-            self.search_memories_limit(query_text, candidate_k)
-                .await
-                .unwrap_or_default()
+            self.search_memories_limit(query_text, candidate_k).await.unwrap_or_default()
         };
 
         let mut fused: std::collections::HashMap<_, (AgentMemory, f64)> =
@@ -681,10 +671,7 @@ impl MemoryPalace {
             let id = m.id;
             let delta = 1.0 / (RRF_C + vec_rank as f64);
             vec_rank += 1;
-            fused
-                .entry(id)
-                .and_modify(|(_, s)| *s += delta)
-                .or_insert((m, delta));
+            fused.entry(id).and_modify(|(_, s)| *s += delta).or_insert((m, delta));
         }
 
         let mut fts_rank = 1usize;
@@ -695,10 +682,7 @@ impl MemoryPalace {
             let id = m.id;
             let delta = 1.0 / (RRF_C + fts_rank as f64);
             fts_rank += 1;
-            fused
-                .entry(id)
-                .and_modify(|(_, s)| *s += delta)
-                .or_insert((m, delta));
+            fused.entry(id).and_modify(|(_, s)| *s += delta).or_insert((m, delta));
         }
 
         let max_rrf = 2.0 / (RRF_C + 1.0);
@@ -1093,10 +1077,7 @@ impl MemoryPalace {
 
     /// Prune stale Completed/Aborted plan_runs beyond `max_retain`.
     /// Never removes Active or Suspended plans.
-    pub async fn prune_terminal_plan_runs(
-        &self,
-        max_retain: u32,
-    ) -> Result<u64, sqlx::Error> {
+    pub async fn prune_terminal_plan_runs(&self, max_retain: u32) -> Result<u64, sqlx::Error> {
         let res = sqlx::query(
             "DELETE FROM plan_runs
              WHERE status IN ('Completed', 'Aborted')
@@ -1260,8 +1241,7 @@ mod scoped_recall_e2e_tests {
     async fn hybrid_search_fuses_fts5_and_vector_respecting_taint() {
         let db = temp_db_path();
         cleanup(&db);
-        let palace =
-            MemoryPalace::new(db.to_str().unwrap()).await.expect("open");
+        let palace = MemoryPalace::new(db.to_str().unwrap()).await.expect("open");
 
         let mut vec_query = vec![0.0f32; EMBEDDING_DIM];
         vec_query[0] = 1.0;
@@ -1487,12 +1467,11 @@ mod recovery_ownership_tests {
         };
         let pruned = palace.prune_terminal_plan_runs(1).await.expect("prune");
         assert_eq!(pruned, 2);
-        let kept: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM plan_runs ORDER BY updated_at ASC",
-        )
-        .fetch_all(&pool)
-        .await
-        .expect("fetch");
+        let kept: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM plan_runs ORDER BY updated_at ASC")
+                .fetch_all(&pool)
+                .await
+                .expect("fetch");
         assert_eq!(kept, vec!["act-1", "susp-1", "comp-new"]);
     }
 }

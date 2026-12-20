@@ -225,21 +225,16 @@ pub struct FsQuery {
     path: Option<String>,
 }
 
-fn safe_path(
-    ws: &Path,
-    user_path: &str,
-) -> Result<PathBuf, (StatusCode, Json<serde_json::Value>)> {
+fn safe_path(ws: &Path, user_path: &str) -> Result<PathBuf, (StatusCode, Json<serde_json::Value>)> {
     use nexus_cli_utils::{resolve_workspace_path, PathScopeError};
     match resolve_workspace_path(ws, user_path, false) {
         Ok(p) => Ok(p),
-        Err(PathScopeError::Empty) => Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "PATH_EMPTY" })),
-        )),
-        Err(PathScopeError::TraversalDenied) => Err((
-            StatusCode::FORBIDDEN,
-            Json(json!({ "error": "PATH_TRAVERSAL_DENIED" })),
-        )),
+        Err(PathScopeError::Empty) => {
+            Err((StatusCode::BAD_REQUEST, Json(json!({ "error": "PATH_EMPTY" }))))
+        }
+        Err(PathScopeError::TraversalDenied) => {
+            Err((StatusCode::FORBIDDEN, Json(json!({ "error": "PATH_TRAVERSAL_DENIED" }))))
+        }
     }
 }
 
@@ -264,13 +259,8 @@ pub async fn fs_write_handler(
     Json(payload): Json<serde_json::Value>,
 ) -> impl IntoResponse {
     let user_path = payload["path"].as_str().unwrap_or_default();
-    let Some(content) =
-        payload.get("content").and_then(|v| v.as_str())
-    else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "CONTENT_MISSING" })),
-        )
+    let Some(content) = payload.get("content").and_then(|v| v.as_str()) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "CONTENT_MISSING" })))
             .into_response();
     };
     match safe_path(&state.workspace_root, user_path) {

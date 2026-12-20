@@ -102,7 +102,6 @@ impl ExecutiveCortex {
         }
     }
 
-
     async fn handle_command(&mut self, cmd: ExecutiveCommand) {
         match cmd {
             ExecutiveCommand::InjectGoal { plan_id, objective, parent_id } => {
@@ -141,7 +140,6 @@ impl ExecutiveCortex {
         }
     }
 }
-
 
 // v1.9 hard evidence gate:
 // Before marking a GoalNode / strategy as Proven, call:

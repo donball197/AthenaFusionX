@@ -164,7 +164,9 @@ fn sync_dir(_dir: &std::path::Path) -> std::io::Result<()> {
 /// so directory entries for a first-created journal survive crash. No-op on
 /// non-Unix; does NOT provide cross-process mutual exclusion (no flock).
 fn ensure_parent_dir(path: &std::path::Path) -> std::io::Result<()> {
-    let Some(parent) = path.parent() else { return Ok(()); };
+    let Some(parent) = path.parent() else {
+        return Ok(());
+    };
     if parent.as_os_str().is_empty() || parent.exists() {
         return Ok(());
     }
@@ -178,11 +180,7 @@ fn ensure_parent_dir(path: &std::path::Path) -> std::io::Result<()> {
         }
     }
     std::fs::create_dir_all(parent)?;
-    let anchor = if cur.as_os_str().is_empty() {
-        std::path::Path::new(".")
-    } else {
-        cur
-    };
+    let anchor = if cur.as_os_str().is_empty() { std::path::Path::new(".") } else { cur };
     sync_dir(anchor)?;
     for dir in missing.into_iter().rev() {
         sync_dir(&dir)?;
@@ -232,11 +230,8 @@ impl JournalFileLock {
         let mut lock_os = journal_path.as_os_str().to_os_string();
         lock_os.push(".lock");
         let lock_path = std::path::PathBuf::from(lock_os);
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .read(true)
-            .open(&lock_path)?;
+        let file =
+            std::fs::OpenOptions::new().create(true).write(true).read(true).open(&lock_path)?;
         let fd = file.as_raw_fd();
         loop {
             let rc = unsafe { libc::flock(fd, libc::LOCK_EX) };
@@ -318,10 +313,8 @@ impl Journal {
                     Ok(())
                 }
                 Err((idx, msg)) => {
-                    let err_msg = format!(
-                        "journal {} corrupt at line {idx}: {msg}",
-                        self.path.display()
-                    );
+                    let err_msg =
+                        format!("journal {} corrupt at line {idx}: {msg}", self.path.display());
                     self.poison_reason = Some(err_msg.clone());
                     Err(std::io::Error::new(std::io::ErrorKind::InvalidData, err_msg))
                 }
@@ -381,10 +374,7 @@ impl Journal {
         } else if rec.turn <= self.last_turn {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
-                format!(
-                    "explicit turn {} must be > last_turn {}",
-                    rec.turn, self.last_turn
-                ),
+                format!("explicit turn {} must be > last_turn {}", rec.turn, self.last_turn),
             ));
         } else {
             rec.turn
@@ -395,18 +385,15 @@ impl Journal {
         let mut buf = serde_json::to_string(&rec).map_err(std::io::Error::other)?.into_bytes();
         buf.push(b'\n');
 
-        let (mut f, created) = match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&self.path)
-        {
-            Ok(f) => (f, true),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let f = std::fs::OpenOptions::new().append(true).open(&self.path)?;
-                (f, false)
-            }
-            Err(e) => return Err(e),
-        };
+        let (mut f, created) =
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&self.path) {
+                Ok(f) => (f, true),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let f = std::fs::OpenOptions::new().append(true).open(&self.path)?;
+                    (f, false)
+                }
+                Err(e) => return Err(e),
+            };
 
         let write_res = {
             #[cfg(test)]
@@ -491,13 +478,10 @@ impl Journal {
             if line.trim().is_empty() {
                 continue;
             }
-            let rec: TurnRecord = serde_json::from_str(line)
-                .map_err(|e| (i, format!("malformed JSON: {e}")))?;
+            let rec: TurnRecord =
+                serde_json::from_str(line).map_err(|e| (i, format!("malformed JSON: {e}")))?;
             if rec.turn <= last_turn {
-                return Err((
-                    i,
-                    format!("non-increasing turn {} <= {}", rec.turn, last_turn),
-                ));
+                return Err((i, format!("non-increasing turn {} <= {}", rec.turn, last_turn)));
             }
             if rec.prev_hash != prev {
                 return Err((
@@ -817,10 +801,7 @@ mod tests {
         let p = std::env::temp_dir().join(format!(
             "afx_journal_tail_{}_{}.jsonl",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
         ));
         let mut a = rec(1, &"0".repeat(64));
         a.seal();
@@ -848,11 +829,7 @@ mod tests {
         );
         assert_eq!(Journal::verify_chain(&ok_body), None);
 
-        let bad_body = format!(
-            "{}{}\n",
-            ok_body,
-            serde_json::to_string(&c).unwrap()
-        );
+        let bad_body = format!("{}{}\n", ok_body, serde_json::to_string(&c).unwrap());
         assert_eq!(Journal::verify_chain(&bad_body), Some(2));
     }
 
@@ -894,7 +871,8 @@ mod tests {
             ("sync_parent", AppendFailPoint::SyncParentDir, true),
         ];
         for (name, point, fail_on_create) in cases {
-            let dir = std::env::temp_dir().join(format!("nexus_j12_{}_{}", std::process::id(), name));
+            let dir =
+                std::env::temp_dir().join(format!("nexus_j12_{}_{}", std::process::id(), name));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             let path = dir.join("journal.jsonl");

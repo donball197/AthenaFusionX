@@ -13,9 +13,7 @@ pub enum ProviderKind {
 
 impl ProviderKind {
     pub fn detect(model_or_provider: &str) -> Self {
-        let env_p = env::var("NEXUS_PROVIDER")
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+        let env_p = env::var("NEXUS_PROVIDER").unwrap_or_default().to_ascii_lowercase();
         if env_p == "nvidia" {
             return ProviderKind::Nvidia;
         }
@@ -103,11 +101,8 @@ impl UniversalProvider {
             }
         }
 
-        let auth_key = if !api_key.trim().is_empty() {
-            api_key.trim().to_string()
-        } else {
-            resolved.api_key
-        };
+        let auth_key =
+            if !api_key.trim().is_empty() { api_key.trim().to_string() } else { resolved.api_key };
 
         let res = client
             .post(&url)
@@ -119,9 +114,8 @@ impl UniversalProvider {
 
         let status = res.status();
         let raw = res.text().await?;
-        let body: Value = serde_json::from_str(&raw).map_err(|e| {
-            anyhow!("API returned HTTP {} with invalid JSON: {}", status, e)
-        })?;
+        let body: Value = serde_json::from_str(&raw)
+            .map_err(|e| anyhow!("API returned HTTP {} with invalid JSON: {}", status, e))?;
 
         if !status.is_success() {
             let msg = body
@@ -144,14 +138,10 @@ impl UniversalProvider {
             .split_once('\n')
             .and_then(|(first, rest)| {
                 let fl = first.trim();
-                if fl != "```"
-                    && !fl.eq_ignore_ascii_case("```json")
-                {
+                if fl != "```" && !fl.eq_ignore_ascii_case("```json") {
                     return None;
                 }
-                if let Some((body, last)) =
-                    rest.rsplit_once('\n')
-                {
+                if let Some((body, last)) = rest.rsplit_once('\n') {
                     (last.trim() == "```").then(|| body.trim())
                 } else {
                     (rest.trim() == "```").then_some("")
@@ -170,13 +160,7 @@ mod tests {
     fn detect_follows_canonical_routing() {
         assert_eq!(ProviderKind::detect("gemma-4-26b"), ProviderKind::Google);
         assert_eq!(ProviderKind::detect("google/gemma-2"), ProviderKind::Nvidia);
-        assert_eq!(
-            ProviderKind::detect("gemma-3-31b-e4b"),
-            ProviderKind::OpenAiCompatible
-        );
-        assert_eq!(
-            ProviderKind::detect("Beam-501B"),
-            ProviderKind::OpenAiCompatible
-        );
+        assert_eq!(ProviderKind::detect("gemma-3-31b-e4b"), ProviderKind::OpenAiCompatible);
+        assert_eq!(ProviderKind::detect("Beam-501B"), ProviderKind::OpenAiCompatible);
     }
 }

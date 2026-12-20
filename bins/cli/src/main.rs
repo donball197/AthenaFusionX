@@ -4,19 +4,13 @@ use std::io::{self, Write};
 use std::process::Command;
 use tokio_tungstenite::connect_async;
 
-fn daemon_urls_from_env(
-    api_url: Option<&str>,
-    bind: Option<&str>,
-) -> (String, String) {
+fn daemon_urls_from_env(api_url: Option<&str>, bind: Option<&str>) -> (String, String) {
     let base = api_url
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.trim_end_matches('/').to_string())
         .unwrap_or_else(|| {
-            let b = bind
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("127.0.0.1:3000");
+            let b = bind.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("127.0.0.1:3000");
             if b.starts_with("http://") || b.starts_with("https://") {
                 b.trim_end_matches('/').to_string()
             } else if let Some(rest) = b.strip_prefix("0.0.0.0:") {
@@ -110,9 +104,7 @@ fn split_heredoc_delimiter(line: &str) -> Option<String> {
 async fn main() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
     if std::env::args().skip(1).any(|a| a == "--tui") {
-        use terminal_core::tui::{
-            parse_tui_args, print_tui_help, run_tui, TuiArgResult,
-        };
+        use terminal_core::tui::{parse_tui_args, print_tui_help, run_tui, TuiArgResult};
         let rest = std::env::args().skip(1).filter(|a| a != "--tui");
         return match parse_tui_args(rest) {
             TuiArgResult::Help => {
@@ -436,17 +428,11 @@ mod daemon_url_tests {
     fn maps_default_bind_and_https() {
         assert_eq!(
             daemon_urls_from_env(None, None),
-            (
-                "http://127.0.0.1:3000".into(),
-                "ws://127.0.0.1:3000".into()
-            )
+            ("http://127.0.0.1:3000".into(), "ws://127.0.0.1:3000".into())
         );
         assert_eq!(
             daemon_urls_from_env(None, Some("0.0.0.0:3001")),
-            (
-                "http://127.0.0.1:3001".into(),
-                "ws://127.0.0.1:3001".into()
-            )
+            ("http://127.0.0.1:3001".into(), "ws://127.0.0.1:3001".into())
         );
         assert_eq!(
             daemon_urls_from_env(Some("https://host:8443/"), None),

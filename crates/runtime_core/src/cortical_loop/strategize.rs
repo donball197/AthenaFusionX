@@ -2,27 +2,21 @@
 
 use super::preflight::*;
 use super::recovery_gates::*;
-use super::write_gate::{
-    deliverable_contract_defects, deliverable_truncation_flags,
-};
+use super::write_gate::{deliverable_contract_defects, deliverable_truncation_flags};
 use super::*;
 use crate::cortical::python_conformance::is_python_test_file;
 
-pub use super::recovery_gates::auto_halt_report_aggregated;
-pub(crate) use super::preflight::{
-    is_deliverable_alias,
-    unresolved_pytest_conformance_failure,
-    unresolved_pytest_conformance_needs_inspection,
-};
 pub(super) use super::preflight::{
-    condense_pytest_output, latest_pytest_pass_fail,
-    run_delegated_python_test_check_with_lf,
+    condense_pytest_output, latest_pytest_pass_fail, run_delegated_python_test_check_with_lf,
     should_use_pytest_last_failed,
 };
+pub(crate) use super::preflight::{
+    is_deliverable_alias, unresolved_pytest_conformance_failure,
+    unresolved_pytest_conformance_needs_inspection,
+};
+pub use super::recovery_gates::auto_halt_report_aggregated;
 pub(crate) use super::recovery_gates::{
-    auto_halt_report_gate_pass,
-    strip_read_bodies_for_markers,
-    veto_mandated_pivot_ok,
+    auto_halt_report_gate_pass, strip_read_bodies_for_markers, veto_mandated_pivot_ok,
     veto_pivot_strategy,
 };
 
@@ -178,10 +172,9 @@ impl CorticalLoop {
         let evidence_history = if raw_ev.chars().count() <= 150_000 {
             raw_ev
         } else {
-            crate::epistemic_engine::EpistemicEngine::
-                compress_preserving_reads_budget_cap(
-                    &raw_ev, 16_000, 24_000, 190_000, 55_000,
-                )
+            crate::epistemic_engine::EpistemicEngine::compress_preserving_reads_budget_cap(
+                &raw_ev, 16_000, 24_000, 190_000, 55_000,
+            )
         };
 
         // Phase-aware mandate:
@@ -300,17 +293,14 @@ impl CorticalLoop {
                 !coverage_gaps_closed,
             );
             let needs_existing_read = |p: &str| -> bool {
-                let is_write_target =
-                    targets.iter().any(|t| is_deliverable_alias(p, t));
+                let is_write_target = targets.iter().any(|t| is_deliverable_alias(p, t));
                 let test_target = is_write_target
                     && (crate::cortical::python_conformance::is_python_test_file(p)
                         || p.to_ascii_lowercase().contains("test_"));
                 std::path::Path::new(p).is_file() && !test_target
             };
-            let mut refs: Vec<String> = raw_refs
-                .into_iter()
-                .filter(|r| needs_existing_read(r))
-                .collect();
+            let mut refs: Vec<String> =
+                raw_refs.into_iter().filter(|r| needs_existing_read(r)).collect();
             for t in &targets {
                 if crate::cortical::source_ref::is_code_or_test_path(t)
                     && needs_existing_read(t)
@@ -318,9 +308,7 @@ impl CorticalLoop {
                         &session.local_evidence,
                         t,
                     )
-                    && !refs
-                        .iter()
-                        .any(|r| crate::evidence_paths::paths_equivalent(r, t))
+                    && !refs.iter().any(|r| crate::evidence_paths::paths_equivalent(r, t))
                 {
                     refs.push(t.clone());
                 }
@@ -329,9 +317,8 @@ impl CorticalLoop {
         } else {
             Vec::new()
         };
-        let command_only_objective = objective_requires_execute_command_only(
-            &session.contract.objective,
-        );
+        let command_only_objective =
+            objective_requires_execute_command_only(&session.contract.objective);
         let write_phase_ready = !command_only_objective
             && Self::write_phase_ready(
                 &session.contract,
@@ -354,9 +341,20 @@ impl CorticalLoop {
         // strategies, so the Cortex must supply the correct strategy here.
         // AUTO-VERIFY: after a report artifact is written, read it back once so the
         // verifier has a READ_OK to pair claims against, before any halt is forced.
+        let obj_lower = session.contract.objective.to_ascii_lowercase();
+        let verify_read_all = obj_lower.contains("read_file")
+            && (obj_lower.contains("after writing")
+                || obj_lower.contains("verify")
+                || obj_lower.contains("exist on disk"));
         let auto_verify_path: Option<String> =
             session.contract.required_artifact_paths.iter().map(|a| a.path.to_string()).find(|p| {
-                if !(p.ends_with(".md") || p.ends_with(".txt")) {
+                let is_report = p.ends_with(".md") || p.ends_with(".txt");
+                if !is_report && !verify_read_all {
+                    return false;
+                }
+                if !is_report
+                    && !crate::evidence_markers::has_artifact_write(&session.local_evidence, p)
+                {
                     return false;
                 }
                 // Look only at evidence AFTER the most recent write of
@@ -419,6 +417,13 @@ impl CorticalLoop {
                 })
             })
         };
+        let mutation_satisfied = mutation_phase_satisfied(
+            &session.contract,
+            &unwritten_targets,
+            &session.local_evidence,
+        );
+        let pending_verify_cmd =
+            unmet_verification_command(&session.contract, &session.local_evidence);
         let mut active_strategy = if let Some(ref reread_path) = stuck_forced_reread_target {
             let s = format!("read_file:{}", reread_path);
             self.log(format!(
@@ -441,18 +446,19 @@ impl CorticalLoop {
                         .map(|c| c.lines().filter(|l| !l.trim().is_empty()).count() >= 10)
                         .unwrap_or(false)
             });
-            if target_existing_multiline && (!requires_structured_deliverable_early || unwritten_targets.first().is_some_and(|t| t.ends_with(".py"))) {
+            if target_existing_multiline
+                && (!requires_structured_deliverable_early
+                    || unwritten_targets.first().is_some_and(|t| t.ends_with(".py")))
+            {
                 let target = &unwritten_targets[0];
                 let cleaned_ev = strip_read_bodies_for_markers(&session.local_evidence);
-                let slice_attached = cleaned_ev
-                    .rfind("[WRITE_CONFORMANCE_FAILED]")
-                    .is_some_and(|pos| {
+                let slice_attached =
+                    cleaned_ev.rfind("[WRITE_CONFORMANCE_FAILED]").is_some_and(|pos| {
                         session.local_evidence[pos..]
                             .contains(&format!("[CONFORMANCE_FILE_SLICE] {}", target))
                     });
-                let latest_fail_needs_unread_inspect = cleaned_ev
-                    .rfind("[WRITE_CONFORMANCE_FAILED]")
-                    .is_some_and(|pos| {
+                let latest_fail_needs_unread_inspect =
+                    cleaned_ev.rfind("[WRITE_CONFORMANCE_FAILED]").is_some_and(|pos| {
                         let tail = &cleaned_ev[pos..];
                         !recon_ready_for_write
                             || tail.contains("ModuleNotFoundError:")
@@ -505,16 +511,19 @@ impl CorticalLoop {
                 || artifact_vetoed_after_last_write(&session.local_evidence);
             self.log(format!(
                 "[LOCK DEBUG] on_disk={} multiline={} prior={} structured_early={}",
-                existing_on_disk, existing_multiline, prior_attempt, requires_structured_deliverable_early
+                existing_on_disk,
+                existing_multiline,
+                prior_attempt,
+                requires_structured_deliverable_early
             ));
             let strategy = if existing_multiline
                 && prior_attempt
                 && (!requires_structured_deliverable_early || target.ends_with(".py"))
             {
-                let slice_attached = cleaned_ev
-                    .rfind("[WRITE_CONFORMANCE_FAILED]")
-                    .is_some_and(|pos| {
-                        session.local_evidence[pos..].contains(&format!("[CONFORMANCE_FILE_SLICE] {}", target))
+                let slice_attached =
+                    cleaned_ev.rfind("[WRITE_CONFORMANCE_FAILED]").is_some_and(|pos| {
+                        session.local_evidence[pos..]
+                            .contains(&format!("[CONFORMANCE_FILE_SLICE] {}", target))
                     });
                 if pytest_failure_unresolved && !read_loop_vetoed_since_edit && !slice_attached {
                     format!("surgical_edit_or_inspect:{}", target)
@@ -535,7 +544,10 @@ impl CorticalLoop {
                 } else {
                     format!("surgical_edit:{}", target)
                 }
-            } else if existing_on_disk && prior_attempt && (!requires_structured_deliverable_early || target.ends_with(".py")) {
+            } else if existing_on_disk
+                && prior_attempt
+                && (!requires_structured_deliverable_early || target.ends_with(".py"))
+            {
                 format!("edit_or_write:{}", target)
             } else {
                 format!("write_file:{}", target)
@@ -547,8 +559,7 @@ impl CorticalLoop {
             ));
 
             strategy
-        } else if !unread_source_refs.is_empty()
-            && (recon_ready_for_write || !has_recon_conditions)
+        } else if !unread_source_refs.is_empty() && (recon_ready_for_write || !has_recon_conditions)
         {
             let ref_path = &unread_source_refs[0];
             let s = format!("read_file:{}", ref_path);
@@ -564,15 +575,12 @@ impl CorticalLoop {
                 .contract
                 .required_artifact_paths
                 .first()
-                .is_some_and(|a| {
-                    a.path.ends_with(".py") && std::path::Path::new(&a.path).is_file()
-                })
+                .is_some_and(|a| a.path.ends_with(".py") && std::path::Path::new(&a.path).is_file())
         {
             let target = &session.contract.required_artifact_paths[0].path;
             let cleaned_ev = strip_read_bodies_for_markers(&session.local_evidence);
-            let slice_attached = cleaned_ev
-                .rfind("[WRITE_CONFORMANCE_FAILED]")
-                .is_some_and(|pos| {
+            let slice_attached =
+                cleaned_ev.rfind("[WRITE_CONFORMANCE_FAILED]").is_some_and(|pos| {
                     session.local_evidence[pos..]
                         .contains(&format!("[CONFORMANCE_FILE_SLICE] {}", target))
                 });
@@ -600,10 +608,7 @@ impl CorticalLoop {
                 target, s
             ));
             s
-        } else if auto_verify_path.is_some()
-            && unwritten_targets.is_empty()
-            && crate::evidence_markers::has_mutation_marker(&session.local_evidence)
-        {
+        } else if auto_verify_path.is_some() && unwritten_targets.is_empty() && mutation_satisfied {
             let p = auto_verify_path.clone().unwrap_or_default();
             self.log(format!(
                 "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m Artifact written; forcing verification read `read_file:{}` before halt.",
@@ -630,7 +635,7 @@ impl CorticalLoop {
         } else if session.contract.is_mutation_task
             && !session.contract.required_artifact_paths.is_empty()
             && unwritten_targets.is_empty()
-            && crate::evidence_markers::has_mutation_marker(&session.local_evidence)
+            && mutation_satisfied
             && artifact_vetoed_after_last_write(&session.local_evidence)
             && citation_veto_pending(&session.local_evidence)
             && !grep_evidence_present(&session.local_evidence)
@@ -684,7 +689,7 @@ impl CorticalLoop {
         } else if (session.contract.is_mutation_task
             || !session.contract.required_artifact_paths.is_empty())
             && unwritten_targets.is_empty()
-            && crate::evidence_markers::has_mutation_marker(&session.local_evidence)
+            && mutation_satisfied
             && !session.contract.required_artifact_paths.is_empty()
             && critic_veto_demands_halt(&session.local_evidence)
             && !crate::evidence_ledger::EvidenceLedger::from_evidence(&session.local_evidence)
@@ -707,12 +712,13 @@ impl CorticalLoop {
         } else if (session.contract.is_mutation_task
             || !session.contract.required_artifact_paths.is_empty())
             && unwritten_targets.is_empty()
-            && crate::evidence_markers::has_mutation_marker(&session.local_evidence)
+            && mutation_satisfied
             && !session.contract.required_artifact_paths.is_empty()
             && (crate::evidence_ledger::EvidenceLedger::from_evidence(&session.local_evidence)
                 .facts(None)
-                .mission_verify_failed_after_last_write || (artifact_vetoed_after_last_write(&session.local_evidence)
-                && !critic_veto_demands_halt(&session.local_evidence)))
+                .mission_verify_failed_after_last_write
+                || (artifact_vetoed_after_last_write(&session.local_evidence)
+                    && !critic_veto_demands_halt(&session.local_evidence)))
             && {
                 let target = session
                     .contract
@@ -720,7 +726,9 @@ impl CorticalLoop {
                     .first()
                     .map(|a| a.path.as_str())
                     .unwrap_or("");
-                artifact_rewrite_available(&session.local_evidence, target)
+                !rejection_requests_more_evidence(&session.local_evidence)
+                    && !crate::cortical::source_ref::is_code_or_test_path(target)
+                    && artifact_rewrite_available(&session.local_evidence, target)
             }
         {
             // CRITIC ARTIFACT-VETO RECOVERY -- when the Adversarial Critic
@@ -778,76 +786,42 @@ impl CorticalLoop {
         } else if (session.contract.is_mutation_task
             || !session.contract.required_artifact_paths.is_empty())
             && unwritten_targets.is_empty()
-            && crate::evidence_markers::has_mutation_marker(&session.local_evidence)
+            && mutation_satisfied
             && !pytest_inspect_pending
             && !pytest_failure_unresolved
-            && session.contract.conditions.iter().any(|c| {
-                matches!(
-                    c,
-                    crate::completion_engine::CompletionCondition::CommandExecutionVerified { .. }
-                        | crate::completion_engine::CompletionCondition::MathematicalExecutionVerified { .. }
-                ) && !crate::cortical::contract_advance::condition_is_met(
-                    c,
-                    &session.local_evidence,
-                )
-            })
+            && pending_verify_cmd.is_some()
         {
             let clean_ev = strip_read_bodies_for_markers(&session.local_evidence);
-            let last_mut = [
-                "[WRITE_OK]",
-                "[DIFF_PATCH_OK]",
-                "[REPLACE_LINES_OK]",
-                "[PATCH_FUNCTION_OK]",
-            ]
-            .iter()
-            .filter_map(|m| clean_ev.rfind(m))
-            .max()
-            .unwrap_or(0);
+            let last_mut = last_mutation_offset(&clean_ev);
             let cmd_failed_since_mut = clean_ev[last_mut..].contains("[CMD_ERR]")
                 || clean_ev[last_mut..].contains("[ACTION FAILED]");
             if cmd_failed_since_mut {
-                if let Some(target) = session
-                    .contract
-                    .required_artifact_paths
-                    .iter()
-                    .find(|a| a.path.ends_with(".py"))
-                    .map(|a| a.path.clone())
-                {
-                    format!("surgical_edit:{}", target)
-                } else {
-                    h_content.clone()
-                }
+                post_write_cmd_repair_strategy(&session.contract, &clean_ev, last_mut, &h_content)
             } else {
-                let cmd = session
-                    .contract
-                    .conditions
-                    .iter()
-                    .find_map(|c| match c {
-                        crate::completion_engine::CompletionCondition::CommandExecutionVerified {
-                            command,
-                        }
-                        | crate::completion_engine::CompletionCondition::MathematicalExecutionVerified {
-                            command,
-                        } if !crate::cortical::contract_advance::condition_is_met(
-                            c,
-                            &session.local_evidence,
-                        ) =>
-                        {
-                            Some(command.clone())
-                        }
-                        _ => None,
-                    })
-                    .unwrap_or_default();
-                let strategy = format!("execute_command:{}", cmd);
+                let cmd = pending_verify_cmd.clone().unwrap_or_default();
+                let strategy = if cmd.is_empty() {
+                    "execute_command".to_string()
+                } else {
+                    format!("execute_command:{}", cmd)
+                };
                 self.log(format!(
                     "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m Artifact write/conformance complete; forcing verification command `{}`.",
-                    cmd
+                    strategy
                 ));
-                let marker = format!("[VERIFY_CMD_PHASE] {}", cmd);
+                let marker = if cmd.is_empty() {
+                    "[VERIFY_CMD_PHASE]".to_string()
+                } else {
+                    format!("[VERIFY_CMD_PHASE] {}", cmd)
+                };
                 if !session.local_evidence.contains(&marker) {
+                    let note = if cmd.is_empty() {
+                        "execute the verification command(s) required by the objective"
+                    } else {
+                        "execute this verification command"
+                    };
                     session.local_evidence.push_str(&format!(
-                        "\n{} (Deliverable conforms; execute this verification command via `execute_command` before halting.)\n",
-                        marker
+                        "\n{} (Deliverable conforms; {} via `execute_command` before halting.)\n",
+                        marker, note
                     ));
                 }
                 strategy
@@ -857,40 +831,10 @@ impl CorticalLoop {
             && unwritten_targets.is_empty()
             && !pytest_inspect_pending
             && !pytest_failure_unresolved
-            && crate::evidence_markers::has_mutation_marker(&session.local_evidence)
+            && mutation_satisfied
             && (!halt_rejected_since_last_write(&session.local_evidence)
                 || critic_vetoed_halt_reasoning_only(&session.local_evidence))
-            && {
-                // If the contract carries ONLY write conditions (no reads,
-                // searches, or belief thresholds), skip the recon check --
-                // `reconnaissance_complete` returns false for a write-only
-                // contract because there are no recon conditions to satisfy.
-                // Otherwise, require the same recon_complete guard the
-                // read-halt branch below uses.
-                let has_write_condition = session.contract.conditions.iter().any(|c| {
-                    matches!(
-                        c,
-                        crate::completion_engine::CompletionCondition::WritePathAcquired { .. }
-                            | crate::completion_engine::CompletionCondition::WriteMarkerAcquired
-                    )
-                });
-                let no_recon_conditions = session.contract.conditions.iter().all(|c| {
-                    matches!(
-                        c,
-                        crate::completion_engine::CompletionCondition::WritePathAcquired { .. }
-                            | crate::completion_engine::CompletionCondition::WriteMarkerAcquired
-                            | crate::completion_engine::CompletionCondition::HaltDelivered
-                            | crate::completion_engine::CompletionCondition::MinBeliefScore(_)
-                            | crate::completion_engine::CompletionCondition::LineageEvidenceAcquired
-                    )
-                });
-                (has_write_condition && no_recon_conditions)
-                    || crate::completion_engine::SubgoalCompletionEngine::reconnaissance_complete(
-                        &session.contract,
-                        &session.local_evidence,
-                        1.0,
-                    )
-            }
+            && write_halt_conditions_satisfied(&session.contract, &session.local_evidence)
         {
             // MUTATION COMPLETE -- mutation-phase analog of the read-halt
             // branch below. A write-only contract (e.g. `WritePathAcquired`
@@ -1229,6 +1173,7 @@ impl CorticalLoop {
             let v_count = strategy_violation_count(&since_ok);
             let protected_phase_strategy = active_strategy == "halt"
                 || active_strategy.starts_with("write_file:")
+                || active_strategy == "execute_command"
                 || active_strategy.starts_with("execute_command:");
             if v_count >= 3 && !active_strategy.is_empty() && !protected_phase_strategy {
                 if let Some(rest) = active_strategy.strip_prefix("patch_function:") {
@@ -1574,16 +1519,54 @@ impl CorticalLoop {
         } else {
             String::new()
         };
+        let has_impl = session.contract.required_artifact_paths.iter().any(|a| {
+            let p = a.path.to_ascii_lowercase();
+            let code = [".py", ".rs", ".ts", ".js"].iter().any(|e| p.ends_with(e));
+            let test = p.contains("test_")
+                || p.contains("_test.")
+                || p.contains(".test.")
+                || p.contains("/tests/");
+            code && !test
+        });
+        let edit_tgt = active_strategy
+            .strip_prefix("surgical_edit:")
+            .or_else(|| active_strategy.strip_prefix("edit_or_write:"))
+            .map(str::trim)
+            .filter(|p| !p.is_empty());
+        let src_preview = if !conf_feedback.contains("[CONFORMANCE_FILE_SLICE]") {
+            edit_tgt
+                .and_then(|tp| std::fs::read_to_string(tp).ok().map(|c| (tp, c)))
+                .map(|(tp, c)| {
+                    let ls: Vec<String> = c
+                        .lines()
+                        .take(120)
+                        .enumerate()
+                        .map(|(i, l)| format!("{:4} | {}", i + 1, l))
+                        .collect();
+                    format!("\n[DELIVERABLE_SOURCE] {}\n{}", tp, ls.join("\n"))
+                })
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         let enhanced_mission = if conf_feedback.is_empty() {
             enhanced_mission
         } else {
-            self.log(
-                "\x1b[1;33m>> [CONFORMANCE FEEDBACK] Attached to strategist prompt.\x1b[0m"
-                    .to_string(),
-            );
+            self.log("\x1b[1;33m>> [CONFORMANCE FEEDBACK] Attached.\x1b[0m".to_string());
+            let rules = if has_impl {
+                "[REPAIR RULES] Deliverable implementation modules are \
+mutable. Fix the implementation bug to satisfy failing tests or \
+checks; do NOT weaken or alter tests to match buggy output."
+            } else {
+                "[REPAIR RULES] The source modules the tests exercise are \
+read-only ground truth. When an assertion fails because the module's \
+ACTUAL output differs from the expectation, update the test \
+expectation to actual behavior. Do NOT revert an earlier fix when a \
+later line fails; batch `diff_patch` or use `patch_function`."
+            };
             format!(
-                "{}\n{}\n[REPAIR RULES] The source modules the tests exercise are read-only ground truth. When an assertion fails because the module's ACTUAL output differs from the test's expectation (the failure shows the actual value), change the expectation to the actual behavior, derived from the config or inputs where possible. Do NOT revert or toggle back an earlier fix just because a later assertion line in the same test fails—read the exact line number in [CONFORMANCE_PROGRESS] / Defect details and fix only the remaining broken line. When multiple independent tests fail, you may batch multiple `diff_patch` actions in one JSON array, or replace an entire failing function via `patch_function` (supply the complete `def ...:` function including its signature). Use `search_code` on the defining module if unsure of expected shapes or arguments.{}",
-                enhanced_mission, conf_feedback, locked_target_hint
+                "{}\n{}\n{}{}{}",
+                enhanced_mission, conf_feedback, rules, locked_target_hint, src_preview
             )
         };
 
@@ -2193,9 +2176,12 @@ impl CorticalLoop {
             && !(crate::completion_engine::requires_semantic_verification(
                 &session.contract.objective,
             ) && !all_actions_repeat
-                && session
-                    .local_evidence
-                    .contains("[HALT_REJECTED] Mission verification failed"))
+                && crate::evidence_ledger::EvidenceLedger::from_evidence(
+                    &session.local_evidence,
+                )
+                .facts(None)
+                .last_mission_verify_reject
+                .is_some())
             // Never auto-halt while the read ledger still has an unread range:
             // a truncated first read satisfies ReadPathAcquired long before the
             // file has actually been read.
@@ -2234,23 +2220,10 @@ impl CorticalLoop {
                 && only_halt
                 && coverage_clean
             {
-                let has_unresolved_epistemic_rejection = {
-                    let clean = strip_read_bodies_for_markers(&session.local_evidence);
-                    let mut blocked = false;
-                    for l in clean.lines() {
-                        let t = l.trim_start();
-                        if t.starts_with("[WRITE_OK]")
-                            || t.starts_with("[PATCH_FUNCTION_OK]")
-                            || t.starts_with("[DIFF_PATCH_OK]")
-                            || t.starts_with("[REPLACE_LINES_OK]")
-                        {
-                            blocked = false;
-                        } else if t.starts_with("[HALT_REJECTED] Mission verification failed") {
-                            blocked = true;
-                        }
-                    }
-                    blocked
-                };
+                let has_unresolved_epistemic_rejection =
+                    crate::evidence_ledger::EvidenceLedger::from_evidence(&session.local_evidence)
+                        .facts(None)
+                        .mission_verify_failed_after_last_write;
                 if has_unresolved_epistemic_rejection {
                     self.log(format!(
                         "\x1b[1;31m>> [EPISTEMIC ESCALATION]\x1b[0m {} consecutive halt rejections with unresolved mission-level verifier failure; failing node instead of completing with digest.",
@@ -2260,12 +2233,11 @@ impl CorticalLoop {
                         "\n[EPISTEMIC_ESCALATION_FAILED] {} consecutive halt rejections with unresolved verifier failure.\n",
                         streak
                     ));
-                    return Ok(CortexState::Fail {
-                        belief: current_belief.min(0.49),
-                    });
+                    return Ok(CortexState::Fail { belief: current_belief.min(0.49) });
                 }
                 let digest = auto_halt_report_gate_pass(&session.local_evidence);
-                if session.contract.read_only && session.contract.required_artifact_paths.is_empty() {
+                if session.contract.read_only && session.contract.required_artifact_paths.is_empty()
+                {
                     self.log(format!(
                         "\x1b[1;35m>> [DIGEST ESCALATION]\x1b[0m {} consecutive halt rejections on pure read-only contract; completing node with digest.",
                         streak
@@ -2692,9 +2664,8 @@ impl CorticalLoop {
             let deliverable = path.ends_with(".md") || path.ends_with(".txt");
             let allowed_deliverable = is_allowed_deliverable_target(session, path);
             if deliverable && allowed_deliverable {
-                let norm_content = crate::cortical_loop::write_gate::normalize_diff_hunk_headers(
-                    content.as_str(),
-                );
+                let norm_content =
+                    crate::cortical_loop::write_gate::normalize_diff_hunk_headers(content.as_str());
                 *content = norm_content;
                 let mut contract_defects =
                     deliverable_contract_defects(&session.contract.objective, content);
@@ -2704,6 +2675,28 @@ impl CorticalLoop {
                     .is_empty();
                 let (mut unclosed_fence, mut truncated_ending, mut tiny) =
                     deliverable_truncation_flags(content, semantic);
+                let obj_l = session.contract.objective.to_ascii_lowercase();
+                let prose_rep = obj_l.contains("report")
+                    || obj_l.contains("audit")
+                    || obj_l.contains("summary")
+                    || obj_l.contains("findings");
+                use crate::completion_engine::CompletionCondition as CC;
+                let has_cmd = session.contract.conditions.iter().any(|c| {
+                    matches!(
+                        c,
+                        CC::CommandExecutionVerified { .. }
+                            | CC::MathematicalExecutionVerified { .. }
+                            | CC::CommandMarkerAcquired
+                    )
+                });
+                if path.ends_with(".txt")
+                    && !semantic
+                    && !prose_rep
+                    && !content.trim().is_empty()
+                    && (has_cmd || obj_l.contains("output") || obj_l.contains("stdout"))
+                {
+                    tiny = false;
+                }
                 let mut incomplete = unclosed_fence || truncated_ending;
                 let mut missing_contract = !contract_defects.is_empty();
 
@@ -2721,8 +2714,13 @@ impl CorticalLoop {
 
                 let collapsed_single_line =
                     contract_defects.iter().any(|d| d.contains("collapsed onto"));
-                if should_synthesize_fallback(incomplete, tiny, missing_contract, prior, collapsed_single_line)
-                {
+                if should_synthesize_fallback(
+                    incomplete,
+                    tiny,
+                    missing_contract,
+                    prior,
+                    collapsed_single_line,
+                ) {
                     let mut initial_reasons: Vec<String> = Vec::new();
                     if unclosed_fence {
                         initial_reasons.push("ends inside an unclosed ``` code fence".to_string());
@@ -2742,7 +2740,13 @@ impl CorticalLoop {
                         path_owned, summary
                     ));
                     if let Some(doc) = self
-                        .deliverable_write(session, &path_owned, &initial_reasons, &draft_owned, semantic)
+                        .deliverable_write(
+                            session,
+                            &path_owned,
+                            &initial_reasons,
+                            &draft_owned,
+                            semantic,
+                        )
                         .await
                     {
                         if let Some(AgentAction::WriteFile { content: dst, .. }) =
@@ -2991,10 +2995,14 @@ impl CorticalLoop {
             crate::action_gate::forced_search_from_evidence(&session.local_evidence)
         {
             let ftarget = format!("{}:{}", fpath, fquery);
-            if !crate::evidence_markers::search_checked_satisfied(&session.local_evidence, &ftarget) {
+            if !crate::evidence_markers::search_checked_satisfied(&session.local_evidence, &ftarget)
+            {
                 if let Some(AgentAction::SearchCode { path, query, .. }) = actions.first_mut() {
                     if path.trim() != fpath || !query.trim().eq_ignore_ascii_case(&fquery) {
-                        self.log(format!("[CORTEX] Rewriting search_code to forced target {}", ftarget));
+                        self.log(format!(
+                            "[CORTEX] Rewriting search_code to forced target {}",
+                            ftarget
+                        ));
                         *path = fpath;
                         *query = fquery;
                     }
@@ -3233,6 +3241,12 @@ impl CorticalLoop {
                     first_action,
                     AgentAction::ExecuteCommand { command, .. } if command.contains("pytest")
                 );
+            let post_cmd_fail_deliverable_edit_ok = is_cmd_fail_deliverable_repair(
+                &active_strategy,
+                &session.contract,
+                &session.local_evidence,
+                first_action,
+            );
 
             let stalled_patch_target = match first_action {
                 AgentAction::PatchFunction { path, function_name, .. }
@@ -3336,7 +3350,8 @@ impl CorticalLoop {
                         && !audit_read_pivot_ok
                         && !cross_action_pivot_ok
                         && !post_read_mutation_pivot_ok
-                        && !surgical_pytest_run_ok))
+                        && !surgical_pytest_run_ok
+                        && !post_cmd_fail_deliverable_edit_ok))
                 && !active_strategy.is_empty()
             {
                 self.log(format!(
@@ -3408,11 +3423,8 @@ impl CorticalLoop {
                         "[STRATEGY_VIOLATION] `{}` REQUIRES `patch_function` for `{}` (received `{}` targeting `{}`). Do NOT emit `{}` (`read_file`/`read_file_chunk` are disabled here); emit `patch_function` with a single `def` for the locked function/helper.",
                         active_strategy, rest, tool_name, target_str, tool_name
                     )
-                } else if let Some(target_path) =
-                    active_strategy.strip_prefix("read_file:")
-                {
-                    let (tool_name, actual_target) =
-                        action_tool_and_target(first_action);
+                } else if let Some(target_path) = active_strategy.strip_prefix("read_file:") {
+                    let (tool_name, actual_target) = action_tool_and_target(first_action);
                     let target_str = actual_target.unwrap_or("unknown");
                     format!(
                         concat!(
@@ -3427,11 +3439,8 @@ impl CorticalLoop {
                         target_str,
                         target_path.trim()
                     )
-                } else if let Some(target_path) =
-                    active_strategy.strip_prefix("read_file_chunk:")
-                {
-                    let (tool_name, actual_target) =
-                        action_tool_and_target(first_action);
+                } else if let Some(target_path) = active_strategy.strip_prefix("read_file_chunk:") {
+                    let (tool_name, actual_target) = action_tool_and_target(first_action);
                     let target_str = actual_target.unwrap_or("unknown");
                     format!(
                         concat!(
@@ -3444,11 +3453,8 @@ impl CorticalLoop {
                         target_str,
                         target_path.trim()
                     )
-                } else if let Some(target_path) =
-                    active_strategy.strip_prefix("write_file:")
-                {
-                    let (tool_name, actual_target) =
-                        action_tool_and_target(first_action);
+                } else if let Some(target_path) = active_strategy.strip_prefix("write_file:") {
+                    let (tool_name, actual_target) = action_tool_and_target(first_action);
                     let target_str = actual_target.unwrap_or("unknown");
                     format!(
                         concat!(
@@ -3459,10 +3465,7 @@ impl CorticalLoop {
                             "`write_file` or `read_file` in ",
                             "`execute_command`."
                         ),
-                        active_strategy,
-                        tool_name,
-                        target_str,
-                        target_path
+                        active_strategy, tool_name, target_str, target_path
                     )
                 } else {
                     format!(
@@ -3502,6 +3505,7 @@ impl CorticalLoop {
             }
         }
 
+        session.active_strategy = Some(active_strategy);
         Ok(CortexState::Critique { actions, proposal: raw_proposal, belief: current_belief })
     }
 
@@ -3648,10 +3652,7 @@ impl CorticalLoop {
             }
         };
         #[cfg(not(feature = "ast-mutation"))]
-        let lang_label = match std::path::Path::new(path)
-            .extension()
-            .and_then(|e| e.to_str())
-        {
+        let lang_label = match std::path::Path::new(path).extension().and_then(|e| e.to_str()) {
             Some("rs") => "Rust",
             Some("ts" | "tsx") => "TypeScript",
             Some("js" | "jsx" | "mjs") => "JavaScript",
@@ -3986,10 +3987,8 @@ impl CorticalLoop {
                     }
                     off += line.len();
                 }
-                let raw_b = tail[..end]
-                    .strip_prefix("FULL FILE CONTENT:\n")
-                    .unwrap_or(&tail[..end])
-                    .trim();
+                let raw_b =
+                    tail[..end].strip_prefix("FULL FILE CONTENT:\n").unwrap_or(&tail[..end]).trim();
                 let norm_b = raw_b.lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
                 if !norm_b.is_empty() {
                     prior_target_bodies.push(norm_b);
@@ -4081,8 +4080,7 @@ impl CorticalLoop {
                 defects.push("too short to be a complete deliverable".to_string());
             }
             {
-                let norm_doc =
-                    doc.trim().lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
+                let norm_doc = doc.trim().lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
                 if prior_target_bodies.iter().any(|b| b == &norm_doc) {
                     defects.push(
                         "output duplicates a previously rejected draft; choose a materially \
@@ -4116,8 +4114,7 @@ impl CorticalLoop {
 
 fn objective_requires_execute_command_only(objective: &str) -> bool {
     let lower = objective.to_ascii_lowercase();
-    lower.contains("only the execute_command")
-        || lower.contains("only execute_command")
+    lower.contains("only the execute_command") || lower.contains("only execute_command")
 }
 
 #[cfg(test)]
@@ -4130,9 +4127,7 @@ mod command_only_objective_tests {
         assert!(super::objective_requires_execute_command_only(
             "Step 2: Using ONLY execute_command, use sed"
         ));
-        assert!(!super::objective_requires_execute_command_only(
-            "Create Counter.svelte"
-        ));
+        assert!(!super::objective_requires_execute_command_only("Create Counter.svelte"));
     }
 }
 
@@ -4212,7 +4207,322 @@ mod marker_site_tests {
 
     #[test]
     fn rfind_pair_finds_both() {
-        let (a, b) = stripped_rfind_pair("[HALT_REJECTED] x\n[CMD_OK] y\n", "[HALT_REJECTED", "[CMD_OK]");
+        let (a, b) =
+            stripped_rfind_pair("[HALT_REJECTED] x\n[CMD_OK] y\n", "[HALT_REJECTED", "[CMD_OK]");
         assert!(a.is_some() && b.is_some() && b > a);
+    }
+}
+
+fn mutation_phase_satisfied(
+    contract: &crate::completion_engine::SubgoalContract,
+    unwritten_targets: &[String],
+    evidence: &str,
+) -> bool {
+    if crate::evidence_markers::has_mutation_marker(evidence) {
+        return true;
+    }
+    if contract.required_artifact_paths.is_empty() || !unwritten_targets.is_empty() {
+        return false;
+    }
+    use crate::completion_engine::CompletionCondition as CC;
+    let write_conds: Vec<CC> = contract
+        .conditions
+        .iter()
+        .filter(|c| {
+            matches!(
+                c,
+                CC::WriteMarkerAcquired
+                    | CC::WritePathAcquired { .. }
+                    | CC::PatchMarkerAcquired
+                    | CC::PatchPathAcquired { .. }
+            )
+        })
+        .cloned()
+        .collect();
+    crate::outcome_verifier::OutcomeVerifier::unmet_conditions(evidence, 1.0, &write_conds)
+        .is_empty()
+}
+
+fn unmet_verification_command(
+    contract: &crate::completion_engine::SubgoalContract,
+    evidence: &str,
+) -> Option<String> {
+    use crate::completion_engine::CompletionCondition as CC;
+    use crate::cortical::contract_advance::condition_is_met;
+    if let Some(cmd) = contract.conditions.iter().find_map(|c| match c {
+        CC::CommandExecutionVerified { command }
+        | CC::MathematicalExecutionVerified { command }
+            if !condition_is_met(c, evidence) =>
+        {
+            Some(command.trim().to_string())
+        }
+        _ => None,
+    }) {
+        return Some(cmd);
+    }
+    contract
+        .conditions
+        .iter()
+        .any(|c| matches!(c, CC::CommandMarkerAcquired) && !condition_is_met(c, evidence))
+        .then(String::new)
+}
+
+fn last_mutation_offset(clean_ev: &str) -> usize {
+    ["[WRITE_OK]", "[WRITE_NOOP]", "[DIFF_PATCH_OK]", "[REPLACE_LINES_OK]", "[PATCH_FUNCTION_OK]"]
+        .iter()
+        .filter_map(|m| clean_ev.rfind(m))
+        .max()
+        .unwrap_or(0)
+}
+
+fn post_write_cmd_repair_strategy(
+    contract: &crate::completion_engine::SubgoalContract,
+    clean_ev: &str,
+    last_mut: usize,
+    h_content: &str,
+) -> String {
+    let tail = &clean_ev[last_mut..];
+    let tb_target =
+        crate::cortical::recovery::grounded_patch_target(tail).and_then(|(tb_path, _)| {
+            contract
+                .required_artifact_paths
+                .iter()
+                .find(|a| {
+                    is_deliverable_alias(&tb_path, &a.path)
+                        || crate::evidence_paths::paths_equivalent(&tb_path, &a.path)
+                })
+                .map(|a| a.path.clone())
+        });
+    let target = tb_target
+        .or_else(|| {
+            contract
+                .required_artifact_paths
+                .iter()
+                .find(|a| a.path.ends_with(".py"))
+                .map(|a| a.path.clone())
+        })
+        .or_else(|| {
+            contract
+                .required_artifact_paths
+                .iter()
+                .find(|a| crate::cortical::source_ref::is_code_or_test_path(&a.path))
+                .map(|a| a.path.clone())
+        })
+        .or_else(|| contract.required_artifact_paths.first().map(|a| a.path.clone()));
+    if let Some(p) = target {
+        if p.ends_with(".py") {
+            format!("surgical_edit:{}", p)
+        } else {
+            format!("edit_or_write:{}", p)
+        }
+    } else if h_content.starts_with("write_file:") {
+        "repair failing deliverable or re-run verification command".to_string()
+    } else {
+        h_content.to_string()
+    }
+}
+
+fn is_cmd_fail_deliverable_repair(
+    active_strategy: &str,
+    contract: &crate::completion_engine::SubgoalContract,
+    evidence: &str,
+    action: &AgentAction,
+) -> bool {
+    if !(active_strategy.starts_with("surgical_edit")
+        || active_strategy.starts_with("edit_or_write:"))
+        || contract.required_artifact_paths.is_empty()
+    {
+        return false;
+    }
+    let clean_ev = strip_read_bodies_for_markers(evidence);
+    let last_mut = last_mutation_offset(&clean_ev);
+    let failed = clean_ev[last_mut..].contains("[CMD_ERR]")
+        || clean_ev[last_mut..].contains("[ACTION FAILED]");
+    if !failed {
+        return false;
+    }
+    let action_path = match action {
+        AgentAction::DiffPatch { path, .. }
+        | AgentAction::ReplaceLines { path, .. }
+        | AgentAction::PatchFunction { path, .. }
+        | AgentAction::WriteFile { path, .. } => path.as_str(),
+        _ => return false,
+    };
+    contract.required_artifact_paths.iter().any(|a| {
+        is_deliverable_alias(action_path, &a.path)
+            || crate::evidence_paths::paths_equivalent(action_path, &a.path)
+    })
+}
+
+fn write_halt_conditions_satisfied(
+    contract: &crate::completion_engine::SubgoalContract,
+    evidence: &str,
+) -> bool {
+    use crate::completion_engine::CompletionCondition as CC;
+    use crate::completion_engine::SubgoalCompletionEngine as SCE;
+    use crate::cortical::contract_advance::condition_is_met;
+    let has_unmet_patch = contract.conditions.iter().any(|c| {
+        matches!(c, CC::PatchPathAcquired { .. } | CC::PatchMarkerAcquired)
+            && !condition_is_met(c, evidence)
+    });
+    if has_unmet_patch {
+        return false;
+    }
+    let has_write_condition = contract
+        .conditions
+        .iter()
+        .any(|c| matches!(c, CC::WritePathAcquired { .. } | CC::WriteMarkerAcquired));
+    let no_recon_conditions = contract.conditions.iter().all(|c| match c {
+        CC::WritePathAcquired { .. }
+        | CC::WriteMarkerAcquired
+        | CC::PatchPathAcquired { .. }
+        | CC::PatchMarkerAcquired
+        | CC::HaltDelivered
+        | CC::MinBeliefScore(_)
+        | CC::LineageEvidenceAcquired => true,
+        CC::CommandMarkerAcquired
+        | CC::CommandExecutionVerified { .. }
+        | CC::MathematicalExecutionVerified { .. } => condition_is_met(c, evidence),
+        _ => false,
+    });
+    (has_write_condition && no_recon_conditions)
+        || SCE::reconnaissance_complete(contract, evidence, 1.0)
+}
+
+#[cfg(test)]
+mod post_write_command_tests {
+    use super::{
+        mutation_phase_satisfied, unmet_verification_command, write_halt_conditions_satisfied,
+    };
+    use crate::completion_engine::{ArtifactSpec, CompletionCondition as CC, SubgoalContract};
+
+    fn lib_contract(conds: Vec<CC>) -> SubgoalContract {
+        SubgoalContract {
+            node_id: "task_1".to_string(),
+            objective: "Create src/lib.rs".to_string(),
+            conditions: conds,
+            is_mutation_task: true,
+            read_only: false,
+            required_artifact_paths: vec![ArtifactSpec {
+                path: "src/lib.rs".to_string(),
+                reason: "test".to_string(),
+            }],
+        }
+    }
+
+    #[test]
+    fn write_noop_satisfies_write_path_contract_and_advances() {
+        let c = lib_contract(vec![
+            CC::WritePathAcquired { path: "src/lib.rs".to_string() },
+            CC::CommandMarkerAcquired,
+        ]);
+        let ev = concat!(
+            "[WRITE_NOOP] src/lib.rs ",
+            "-- content identical to existing file
+",
+        );
+        assert!(mutation_phase_satisfied(&c, &[], ev));
+        assert_eq!(unmet_verification_command(&c, ev), Some(String::new()));
+        assert!(!write_halt_conditions_satisfied(&c, ev));
+    }
+
+    #[test]
+    fn strict_write_marker_is_not_satisfied_by_write_noop() {
+        let c = lib_contract(vec![
+            CC::WriteMarkerAcquired,
+            CC::WritePathAcquired { path: "src/lib.rs".to_string() },
+        ]);
+        let ev = concat!(
+            "[WRITE_NOOP] src/lib.rs ",
+            "-- content identical to existing file
+",
+        );
+        assert!(!mutation_phase_satisfied(&c, &[], ev));
+    }
+
+    #[test]
+    fn satisfied_command_marker_unlocks_post_write_halt() {
+        let c = lib_contract(vec![
+            CC::WritePathAcquired { path: "src/lib.rs".to_string() },
+            CC::CommandMarkerAcquired,
+        ]);
+        let ev = concat!(
+            "[WRITE_OK] src/lib.rs
+",
+            "[CMD_OK] Command: rustc --test src/lib.rs
+",
+            "Status: exit status: 0
+",
+        );
+        assert!(mutation_phase_satisfied(&c, &[], ev));
+        assert_eq!(unmet_verification_command(&c, ev), None);
+        assert!(write_halt_conditions_satisfied(&c, ev));
+    }
+
+    #[test]
+    fn multi_py_cmd_failure_allows_sibling_deliverable_repair() {
+        use super::{
+            is_cmd_fail_deliverable_repair, last_mutation_offset, post_write_cmd_repair_strategy,
+        };
+        use crate::agent_protocol::AgentAction;
+        let c = SubgoalContract {
+            node_id: "a3".into(),
+            objective: "Create slugify.py and test_slugify.py".into(),
+            conditions: vec![],
+            is_mutation_task: true,
+            read_only: false,
+            required_artifact_paths: vec![
+                ArtifactSpec { path: "a3/slugify.py".into(), reason: "s".into() },
+                ArtifactSpec { path: "a3/test_slugify.py".into(), reason: "t".into() },
+            ],
+        };
+        let ev = concat!(
+            "[WRITE_OK] a3/slugify.py\n[WRITE_OK] a3/test_slugify.py\n",
+            "[ACTION FAILED] exit status: 1\n",
+            "File \"a3/test_slugify.py\", line 4, in <module>\n"
+        );
+        let lm = last_mutation_offset(ev);
+        let strat = post_write_cmd_repair_strategy(
+            &c,
+            ev,
+            lm,
+            "execute_command:python3 a3/test_slugify.py",
+        );
+        assert_eq!(strat, "surgical_edit:a3/test_slugify.py");
+        let edit_impl = AgentAction::DiffPatch {
+            _thought_process: None,
+            path: "a3/slugify.py".into(),
+            search: "x".into(),
+            replace: "y".into(),
+            reasoning: "fix slugify".into(),
+        };
+        assert!(is_cmd_fail_deliverable_repair(&strat, &c, ev, &edit_impl));
+    }
+
+    #[test]
+    fn rust_cmd_failure_selects_edit_or_write_not_execute_command() {
+        use super::{last_mutation_offset, post_write_cmd_repair_strategy};
+        let c = lib_contract(vec![]);
+        let ev = "[WRITE_OK] src/lib.rs\n[ACTION FAILED] exit status: 1\n";
+        let lm = last_mutation_offset(ev);
+        let strat =
+            post_write_cmd_repair_strategy(&c, ev, lm, "execute_command:rustc --test src/lib.rs");
+        assert_eq!(strat, "edit_or_write:src/lib.rs");
+    }
+
+    #[test]
+    fn unmet_patch_condition_blocks_write_halt() {
+        let c = lib_contract(vec![
+            CC::WritePathAcquired { path: "src/lib.rs".to_string() },
+            CC::PatchPathAcquired {
+                kind: "DIFF_PATCH_OK".to_string(),
+                path: "src/lib.rs".to_string(),
+                function_name: None,
+            },
+        ]);
+        let ev = "[WRITE_OK] src/lib.rs\n";
+        assert!(!write_halt_conditions_satisfied(&c, ev));
+        let ev2 = "[WRITE_OK] src/lib.rs\n[DIFF_PATCH_OK] src/lib.rs\n";
+        assert!(write_halt_conditions_satisfied(&c, ev2));
     }
 }

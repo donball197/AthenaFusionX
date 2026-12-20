@@ -94,18 +94,13 @@ fn is_blocked_ip(ip: IpAddr) -> bool {
             }
             let is_ula = (s[0] & 0xfe00) == 0xfc00;
             let is_ll = (s[0] & 0xffc0) == 0xfe80;
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || is_ula
-                || is_ll
+            v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() || is_ula || is_ll
         }
     }
 }
 
 fn validate_public_url(raw: &str) -> Result<reqwest::Url, String> {
-    let url = reqwest::Url::parse(raw.trim())
-        .map_err(|e| format!("Invalid URL: {}", e))?;
+    let url = reqwest::Url::parse(raw.trim()).map_err(|e| format!("Invalid URL: {}", e))?;
     let scheme = url.scheme();
     if scheme != "http" && scheme != "https" {
         return Err("Only http and https URLs are allowed".into());
@@ -116,10 +111,7 @@ fn validate_public_url(raw: &str) -> Result<reqwest::Url, String> {
     let Some(host_raw) = url.host_str() else {
         return Err("URL must include a host".into());
     };
-    let host = host_raw
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .to_ascii_lowercase();
+    let host = host_raw.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
     if host.is_empty()
         || host == "localhost"
         || host.ends_with(".localhost")
@@ -136,15 +128,9 @@ fn validate_public_url(raw: &str) -> Result<reqwest::Url, String> {
     Ok(url)
 }
 
-async fn fetch_public_url(
-    raw: &str,
-) -> Result<String, (StatusCode, String)> {
-    let url = validate_public_url(raw)
-        .map_err(|msg| (StatusCode::FORBIDDEN, msg))?;
-    if let (Some(host), Some(port)) = (
-        url.host_str(),
-        url.port_or_known_default(),
-    ) {
+async fn fetch_public_url(raw: &str) -> Result<String, (StatusCode, String)> {
+    let url = validate_public_url(raw).map_err(|msg| (StatusCode::FORBIDDEN, msg))?;
+    if let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) {
         let bare = host.trim_start_matches('[').trim_end_matches(']');
         if bare.parse::<IpAddr>().is_err() {
             if let Ok(addrs) = tokio::net::lookup_host((bare, port)).await {
@@ -164,29 +150,23 @@ async fn fetch_public_url(
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("HTTP client init failed: {}", e),
-            )
+            (StatusCode::INTERNAL_SERVER_ERROR, format!("HTTP client init failed: {}", e))
         })?;
-    let resp = client.get(url).send().await.map_err(|e| {
-        (StatusCode::BAD_GATEWAY, format!("Failed to fetch URL: {}", e))
-    })?;
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Failed to fetch URL: {}", e)))?;
     if resp.status().is_redirection() {
-        return Err((
-            StatusCode::BAD_GATEWAY,
-            "Redirects are disabled for scraped URLs".into(),
-        ));
+        return Err((StatusCode::BAD_GATEWAY, "Redirects are disabled for scraped URLs".into()));
     }
-    let ok_resp = resp.error_for_status().map_err(|e| {
-        (StatusCode::BAD_GATEWAY, format!("Failed to fetch URL: {}", e))
-    })?;
-    ok_resp.text().await.map_err(|e| {
-        (
-            StatusCode::BAD_GATEWAY,
-            format!("Failed to decode response body: {}", e),
-        )
-    })
+    let ok_resp = resp
+        .error_for_status()
+        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Failed to fetch URL: {}", e)))?;
+    ok_resp
+        .text()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Failed to decode response body: {}", e)))
 }
 
 fn is_loopback_bind(addr: &str) -> bool {
@@ -270,15 +250,10 @@ async fn extract(
     };
 
     let resolved = nexus_model_hub::routing::resolve_provider(&model);
-    if resolved.api_key.trim().is_empty()
-        && resolved.provider_name != "nexus"
-    {
+    if resolved.api_key.trim().is_empty() && resolved.provider_name != "nexus" {
         return error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!(
-                "API key not configured for provider '{}'",
-                resolved.provider_name
-            ),
+            format!("API key not configured for provider '{}'", resolved.provider_name),
         );
     }
     let llm_client = reqwest::Client::new();
@@ -452,10 +427,7 @@ async fn main() {
         .filter(|s| !s.is_empty());
 
     if !is_loopback_bind(&bind_addr) && auth_token.is_none() {
-        eprintln!(
-            "NEXUS_SCRAPER_AUTH_TOKEN required for non-loopback bind {}",
-            bind_addr
-        );
+        eprintln!("NEXUS_SCRAPER_AUTH_TOKEN required for non-loopback bind {}", bind_addr);
         std::process::exit(1);
     }
 
@@ -464,9 +436,8 @@ async fn main() {
         .route("/extract", post(extract))
         .with_state(auth_token);
 
-    let listener = tokio::net::TcpListener::bind(&bind_addr)
-        .await
-        .expect("Failed to bind scraper listener");
+    let listener =
+        tokio::net::TcpListener::bind(&bind_addr).await.expect("Failed to bind scraper listener");
 
     println!(">> [DRONE] Smart Scraper ignited on {}", bind_addr);
 
@@ -497,10 +468,7 @@ mod tests {
         let mut hdrs = HeaderMap::new();
         assert!(authorize(&hdrs, None));
         assert!(!authorize(&hdrs, Some("tok")));
-        hdrs.insert(
-            header::AUTHORIZATION,
-            "Bearer tok".parse().unwrap(),
-        );
+        hdrs.insert(header::AUTHORIZATION, "Bearer tok".parse().unwrap());
         assert!(authorize(&hdrs, Some("tok")));
         assert!(!authorize(&hdrs, Some("other")));
     }

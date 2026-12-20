@@ -11,16 +11,16 @@ pub(crate) fn own_evidence(evidence: &str) -> std::borrow::Cow<'_, str> {
         return std::borrow::Cow::Borrowed(evidence);
     }
     let mut out = String::with_capacity(evidence.len());
-    let mut skipping = false;
+    let mut depth: usize = 0;
     for line in evidence.lines() {
         let t = line.trim_start();
         if t.starts_with("[DAG LINEAGE INHERITED EVIDENCE") {
-            skipping = true;
+            depth += 1;
             continue;
         }
-        if skipping {
+        if depth > 0 {
             if t.starts_with("[DAG LINEAGE COMPLETE") {
-                skipping = false;
+                depth -= 1;
             }
             continue;
         }
@@ -382,8 +382,11 @@ pub fn search_checked_satisfied(evidence: &str, expected: &str) -> bool {
                     let path_ok = path_part.is_empty() || cmd_lower.contains(&path_part);
                     let cmd_has_term =
                         cmd_lower.contains(&term_part) || cmd_lower.contains(term_clean);
-                    let output_complete = !body_truncated && !command_cannot_prove_absence(&cmd_lower);
-                    if is_discovery && status_ok && path_ok
+                    let output_complete =
+                        !body_truncated && !command_cannot_prove_absence(&cmd_lower);
+                    if is_discovery
+                        && status_ok
+                        && path_ok
                         && (body_has_term || (cmd_has_term && output_complete))
                     {
                         return true;
@@ -1333,7 +1336,6 @@ mod defang_tests {
     }
 }
 
-
 /// Output of this command cannot prove absence of a term: it is windowed
 /// (head/tail) or filtered/inverted (grep -v, find -not / !).
 pub(crate) fn command_cannot_prove_absence(command: &str) -> bool {
@@ -1343,8 +1345,8 @@ pub(crate) fn command_cannot_prove_absence(command: &str) -> bool {
     }
     c.split('|').skip(1).any(|seg| {
         let s = seg.trim();
-        let windowed = s == "head" || s.starts_with("head ")
-            || s == "tail" || s.starts_with("tail ");
+        let windowed =
+            s == "head" || s.starts_with("head ") || s == "tail" || s.starts_with("tail ");
         let inverted = (s.starts_with("grep") || s.starts_with("egrep") || s.starts_with("rg"))
             && s.split_whitespace().any(|w| {
                 w == "--invert-match"

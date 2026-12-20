@@ -188,33 +188,35 @@ impl AthenaSovereignCore {
                     _ => Capability::ReadSubstrate,
                 };
 
-                let motor_cmd =
-                    match MotorCortex::translate(
-                        &intent, None, action, capability.clone(), proposal.clone()
-                    ) {
-                        Ok(command) => command,
-                        Err(error) => {
-                            let rejection =
-                                format!("[ACTION_TRANSLATION_REJECTED] {}", error);
-                            self.log(&format!(
-                                "\x1b[31m>> {}\x1b[0m",
-                                rejection
+                let motor_cmd = match MotorCortex::translate(
+                    &intent,
+                    None,
+                    action,
+                    capability.clone(),
+                    proposal.clone(),
+                ) {
+                    Ok(command) => command,
+                    Err(error) => {
+                        let rejection = format!("[ACTION_TRANSLATION_REJECTED] {}", error);
+                        self.log(&format!("\x1b[31m>> {}\x1b[0m", rejection));
+                        let gov_out = crate::governance::protocol::record_boundary_event(
+                            &action_snapshot,
+                            "sovereign_core",
+                            "sovereign:translation_rejected",
+                            &proposal,
+                            &rejection,
+                        );
+                        if let crate::journal::PersistState::Failed(err) = gov_out.journal_state {
+                            turn_evidence.push_str(&format!(
+                                "[JOURNAL_PERSIST_FAILED] sovereign:translation_rejected: {}\n",
+                                err
                             ));
-                            let gov_out = crate::governance::protocol::record_boundary_event(
-                                &action_snapshot,
-                                "sovereign_core",
-                                "sovereign:translation_rejected",
-                                &proposal,
-                                &rejection,
-                            );
-                            if let crate::journal::PersistState::Failed(err) = gov_out.journal_state {
-                                turn_evidence.push_str(&format!("[JOURNAL_PERSIST_FAILED] sovereign:translation_rejected: {}\n", err));
-                            }
-                            turn_evidence.push_str(&rejection);
-                            turn_evidence.push('\n');
-                            continue;
                         }
-                    };
+                        turn_evidence.push_str(&rejection);
+                        turn_evidence.push('\n');
+                        continue;
+                    }
+                };
 
                 if let Err(e) = self.action_gate.approve(&motor_cmd) {
                     let blocked = format!("[ACTION_GATE_BLOCKED] {}", e);
@@ -227,7 +229,10 @@ impl AthenaSovereignCore {
                         &blocked,
                     );
                     if let crate::journal::PersistState::Failed(err) = gov_out.journal_state {
-                        turn_evidence.push_str(&format!("[JOURNAL_PERSIST_FAILED] sovereign:action_gate_denied: {}\n", err));
+                        turn_evidence.push_str(&format!(
+                            "[JOURNAL_PERSIST_FAILED] sovereign:action_gate_denied: {}\n",
+                            err
+                        ));
                     }
                     turn_evidence.push_str(&blocked);
                     turn_evidence.push('\n');
@@ -258,8 +263,12 @@ impl AthenaSovereignCore {
                                 &proposal,
                                 &blocked,
                             );
-                            if let crate::journal::PersistState::Failed(err) = gov_out.journal_state {
-                                turn_evidence.push_str(&format!("[JOURNAL_PERSIST_FAILED] sovereign:snapshot_blocked: {}\n", err));
+                            if let crate::journal::PersistState::Failed(err) = gov_out.journal_state
+                            {
+                                turn_evidence.push_str(&format!(
+                                    "[JOURNAL_PERSIST_FAILED] sovereign:snapshot_blocked: {}\n",
+                                    err
+                                ));
                             }
                             turn_evidence.push_str(&blocked);
                             turn_evidence.push('\n');
@@ -269,7 +278,10 @@ impl AthenaSovereignCore {
                     match crate::revert::MutationSnapshot::capture(&target_path) {
                         Ok(snap) => snapshots.push(snap),
                         Err(err) => {
-                            let blocked = format!("[SNAPSHOT_BLOCKED] {}: {}; mutation refused.", target_path, err);
+                            let blocked = format!(
+                                "[SNAPSHOT_BLOCKED] {}: {}; mutation refused.",
+                                target_path, err
+                            );
                             self.log(&format!("\x1b[31m>> {}\x1b[0m", blocked));
                             let gov_out = crate::governance::protocol::record_boundary_event(
                                 &action_snapshot,
@@ -278,8 +290,13 @@ impl AthenaSovereignCore {
                                 &proposal,
                                 &blocked,
                             );
-                            if let crate::journal::PersistState::Failed(jerr) = gov_out.journal_state {
-                                turn_evidence.push_str(&format!("[JOURNAL_PERSIST_FAILED] sovereign:snapshot_blocked: {}\n", jerr));
+                            if let crate::journal::PersistState::Failed(jerr) =
+                                gov_out.journal_state
+                            {
+                                turn_evidence.push_str(&format!(
+                                    "[JOURNAL_PERSIST_FAILED] sovereign:snapshot_blocked: {}\n",
+                                    jerr
+                                ));
                             }
                             turn_evidence.push_str(&blocked);
                             turn_evidence.push('\n');
@@ -296,7 +313,10 @@ impl AthenaSovereignCore {
                     "ActionGate approved; dispatching to RoboticExecutor",
                 );
                 if let crate::journal::PersistState::Failed(err) = gov_attempt.journal_state {
-                    turn_evidence.push_str(&format!("[JOURNAL_PERSIST_FAILED] sovereign:approved_attempt: {}\n", err));
+                    turn_evidence.push_str(&format!(
+                        "[JOURNAL_PERSIST_FAILED] sovereign:approved_attempt: {}\n",
+                        err
+                    ));
                 }
 
                 let exec_res = executor
@@ -319,7 +339,10 @@ impl AthenaSovereignCore {
                     &ev,
                 );
                 if let crate::journal::PersistState::Failed(err) = gov_done.journal_state {
-                    turn_evidence.push_str(&format!("[JOURNAL_PERSIST_FAILED] {}: {}\n", outcome_label, err));
+                    turn_evidence.push_str(&format!(
+                        "[JOURNAL_PERSIST_FAILED] {}: {}\n",
+                        outcome_label, err
+                    ));
                 }
 
                 if ev.contains(".rs")

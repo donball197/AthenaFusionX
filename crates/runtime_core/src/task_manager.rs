@@ -405,7 +405,8 @@ async fn send_task_inner(
                     };
                     let mut blocks: Vec<(bool, String)> = Vec::new();
                     for line in head.lines() {
-                        if line.starts_with("- [Supports] ") || line.starts_with("- [Contradicts] ") {
+                        if line.starts_with("- [Supports] ") || line.starts_with("- [Contradicts] ")
+                        {
                             let is_halt = line.starts_with("- [Supports] [HALT]");
                             blocks.push((is_halt, format!("{}\n", line)));
                         } else if let Some((_, buf)) = blocks.last_mut() {

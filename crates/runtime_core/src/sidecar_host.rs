@@ -26,10 +26,7 @@ impl SidecarHost {
         config.wasm_backtrace_details(wasmtime::WasmBacktraceDetails::Enable);
         config.epoch_interruption(true);
         let engine = Engine::new(&config)?;
-        Ok(Self {
-            engine,
-            shutdown: Arc::new(AtomicBool::new(false)),
-        })
+        Ok(Self { engine, shutdown: Arc::new(AtomicBool::new(false)) })
     }
 
     pub fn request_shutdown(&self) {
@@ -83,10 +80,7 @@ impl SidecarHost {
         )?;
         // =====================================================================
 
-        let wasi = WasiCtxBuilder::new()
-            .inherit_stdout()
-            .inherit_stderr()
-            .build_p1();
+        let wasi = WasiCtxBuilder::new().inherit_stdout().inherit_stderr().build_p1();
 
         // 4. Initialize the Store with our composite HostState
         let mut store = Store::new(&self.engine, HostState { wasi });
@@ -125,20 +119,12 @@ mod tests {
     fn epoch_interruption_stops_infinite_loop_guest() {
         // Minimal valid WASM module: _start() -> (loop (br 0))
         let wasm: &[u8] = &[
-            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-            0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
-            0x03, 0x02, 0x01, 0x00,
-            0x07, 0x09, 0x01, 0x06,
-            0x5f, 0x73, 0x74, 0x61, 0x72, 0x74, 0x00, 0x00,
-            0x0a, 0x09, 0x01, 0x07,
-            0x00, 0x03, 0x40, 0x0c, 0x00, 0x0b, 0x0b,
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+            0x03, 0x02, 0x01, 0x00, 0x07, 0x09, 0x01, 0x06, 0x5f, 0x73, 0x74, 0x61, 0x72, 0x74,
+            0x00, 0x00, 0x0a, 0x09, 0x01, 0x07, 0x00, 0x03, 0x40, 0x0c, 0x00, 0x0b, 0x0b,
         ];
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir()
-            .join(format!("afx_sidecar_loop_{nonce}.wasm"));
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("afx_sidecar_loop_{nonce}.wasm"));
         std::fs::write(&path, wasm).unwrap();
 
         let host = SidecarHost::new(true).unwrap();

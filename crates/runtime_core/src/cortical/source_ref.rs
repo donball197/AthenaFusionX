@@ -13,7 +13,7 @@ use std::path::{Component, Path};
 const SOURCE_EXTS: &[&str] = &[
     "rs", "py", "pyi", "ts", "tsx", "js", "jsx", "mjs", "cjs", "zig", "go", "c", "h", "cpp", "hpp",
     "cc", "hh", "java", "kt", "kts", "swift", "rb", "lua", "sh", "bash", "toml", "json", "yaml",
-    "yml",
+    "yml", "svelte", "vue", "mts", "cts",
 ];
 
 const MODULE_EXTS: &[&str] =
@@ -21,7 +21,8 @@ const MODULE_EXTS: &[&str] =
 
 const CODE_OR_TEST_EXTS: &[&str] = &[
     "rs", "py", "pyi", "ts", "tsx", "js", "jsx", "mjs", "cjs", "zig", "go", "c", "h", "cpp", "hpp",
-    "cc", "hh", "java", "kt", "kts", "swift", "rb", "lua", "sh", "bash",
+    "cc", "hh", "java", "kt", "kts", "swift", "rb", "lua", "sh", "bash", "svelte", "vue", "mts",
+    "cts",
 ];
 
 const SKIP_DIRS: &[&str] = &[

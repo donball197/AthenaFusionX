@@ -368,19 +368,14 @@ pub(crate) fn extract_write_targets_from_directive(directive: &str) -> Vec<Strin
     for spec in crate::completion_engine::extract_required_artifact_paths(directive) {
         let t = spec.path.trim();
         let lower = t.to_ascii_lowercase();
-        let is_write_target = lower.ends_with(".md")
-            || lower.ends_with(".txt")
-            || lower.ends_with(".json")
-            || lower.ends_with(".yaml")
-            || lower.ends_with(".yml")
-            || lower.ends_with(".py")
-            || lower.ends_with(".rs")
-            || lower.ends_with(".ts")
-            || lower.ends_with(".tsx")
-            || lower.ends_with(".js")
-            || lower.ends_with(".jsx")
-            || lower.ends_with(".toml")
-            || lower.ends_with(".sh");
+        let is_write_target = [
+            ".md", ".txt", ".json", ".yaml", ".yml", ".py", ".rs", ".ts", ".tsx", ".mts", ".cts",
+            ".js", ".jsx", ".mjs", ".cjs", ".toml", ".sh", ".go", ".svelte", ".vue", ".html",
+            ".css", ".scss", ".sql", ".csv", ".c", ".cc", ".cpp", ".h", ".hpp", ".java", ".kt",
+            ".rb", ".zig",
+        ]
+        .iter()
+        .any(|ext| lower.ends_with(ext));
         let is_ok_path = !t.is_empty()
             && !t.contains("..")
             && (!t.starts_with('/') || crate::executor::is_authorized_external_path_str(t));
@@ -769,6 +764,8 @@ CRITICAL RULE [SUCCESS CONTRACT]: EVERY real work node MUST contain a non-empty 
 - "CMD_OK" only when the node objective explicitly requires executing a command
 - "PATCH_FUNCTION_OK:path/to/file.rs:function_name"
 - "DIFF_PATCH_OK:path/to/file.rs"
+- For non-code files (.toml, .json, .yaml, .yml, .md, .txt, .ini, .cfg) ALWAYS use "DIFF_PATCH_OK:<path>" for a targeted edit. NEVER use PATCH_FUNCTION_OK for a config key or document section: it applies only to a real function in a source file.
+- Use "WRITE_OK:<path>" when creating a new file; NEVER use "DIFF_PATCH_OK:", "REPLACE_LINES_OK:", or "PATCH_FUNCTION_OK:" for a file that does not yet exist unless an upstream dependency node creates it first.
 - "ANALYSIS_OK" ONLY when the directive supplies the code or data to analyze inline, names no file to read or search, and asks for a written answer (audit, review, explanation). The answer must be delivered via halt.
 Never use vague criteria such as "analysis complete", "understand the code", or "agent is satisfied".
 CRITICAL RULE [DELIVERABLE PRESERVATION]: If the directive asks to read or search something AND then report, identify, audit or explain, keep that as ONE node whose objective states the full reporting requirement and required output format verbatim, with criteria ["READ_OK:<path>", "ANALYSIS_OK"]. Never reduce such a node to only the read step.
@@ -886,6 +883,7 @@ OUTPUT ONLY VALID JSON with this exact structure:
         // normalization.
 
         result.map(|mut graph| {
+            apply_patch_criterion_normalization(&mut graph, directive);
             apply_read_only_search_rewrite(&mut graph, directive);
             apply_audit_search_rewrite(&mut graph, directive);
             drop_abstract_checked_criteria(&mut graph);
@@ -904,14 +902,10 @@ OUTPUT ONLY VALID JSON with this exact structure:
             .split_once('\n')
             .and_then(|(first, rest)| {
                 let fl = first.trim();
-                if fl != "```"
-                    && !fl.eq_ignore_ascii_case("```json")
-                {
+                if fl != "```" && !fl.eq_ignore_ascii_case("```json") {
                     return None;
                 }
-                if let Some((body, last)) =
-                    rest.rsplit_once('\n')
-                {
+                if let Some((body, last)) = rest.rsplit_once('\n') {
                     (last.trim() == "```").then(|| body.trim())
                 } else {
                     (rest.trim() == "```").then_some("")
@@ -2904,5 +2898,160 @@ mod p1b_abstract_checked_tests {
         ];
         filter_abstract_checked(&mut v);
         assert_eq!(v.len(), 2);
+    }
+}
+
+/// A config key is not a function: rewrite `PATCH_FUNCTION_OK:<path>:<name>` to
+/// `DIFF_PATCH_OK:<path>` when `<path>` is a non-code file.
+pub(crate) fn normalize_patch_criterion(c: &str) -> String {
+    let t = c.trim();
+    if let Some(rest) = t.strip_prefix("PATCH_FUNCTION_OK:") {
+        let path = rest.split(':').next().unwrap_or("").trim();
+        let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+        const NON_CODE: [&str; 8] = ["toml", "json", "yaml", "yml", "md", "txt", "ini", "cfg"];
+        if !path.is_empty() && path.contains('.') && NON_CODE.contains(&ext.as_str()) {
+            return format!("DIFF_PATCH_OK:{}", path);
+        }
+    }
+    c.to_string()
+}
+
+#[cfg(test)]
+mod normalize_patch_tests {
+    use super::normalize_patch_criterion as n;
+
+    #[test]
+    fn config_key_becomes_diff_patch() {
+        assert_eq!(
+            n("PATCH_FUNCTION_OK:tmp/a4/config.toml:retries"),
+            "DIFF_PATCH_OK:tmp/a4/config.toml"
+        );
+        assert_eq!(
+            n("PATCH_FUNCTION_OK:tmp/a4/config.json:retries"),
+            "DIFF_PATCH_OK:tmp/a4/config.json"
+        );
+    }
+    #[test]
+    fn real_functions_unchanged() {
+        assert_eq!(n("PATCH_FUNCTION_OK:crates/foo.rs:bar"), "PATCH_FUNCTION_OK:crates/foo.rs:bar");
+        assert_eq!(n("DIFF_PATCH_OK:a.toml"), "DIFF_PATCH_OK:a.toml");
+    }
+    #[test]
+    fn missing_target_patch_becomes_write_ok_unless_created_upstream() {
+        use super::{apply_patch_criterion_normalization, TaskGraph};
+        use crate::orchestrator_v2::task_graph::{TaskExecutionState, TaskNode, TaskStatus};
+        use std::collections::HashMap;
+        let mk = |id: &str, deps: Vec<&str>, sc: Vec<&str>| TaskNode {
+            id: id.to_string(),
+            deps: deps.into_iter().map(str::to_string).collect(),
+            required_agent: "CodeAnalyzer".to_string(),
+            status: TaskStatus::Pending,
+            objective: "work".to_string(),
+            success_criteria: sc.into_iter().map(str::to_string).collect(),
+            execution_state: TaskExecutionState::default(),
+            output_evidence: None,
+            priority: 1,
+        };
+        let mut nodes = HashMap::new();
+        nodes.insert(
+            "t1".to_string(),
+            mk(
+                "t1",
+                vec![],
+                vec![
+                    "WRITE_OK:__absent_dir__/new.rs",
+                    "DIFF_PATCH_OK:__absent_dir__/new.rs",
+                    "PATCH_FUNCTION_OK:__absent_dir__/other.py:run",
+                    "DIFF_PATCH_OK:Cargo.toml",
+                ],
+            ),
+        );
+        nodes.insert(
+            "t2".to_string(),
+            mk("t2", vec!["t1"], vec!["DIFF_PATCH_OK:__absent_dir__/new.rs"]),
+        );
+        let mut g = TaskGraph { nodes };
+        apply_patch_criterion_normalization(&mut g, "Create files.");
+        assert_eq!(
+            g.nodes["t1"].success_criteria,
+            vec![
+                "WRITE_OK:__absent_dir__/new.rs",
+                "WRITE_OK:__absent_dir__/other.py",
+                "DIFF_PATCH_OK:Cargo.toml",
+            ]
+        );
+        assert_eq!(g.nodes["t2"].success_criteria, vec!["DIFF_PATCH_OK:__absent_dir__/new.rs"]);
+    }
+}
+
+fn patch_criterion_target_path(c: &str) -> Option<&str> {
+    let t = c.trim();
+    let rest = t
+        .strip_prefix("DIFF_PATCH_OK:")
+        .or_else(|| t.strip_prefix("REPLACE_LINES_OK:"))
+        .or_else(|| t.strip_prefix("PATCH_FUNCTION_OK:"))?;
+    let path = rest.split(':').next().unwrap_or("").trim();
+    (!path.is_empty()).then_some(path)
+}
+
+fn collect_ancestor_ids(graph: &TaskGraph, node_id: &str) -> Vec<String> {
+    let mut visited = std::collections::HashSet::new();
+    let mut stack = graph.nodes.get(node_id).map(|n| n.deps.clone()).unwrap_or_default();
+    let mut out = Vec::new();
+    while let Some(dep) = stack.pop() {
+        if !visited.insert(dep.clone()) {
+            continue;
+        }
+        out.push(dep.clone());
+        if let Some(dn) = graph.nodes.get(&dep) {
+            stack.extend(dn.deps.iter().cloned());
+        }
+    }
+    out
+}
+
+fn apply_patch_criterion_normalization(graph: &mut TaskGraph, directive: &str) {
+    let dl = directive.to_ascii_lowercase();
+    let explicit_patch = dl.contains("diff_patch_ok:")
+        || dl.contains("replace_lines_ok:")
+        || dl.contains("patch_function_ok:");
+    let created_by: std::collections::HashMap<String, Vec<String>> = graph
+        .nodes
+        .keys()
+        .map(|id| {
+            let mut paths = Vec::new();
+            for anc_id in collect_ancestor_ids(graph, id) {
+                if let Some(anc) = graph.nodes.get(&anc_id) {
+                    for sc in &anc.success_criteria {
+                        if let Some(p) = sc.trim().strip_prefix("WRITE_OK:") {
+                            paths.push(p.trim().to_string());
+                        }
+                    }
+                }
+            }
+            (id.clone(), paths)
+        })
+        .collect();
+    for (id, node) in graph.nodes.iter_mut() {
+        let upstream = created_by.get(id);
+        let mut dedup = Vec::with_capacity(node.success_criteria.len());
+        for raw in &node.success_criteria {
+            let mut norm = normalize_patch_criterion(raw);
+            if !explicit_patch {
+                if let Some(path) = patch_criterion_target_path(&norm) {
+                    let exists = std::path::Path::new(path).exists();
+                    let from_dep = upstream.is_some_and(|ps| {
+                        ps.iter().any(|u| crate::evidence_paths::paths_equivalent(u, path))
+                    });
+                    if !exists && !from_dep {
+                        norm = format!("WRITE_OK:{}", path);
+                    }
+                }
+            }
+            if !dedup.iter().any(|existing: &String| existing == &norm) {
+                dedup.push(norm);
+            }
+        }
+        node.success_criteria = dedup;
     }
 }

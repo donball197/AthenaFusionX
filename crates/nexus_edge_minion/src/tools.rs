@@ -13,9 +13,7 @@ fn safe_path(ws: &Path, user_path: &str) -> Result<PathBuf, String> {
     match resolve_workspace_path(ws, user_path, true) {
         Ok(p) => Ok(p),
         Err(PathScopeError::Empty) => Ok(ws.to_path_buf()),
-        Err(PathScopeError::TraversalDenied) => {
-            Err("PATH_TRAVERSAL_DENIED".to_string())
-        }
+        Err(PathScopeError::TraversalDenied) => Err("PATH_TRAVERSAL_DENIED".to_string()),
     }
 }
 

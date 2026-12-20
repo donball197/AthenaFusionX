@@ -534,28 +534,32 @@ fn try_one_shot_fault_injection(
     );
 
     #[cfg(feature = "ast-mutation")]
-    let corrupted_opt: Option<String> = match nexus_ast_tool::mutation::ReplaceFunctionBody::apply_for_path(
-        safe_path,
-        patched,
-        function_name,
-        &corrupted_payload,
-    ) {
-        Ok(c) if c != patched => Some(c),
-        Ok(_) => {
-            tracing::warn!(
-                "[FAULT INJECTION] identical source for {}:{}",
-                safe_path.display(), function_name,
-            );
-            None
-        }
-        Err(e) => {
-            tracing::warn!(
-                "[FAULT INJECTION] rejected {}:{}: {}",
-                safe_path.display(), function_name, e,
-            );
-            None
-        }
-    };
+    let corrupted_opt: Option<String> =
+        match nexus_ast_tool::mutation::ReplaceFunctionBody::apply_for_path(
+            safe_path,
+            patched,
+            function_name,
+            &corrupted_payload,
+        ) {
+            Ok(c) if c != patched => Some(c),
+            Ok(_) => {
+                tracing::warn!(
+                    "[FAULT INJECTION] identical source for {}:{}",
+                    safe_path.display(),
+                    function_name,
+                );
+                None
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "[FAULT INJECTION] rejected {}:{}: {}",
+                    safe_path.display(),
+                    function_name,
+                    e,
+                );
+                None
+            }
+        };
     #[cfg(not(feature = "ast-mutation"))]
     let corrupted_opt: Option<String> = {
         let _ = (safe_path, patched, function_name, &corrupted_payload);
@@ -871,15 +875,15 @@ impl RoboticExecutor {
                 let source_res: anyhow::Result<String> = {
                     #[cfg(feature = "ast-mutation")]
                     {
-                        nexus_ast_tool::agent::RefactorAgent::
-                            read_function_source(&safe_path, &function_name)
+                        nexus_ast_tool::agent::RefactorAgent::read_function_source(
+                            &safe_path,
+                            &function_name,
+                        )
                     }
                     #[cfg(not(feature = "ast-mutation"))]
                     {
                         let _ = (&safe_path, &function_name);
-                        Err(anyhow!(
-                            "ReadFunction requires ast-mutation feature"
-                        ))
+                        Err(anyhow!("ReadFunction requires ast-mutation feature"))
                     }
                 };
                 let source = source_res?;
@@ -1256,10 +1260,14 @@ impl RoboticExecutor {
                     if !staged.contains_key(&safe_path) {
                         let original = tokio::fs::read_to_string(&safe_path).await?;
                         order.push(safe_path.clone());
-                        staged.insert(safe_path.clone(), (patch.path.clone(), original.clone(), original));
+                        staged.insert(
+                            safe_path.clone(),
+                            (patch.path.clone(), original.clone(), original),
+                        );
                     }
                     let (_, _, current) = staged.get_mut(&safe_path).unwrap();
-                    let next = crate::diff::DiffEngine::apply(current, &patch.search, &patch.replace)?;
+                    let next =
+                        crate::diff::DiffEngine::apply(current, &patch.search, &patch.replace)?;
                     *current = next;
                 }
                 for safe_path in &order {
@@ -1287,7 +1295,8 @@ impl RoboticExecutor {
                             let _ = tokio::fs::write(wp, orig_content).await;
                         }
                         if !written.is_empty() {
-                            *self.action_cache.lock().await = crate::memory_cortex::ActionCache::new();
+                            *self.action_cache.lock().await =
+                                crate::memory_cortex::ActionCache::new();
                         }
                         return Err(e.into());
                     }
@@ -1300,9 +1309,10 @@ impl RoboticExecutor {
                         let (disp, _, current) = &staged[safe_path];
                         _dist.broadcast_file_shift(disp, "atomic_patch");
                         let snippet: String = current.chars().take(4000).collect();
-                        let emb = nexus_substrate::vector_bridge::get_embedding(&self.api_key, &snippet)
-                            .await
-                            .ok();
+                        let emb =
+                            nexus_substrate::vector_bridge::get_embedding(&self.api_key, &snippet)
+                                .await
+                                .ok();
                         let _ = memory
                             .store_memory_with_episode(
                                 "AtomicPatch",
@@ -1350,7 +1360,14 @@ impl RoboticExecutor {
                         let is_trivial = |s: &str| {
                             matches!(
                                 s,
-                                "}" | "{" | "};" | ");" | ")" | "(" | "else {" | "break;" | "continue;"
+                                "}" | "{"
+                                    | "};"
+                                    | ");"
+                                    | ")"
+                                    | "("
+                                    | "else {"
+                                    | "break;"
+                                    | "continue;"
                             )
                         };
                         let has_nontrivial = search_lines.iter().any(|l| !is_trivial(l));
@@ -1447,21 +1464,18 @@ impl RoboticExecutor {
                 let patched_res: anyhow::Result<String> = {
                     #[cfg(feature = "ast-mutation")]
                     {
-                        nexus_ast_tool::mutation::ReplaceFunctionBody::
-                            apply_for_path(
-                                &safe_path, &source, &function_name, &new_body,
-                            )
-                            .map_err(|e| anyhow!(
-                                "PatchFunction failed for '{}': {}",
-                                function_name, e
-                            ))
+                        nexus_ast_tool::mutation::ReplaceFunctionBody::apply_for_path(
+                            &safe_path,
+                            &source,
+                            &function_name,
+                            &new_body,
+                        )
+                        .map_err(|e| anyhow!("PatchFunction failed for '{}': {}", function_name, e))
                     }
                     #[cfg(not(feature = "ast-mutation"))]
                     {
                         let _ = (&safe_path, &source, &function_name, &new_body);
-                        Err(anyhow!(
-                            "PatchFunction requires ast-mutation feature"
-                        ))
+                        Err(anyhow!("PatchFunction requires ast-mutation feature"))
                     }
                 };
                 let patched = patched_res?;
@@ -1745,10 +1759,7 @@ impl RoboticExecutor {
                 }
                 let new_content = file_content.replacen(&target, &replacement, 1);
                 if new_content == file_content {
-                    return Ok(format!(
-                        "[WRITE_NOOP] {} -- patch produced no change",
-                        path
-                    ));
+                    return Ok(format!("[WRITE_NOOP] {} -- patch produced no change", path));
                 }
                 if safe_path.extension().and_then(|e| e.to_str()) == Some("py")
                     && py_syntax_error_for_edit(&file_content).await.is_none()
@@ -1783,7 +1794,9 @@ impl RoboticExecutor {
             }
             MotorAction::SynthesizeReport { output_path, source_files } => {
                 if source_files.is_empty() {
-                    return Err(anyhow::anyhow!("SynthesizeReport requires at least one source file"));
+                    return Err(anyhow::anyhow!(
+                        "SynthesizeReport requires at least one source file"
+                    ));
                 }
                 let mut combined_context = String::new();
                 let mut local_evidence = String::new();
@@ -1831,7 +1844,8 @@ impl RoboticExecutor {
                     None => crate::model_config::get_heavy_models(),
                 };
 
-                static HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+                static HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> =
+                    std::sync::OnceLock::new();
                 let client = HTTP_CLIENT.get_or_init(reqwest::Client::new);
 
                 match crate::epistemic_engine::EpistemicEngine::safe_api_call(
@@ -1844,26 +1858,30 @@ impl RoboticExecutor {
                 {
                     Ok(markdown) => {
                         if markdown.trim().is_empty() {
-                            return Err(anyhow::anyhow!("Synthesis Failed: model returned empty output"));
+                            return Err(anyhow::anyhow!(
+                                "Synthesis Failed: model returned empty output"
+                            ));
                         }
-                        let unverified = crate::cortical::halt_claims::write_report_unverified_symbols(
-                            &output_path,
-                            &markdown,
-                            &local_evidence,
-                            "",
-                            false,
-                        );
+                        let unverified =
+                            crate::cortical::halt_claims::write_report_unverified_symbols(
+                                &output_path,
+                                &markdown,
+                                &local_evidence,
+                                "",
+                                false,
+                            );
                         if !unverified.is_empty() {
                             return Err(anyhow::anyhow!(
                                 "Synthesis rejected: report cites unverified symbol(s): {}",
                                 unverified.join(", ")
                             ));
                         }
-                        let absences = crate::cortical::halt_claims::write_report_unsupported_absences(
-                            &output_path,
-                            &markdown,
-                            &local_evidence,
-                        );
+                        let absences =
+                            crate::cortical::halt_claims::write_report_unsupported_absences(
+                                &output_path,
+                                &markdown,
+                                &local_evidence,
+                            );
                         if !absences.is_empty() {
                             return Err(anyhow::anyhow!(
                                 "Synthesis rejected: report makes unsupported absence claim(s): {}",

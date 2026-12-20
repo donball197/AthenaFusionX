@@ -67,37 +67,30 @@ impl DagPlanner {
                         } else {
                             payload["reasoning_effort"] = json!("none");
                         }
-                      } else if resolved.provider_name == "nvidia" {
-                          if model.to_ascii_lowercase().starts_with("qwen/") {
-                              payload["chat_template_kwargs"] = json!({
-                                  "enable_thinking": false
-                              });
-                          } else {
-                              payload["chat_template_kwargs"] = json!({
-                                  "enable_thinking": false,
-                                  "clear_thinking": true
-                              });
-                          }
-                      }
+                    } else if resolved.provider_name == "nvidia" {
+                        if model.to_ascii_lowercase().starts_with("qwen/") {
+                            payload["chat_template_kwargs"] = json!({
+                                "enable_thinking": false
+                            });
+                        } else {
+                            payload["chat_template_kwargs"] = json!({
+                                "enable_thinking": false,
+                                "clear_thinking": true
+                            });
+                        }
+                    }
                 }
 
-                let mut req = agent
-                    .post(&resolved.endpoint)
-                    .set("Content-Type", "application/json");
-                let (hdr, val) = auth_header(
-                    resolved.auth,
-                    &resolved.api_key,
-                );
+                let mut req =
+                    agent.post(&resolved.endpoint).set("Content-Type", "application/json");
+                let (hdr, val) = auth_header(resolved.auth, &resolved.api_key);
                 req = req.set(hdr, &val);
                 let resp = match req.send_json(payload) {
                     Ok(r) => r,
                     Err(ureq::Error::Status(code, r)) => {
                         let body = r.into_string().unwrap_or_default();
                         let snippet = truncate_chars(&body, 200);
-                        last_err = format!(
-                            "{} HTTP {}: {}",
-                            model, code, snippet
-                        );
+                        last_err = format!("{} HTTP {}: {}", model, code, snippet);
                         if !strip_params && (code == 400 || code == 422) {
                             strip_params = true;
                             continue;
@@ -135,16 +128,11 @@ impl DagPlanner {
                         .split_once('\n')
                         .and_then(|(first, rest)| {
                             let fl = first.trim();
-                            if fl != "```"
-                                && !fl.eq_ignore_ascii_case("```json")
-                            {
+                            if fl != "```" && !fl.eq_ignore_ascii_case("```json") {
                                 return None;
                             }
-                            if let Some((body, last)) =
-                                rest.rsplit_once('\n')
-                            {
-                                (last.trim() == "```")
-                                    .then(|| body.trim())
+                            if let Some((body, last)) = rest.rsplit_once('\n') {
+                                (last.trim() == "```").then(|| body.trim())
                             } else {
                                 (rest.trim() == "```").then_some("")
                             }
@@ -168,12 +156,8 @@ impl DagPlanner {
 
 fn auth_header(auth: AuthStyle, api_key: &str) -> (&'static str, String) {
     match auth {
-        AuthStyle::Bearer => {
-            ("Authorization", format!("Bearer {}", api_key))
-        }
-        AuthStyle::GoogleApiKey => {
-            ("x-goog-api-key", api_key.to_string())
-        }
+        AuthStyle::Bearer => ("Authorization", format!("Bearer {}", api_key)),
+        AuthStyle::GoogleApiKey => ("x-goog-api-key", api_key.to_string()),
     }
 }
 

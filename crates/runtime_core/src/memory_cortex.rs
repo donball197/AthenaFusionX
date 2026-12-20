@@ -114,7 +114,6 @@ impl MemoryCortex {
         Ok(result)
     }
 
-
     pub async fn upsert_plan_run(
         &self,
         id: &str,
@@ -150,7 +149,6 @@ impl MemoryCortex {
     pub async fn abort_plan_if_active(&self, id: &str) -> anyhow::Result<bool> {
         Ok(self.palace.abort_plan_if_active(id).await?)
     }
-
 }
 
 // --- PHASE 2: STATEFUL WORKING MEMORY & CACHE ---

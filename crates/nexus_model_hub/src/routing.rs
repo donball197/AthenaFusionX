@@ -68,13 +68,10 @@ pub fn resolve_provider(model_name: &str) -> ProviderResolved {
         || model.contains("deep-research")
         || model.starts_with("gemma-4")
     {
-        let api_key = env::var("GEMINI_API_KEY")
-            .or_else(|_| env::var("GOOGLE_API_KEY"))
-            .unwrap_or_default();
-        let ep = concat!(
-            "https://generativelanguage.googleapis.com",
-            "/v1beta/openai/chat/completions"
-        );
+        let api_key =
+            env::var("GEMINI_API_KEY").or_else(|_| env::var("GOOGLE_API_KEY")).unwrap_or_default();
+        let ep =
+            concat!("https://generativelanguage.googleapis.com", "/v1beta/openai/chat/completions");
         return ProviderResolved {
             endpoint: ep.to_string(),
             api_key,
@@ -101,8 +98,7 @@ pub fn resolve_provider(model_name: &str) -> ProviderResolved {
     {
         let api_key = env::var("NVIDIA_API_KEY").unwrap_or_default();
         return ProviderResolved {
-            endpoint: "https://integrate.api.nvidia.com/v1/chat/completions"
-                .to_string(),
+            endpoint: "https://integrate.api.nvidia.com/v1/chat/completions".to_string(),
             api_key,
             auth: AuthStyle::Bearer,
             provider_name: "nvidia",

@@ -78,23 +78,23 @@ impl Verifier {
         const START: &str = "[DAG LINEAGE INHERITED EVIDENCE";
         const END: &str = "[DAG LINEAGE COMPLETE";
 
-        let mut in_lineage = false;
+        let mut depth: usize = 0;
         let mut own = Vec::new();
 
         for line in evidence.lines() {
             let trimmed = line.trim_start();
 
             if trimmed.starts_with(START) {
-                in_lineage = true;
+                depth += 1;
                 continue;
             }
 
-            if trimmed.starts_with(END) && in_lineage {
-                in_lineage = false;
+            if trimmed.starts_with(END) && depth > 0 {
+                depth -= 1;
                 continue;
             }
 
-            if !in_lineage {
+            if depth == 0 {
                 own.push(line);
             }
         }

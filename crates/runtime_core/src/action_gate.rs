@@ -157,17 +157,13 @@ impl ActionGate {
             | MotorAction::PatchFunction { .. }
             | MotorAction::PatchFile { .. }
             | MotorAction::SynthesizeReport { .. }
-            | MotorAction::PolyglotAstPatch { .. } => {
-                crate::policy::Capability::WriteSubstrate
-            }
+            | MotorAction::PolyglotAstPatch { .. } => crate::policy::Capability::WriteSubstrate,
             MotorAction::ReadFile { .. }
             | MotorAction::ReadFunction { .. }
             | MotorAction::ReadFileChunk { .. }
             | MotorAction::SearchCode { .. }
             | MotorAction::SearchMemory { .. }
-            | MotorAction::ScrapeUrl { .. } => {
-                crate::policy::Capability::ReadSubstrate
-            }
+            | MotorAction::ScrapeUrl { .. } => crate::policy::Capability::ReadSubstrate,
             MotorAction::Halt { .. } => crate::policy::Capability::HaltCognition,
         };
 

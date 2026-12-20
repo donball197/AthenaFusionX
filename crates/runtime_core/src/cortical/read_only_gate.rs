@@ -1132,7 +1132,6 @@ mod report_write_exemption_tests {
     }
 }
 
-
 #[cfg(test)]
 mod heredoc_gate_tests {
     use super::*;

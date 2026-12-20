@@ -261,11 +261,7 @@ fn parse_text_tool_calls(text: &str) -> Vec<(String, String)> {
             let raw_args = serde_json::Value::Object(args).to_string();
             let raw_len = raw_args.len();
             calls.push((tool_name.clone(), raw_args));
-            eprintln!(
-                "  -> [TEXT TOOL CALL] {}({} args)",
-                tool_name,
-                raw_len
-            );
+            eprintln!("  -> [TEXT TOOL CALL] {}({} args)", tool_name, raw_len);
         }
         // Advance past the current tool call block
         remaining = if scan.is_empty() { &after[after.len().saturating_sub(1)..] } else { scan };

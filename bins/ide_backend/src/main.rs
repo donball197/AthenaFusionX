@@ -413,9 +413,7 @@ async fn main() -> anyhow::Result<()> {
             }
         }
     };
-    if tokio::time::timeout(
-        std::time::Duration::from_secs(2), drain
-    ).await.is_err() {
+    if tokio::time::timeout(std::time::Duration::from_secs(2), drain).await.is_err() {
         tracing::warn!("[SHUTDOWN] Sidecar drain timed out; continuing");
     }
     tracing::info!("[SHUTDOWN] All supervised workers have terminated.");

@@ -347,6 +347,12 @@ impl EpistemicSession {
                     self.executed_actions.remove(&key);
                 }
             }
+            if let Some(c) = self.global_action_attempts.get_mut(&key) {
+                *c = c.saturating_sub(1);
+                if *c == 0 {
+                    self.global_action_attempts.remove(&key);
+                }
+            }
         }
     }
 
@@ -464,5 +470,30 @@ mod read_line_summary_tests {
     fn empty_body_is_zero_lines() {
         let raw = "[READ_OK] a.rs\nFULL FILE CONTENT:\n";
         assert_eq!(read_line_summary(&split(raw)), "File read (0 lines)");
+    }
+}
+
+#[cfg(test)]
+mod halt_forget_tests {
+    use super::EpistemicSession;
+    use crate::agent_protocol::AgentAction;
+    use crate::cortical::action_identity::action_key;
+
+    #[test]
+    fn forget_last_halt_clears_global_attempt_count() {
+        let mut sess = EpistemicSession::new("audit repo");
+        let halt = AgentAction::Halt {
+            _thought_process: None,
+            reasoning: "NO_DEFECT verified".to_string(),
+        };
+        let key = action_key(&halt);
+        sess.record_global_action_attempt(&key);
+        sess.record_action_attempt(&halt);
+        assert_eq!(sess.global_action_attempt_count(&key), 1);
+
+        sess.forget_last_halt();
+        assert_eq!(sess.global_action_attempt_count(&key), 0);
+        assert!(sess.executed_action_log.is_empty());
+        assert!(!sess.executed_actions.contains_key(&key));
     }
 }

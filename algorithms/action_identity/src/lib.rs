@@ -9,12 +9,7 @@ pub enum ActionIdentityInput<'a> {
     SearchMemory { query: &'a str },
     WriteFile { path: &'a str, content: &'a str },
     DiffPatch { path: &'a str, search: &'a str, replace: &'a str },
-    ReplaceLines {
-        path: &'a str,
-        start_line: usize,
-        end_line: usize,
-        replacement: &'a str,
-    },
+    ReplaceLines { path: &'a str, start_line: usize, end_line: usize, replacement: &'a str },
     PatchFunction { path: &'a str, function_name: &'a str, new_body: &'a str },
     SynthesizeReport { output_path: &'a str },
     ExecuteCommand { command: &'a str },
@@ -27,11 +22,9 @@ pub fn action_key(input: ActionIdentityInput<'_>) -> String {
         ActionIdentityInput::ReadFunction { path, function_name } => {
             format!("read_function:{}:{}", path, function_name)
         }
-        ActionIdentityInput::ReadFileChunk {
-            path,
-            start_line,
-            max_lines,
-        } => format!("read_file_chunk:{}:{}:{}", path, start_line, max_lines),
+        ActionIdentityInput::ReadFileChunk { path, start_line, max_lines } => {
+            format!("read_file_chunk:{}:{}:{}", path, start_line, max_lines)
+        }
         ActionIdentityInput::SearchCode { path, query } => {
             format!("search_code:{}:{}", path, query)
         }
@@ -41,43 +34,19 @@ pub fn action_key(input: ActionIdentityInput<'_>) -> String {
         ActionIdentityInput::WriteFile { path, content } => {
             format!("write_file:{}:{:016x}", path, hash_value(content))
         }
-        ActionIdentityInput::DiffPatch {
-            path,
-            search,
-            replace,
-        } => format!(
-            "diff_patch:{}:{:016x}",
-            path,
-            hash_diff_patch(search, replace)
-        ),
-        ActionIdentityInput::ReplaceLines {
-            path,
-            start_line,
-            end_line,
-            replacement,
-        } => {
+        ActionIdentityInput::DiffPatch { path, search, replace } => {
+            format!("diff_patch:{}:{:016x}", path, hash_diff_patch(search, replace))
+        }
+        ActionIdentityInput::ReplaceLines { path, start_line, end_line, replacement } => {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             start_line.hash(&mut h);
             end_line.hash(&mut h);
             replacement.hash(&mut h);
-            format!(
-                "replace_lines:{}:{}-{}:{:016x}",
-                path,
-                start_line,
-                end_line,
-                h.finish()
-            )
+            format!("replace_lines:{}:{}-{}:{:016x}", path, start_line, end_line, h.finish())
         }
-        ActionIdentityInput::PatchFunction {
-            path,
-            function_name,
-            new_body,
-        } => format!(
-            "patch_function:{}:{}:{:016x}",
-            path,
-            function_name,
-            hash_value(new_body)
-        ),
+        ActionIdentityInput::PatchFunction { path, function_name, new_body } => {
+            format!("patch_function:{}:{}:{:016x}", path, function_name, hash_value(new_body))
+        }
         ActionIdentityInput::SynthesizeReport { output_path } => {
             format!("synthesize_report:{}", output_path)
         }

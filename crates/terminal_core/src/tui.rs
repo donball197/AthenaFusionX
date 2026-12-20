@@ -58,9 +58,7 @@ pub enum TuiArgResult {
 
 pub fn print_tui_help() {
     println!("nexus-tui — AthenaFusionX Operational Terminal");
-    println!(
-        "Usage: nexus-tui [--cwd DIR] [--api-url URL] [--shell PATH]"
-    );
+    println!("Usage: nexus-tui [--cwd DIR] [--api-url URL] [--shell PATH]");
 }
 
 pub fn parse_tui_args<I, S>(args: I) -> TuiArgResult
@@ -102,10 +100,8 @@ mod tui_arg_tests {
 
     #[test]
     fn parses_tui_flags_consistently() {
-        let args = [
-            "--cwd", "/tmp/w", "--api-url", "http://127.0.0.1:3000",
-            "--shell", "/bin/bash",
-        ];
+        let args =
+            ["--cwd", "/tmp/w", "--api-url", "http://127.0.0.1:3000", "--shell", "/bin/bash"];
         assert_eq!(
             parse_tui_args(args),
             TuiArgResult::Run(TuiConfig {
@@ -352,7 +348,8 @@ impl App {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                     tab.parser.feed(&mut tab.screen, &bytes);
                     if !tab.screen.outgoing_replies.is_empty() {
-                        let replies: Vec<Vec<u8>> = std::mem::take(&mut tab.screen.outgoing_replies);
+                        let replies: Vec<Vec<u8>> =
+                            std::mem::take(&mut tab.screen.outgoing_replies);
                         for reply in replies {
                             let _ = tab.pty.write_all(&reply);
                         }

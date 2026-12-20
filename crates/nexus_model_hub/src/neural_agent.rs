@@ -84,10 +84,8 @@ impl MicroAgent {
         context: ContextPacket,
     ) -> Result<(String, u128)> {
         let start = Instant::now();
-        let default_model = crate::routing::get_heavy_models()
-            .into_iter()
-            .next()
-            .unwrap_or_default();
+        let default_model =
+            crate::routing::get_heavy_models().into_iter().next().unwrap_or_default();
 
         let model = context.model_override.as_deref().unwrap_or(&default_model);
 
@@ -120,9 +118,7 @@ impl MicroAgent {
         }
         for msg in &history {
             if let Some(role) = msg.get("role").and_then(|r| r.as_str()) {
-                if let Some(text) = msg.pointer("/parts/0/text")
-                    .and_then(|t| t.as_str())
-                {
+                if let Some(text) = msg.pointer("/parts/0/text").and_then(|t| t.as_str()) {
                     let mr = if role == "model" { "assistant" } else { "user" };
                     messages.push(json!({"role": mr, "content": text}));
                 }
@@ -157,17 +153,12 @@ impl MicroAgent {
                 }
             }
         }
-        let auth_key = if !api_key.trim().is_empty() {
-            api_key.trim().to_string()
-        } else {
-            resolved.api_key
-        };
+        let auth_key =
+            if !api_key.trim().is_empty() { api_key.trim().to_string() } else { resolved.api_key };
         if resolved.provider_name == "reflection" && auth_key.is_empty() {
             anyhow::bail!("REFLECTION_API_KEY missing for Beam model");
         }
-        let rb = client.post(&resolved.endpoint)
-            .bearer_auth(&auth_key)
-            .json(&req_payload);
+        let rb = client.post(&resolved.endpoint).bearer_auth(&auth_key).json(&req_payload);
         let response = rb.send().await.context("API request failed")?;
 
         if !response.status().is_success() {

@@ -65,21 +65,16 @@ fn strip_trailing_display_pipe(mut s: &str) -> &str {
         let mut parts = rhs.split_whitespace();
         let is_pager = match parts.next() {
             Some("cat") => parts.next().is_none(),
-            Some("tail" | "head") => {
-                match (parts.next(), parts.next()) {
-                    (Some("-n"), Some(n)) => {
-                        parts.next().is_none()
-                            && !n.is_empty()
-                            && n.bytes().all(|b| b.is_ascii_digit())
-                    }
-                    (Some(flag), None) => {
-                        let d = flag.strip_prefix('-').unwrap_or("");
-                        !d.is_empty()
-                            && d.bytes().all(|b| b.is_ascii_digit())
-                    }
-                    _ => false,
+            Some("tail" | "head") => match (parts.next(), parts.next()) {
+                (Some("-n"), Some(n)) => {
+                    parts.next().is_none() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
                 }
-            }
+                (Some(flag), None) => {
+                    let d = flag.strip_prefix('-').unwrap_or("");
+                    !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())
+                }
+                _ => false,
+            },
             _ => false,
         };
         if is_pager {
@@ -236,12 +231,8 @@ fn cmd_ok_block_matches(want: &str, evidence: &str) -> bool {
                 // non-zero status must never satisfy the condition.
                 if status_line_ok(trimmed) {
                     let no_cd = strip_workspace_cd_prefix(buf);
-                    let stripped = strip_trailing_display_pipe(
-                        no_cd,
-                    );
-                    if cmd_hash(no_cd) == want
-                        || cmd_hash(stripped) == want
-                    {
+                    let stripped = strip_trailing_display_pipe(no_cd);
+                    if cmd_hash(no_cd) == want || cmd_hash(stripped) == want {
                         return true;
                     }
                 }

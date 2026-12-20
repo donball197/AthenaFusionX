@@ -155,9 +155,8 @@ impl EpistemicEngine {
                         //   tool_config.function_calling_config.allowed_function_names = [name]
                         // That is a behavioral change and is NOT done here.
                         let mut p = payload.clone();
-                        let forced_tool = p
-                            .as_object_mut()
-                            .and_then(|o| o.remove("forced_tool_choice"));
+                        let forced_tool =
+                            p.as_object_mut().and_then(|o| o.remove("forced_tool_choice"));
                         if let Some(ftc) = forced_tool {
                             let fname = ftc
                                 .pointer("/function/name")
@@ -167,10 +166,8 @@ impl EpistemicEngine {
                                 .pointer("/tools/0/functionDeclarations")
                                 .and_then(|v| v.as_array())
                                 .is_some_and(|arr| {
-                                    arr.iter().any(|t| {
-                                        t.get("name").and_then(|v| v.as_str())
-                                            == fname
-                                    })
+                                    arr.iter()
+                                        .any(|t| t.get("name").and_then(|v| v.as_str()) == fname)
                                 });
                             if declared {
                                 if let Some(name) = fname {
@@ -331,16 +328,16 @@ impl EpistemicEngine {
                                     "enable_thinking": false,
                                     "clear_thinking": true
                                 });
-                              } else if ep_lower.starts_with("qwen/") {
-                                  p["chat_template_kwargs"] = serde_json::json!({
-                                      "enable_thinking": false
-                                  });
-                              } else {
-                                  p["chat_template_kwargs"] = serde_json::json!({
-                                      "enable_thinking": false,
-                                      "clear_thinking": true
-                                  });
-                              }
+                            } else if ep_lower.starts_with("qwen/") {
+                                p["chat_template_kwargs"] = serde_json::json!({
+                                    "enable_thinking": false
+                                });
+                            } else {
+                                p["chat_template_kwargs"] = serde_json::json!({
+                                    "enable_thinking": false,
+                                    "clear_thinking": true
+                                });
+                            }
                         }
                         (resolved.endpoint.clone(), p)
                     }
@@ -669,16 +666,11 @@ impl EpistemicEngine {
                     .split_once('\n')
                     .and_then(|(first, rest)| {
                         let fl = first.trim();
-                        if fl != "```"
-                            && !fl.eq_ignore_ascii_case("```json")
-                        {
+                        if fl != "```" && !fl.eq_ignore_ascii_case("```json") {
                             return None;
                         }
-                        if let Some((body, last)) =
-                            rest.rsplit_once('\n')
-                        {
-                            (last.trim() == "```")
-                                .then(|| body.trim())
+                        if let Some((body, last)) = rest.rsplit_once('\n') {
+                            (last.trim() == "```").then(|| body.trim())
                         } else {
                             (rest.trim() == "```").then_some("")
                         }
@@ -1585,6 +1577,7 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
                 "CRITICAL COMPLETION RULES (MANDATORY):\n1. Your node's evidence and mutation criteria are already met. Do NOT call `read_file_chunk`, `read_file`, or `search_code`.\n2. Do NOT demand >= 90% line coverage of newly written artifacts.\n3. Emit a JSON array containing a single `halt` action right now (e.g. `[{\"type\":\"halt\",\"reasoning\":\"...\"}]`) summarizing only verified evidence and artifacts from THIS node.",
             )
         } else if strategy.starts_with("write_file:")
+            || strategy == "execute_command"
             || strategy.starts_with("execute_command:")
             || strategy.starts_with("run_tests:")
         {
@@ -1592,9 +1585,7 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
                 "- TOOL ABILITY: Execution/artifact mode active. Operationalize `STRATEGY` directly with `write_file`, `execute_command`, or `run_tests`.",
                 "CRITICAL EXECUTION RULES (MANDATORY):\n1. Emit the exact native action required by `STRATEGY` right now (`write_file`, `execute_command`, or `run_tests`).\n2. Do NOT substitute `read_file_chunk` or wait for >= 90% coverage when `STRATEGY` already commands `write_file`, `execute_command`, or `run_tests`.",
             )
-        } else if strategy.starts_with("read_file:")
-            || strategy.starts_with("read_file_chunk:")
-        {
+        } else if strategy.starts_with("read_file:") || strategy.starts_with("read_file_chunk:") {
             (
                 "- TOOL ABILITY: File-read mode active. Emit native `read_file` or `read_file_chunk` matching `STRATEGY`.",
                 "CRITICAL READ RULES (MANDATORY):\n1. Emit ONLY the native `read_file` or `read_file_chunk` action for the exact path in `STRATEGY` right now.\n2. Do NOT emit `execute_command`, `mkdir`, or `write_file`.",
@@ -1660,6 +1651,7 @@ Examples:
 - read_file_chunk:<path> -> emit read_file_chunk for that exact path.
 - read_file:<path> -> emit read_file for that exact path.
 - execute_command:<command> -> emit execute_command with that exact command.
+- execute_command -> emit execute_command running the command(s) required by ORIGINAL DIRECTIVE.
 - write_file:<path> -> emit write_file for that exact path.
 - edit_or_write:<path> -> prefer replace_lines or diff_patch if the file exists; otherwise write_file.
 - surgical_edit:<path> -> emit patch_function (complete function including signature), diff_patch (preferred for small hunks), or replace_lines for that exact path (do NOT use write_file).
@@ -1705,7 +1697,12 @@ Do not expose or reproduce your internal reasoning or tool-protocol
 deliberation in any action argument. For write_file, the "content" argument
 must contain only the requested artifact. The native tool call is the
 authoritative action representation."#,
-            tool_ability_line, large_file_rules, mission, strategy, world_context, Self::number_read_bodies_for_prompt(&bounded_evidence)
+            tool_ability_line,
+            large_file_rules,
+            mission,
+            strategy,
+            world_context,
+            Self::number_read_bodies_for_prompt(&bounded_evidence)
         );
 
         let is_open_halt_strategy = strategy.starts_with("halt:");
@@ -2169,7 +2166,9 @@ For a [HALT] action on a MUTATION contract (an objective requiring a specific na
 Reply with a single JSON object and nothing else. The first character of your reply must be an opening curly brace.
 OUTPUT ONLY VALID JSON matching this schema:
 {{"rationale": "<reasoning and exact source quotes>", "goal_satisfied": true, "evidence_confidence": 0.9, "model_review_passed": true}}"#,
-            strategy, truncated_action, Self::number_read_bodies_for_prompt(&truncated_evidence)
+            strategy,
+            truncated_action,
+            Self::number_read_bodies_for_prompt(&truncated_evidence)
         );
 
         let payload = serde_json::json!({
@@ -2486,10 +2485,7 @@ NODE COMPLETION RULE: Every mandatory criterion must be physically evidenced."#;
         assert!(numbered.contains("L1: use std;\nL2: \nL3: fn f() {}"));
         assert!(numbered.contains("L10: let x = 1;\nL11: let y = 2;"));
         assert!(numbered.contains("[PROPOSITION] a.rs"));
-        assert_eq!(
-            EpistemicEngine::number_read_bodies_for_prompt(&numbered),
-            numbered
-        );
+        assert_eq!(EpistemicEngine::number_read_bodies_for_prompt(&numbered), numbered);
     }
 
     #[test]

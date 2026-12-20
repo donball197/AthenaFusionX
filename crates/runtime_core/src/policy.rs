@@ -14,12 +14,7 @@ pub struct ExecutionSandbox {
 
 impl ExecutionSandbox {
     pub fn strict_lockdown() -> Self {
-        Self {
-            active_capabilities: vec![
-                Capability::ReadSubstrate,
-                Capability::HaltCognition,
-            ],
-        }
+        Self { active_capabilities: vec![Capability::ReadSubstrate, Capability::HaltCognition] }
     }
 
     pub fn validate_intent(&self, action_type: &str) -> Result<(), String> {

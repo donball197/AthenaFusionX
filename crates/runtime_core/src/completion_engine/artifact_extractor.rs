@@ -70,7 +70,11 @@ fn ends_clause(token: &str) -> bool {
 
 pub(crate) fn extract_required_artifact_paths(objective: &str) -> Vec<ArtifactSpec> {
     let mut out: Vec<ArtifactSpec> = Vec::new();
-    let exts = ["md", "json", "rs", "toml", "yaml", "yml", "txt", "py", "csv"];
+    let exts = [
+        "md", "json", "rs", "toml", "yaml", "yml", "txt", "py", "csv", "ts", "tsx", "mts", "cts",
+        "js", "jsx", "mjs", "cjs", "go", "svelte", "vue", "html", "css", "scss", "sql", "sh", "c",
+        "cc", "cpp", "h", "hpp", "java", "kt", "rb", "zig",
+    ];
     let tokens: Vec<&str> = objective.split_whitespace().collect();
 
     for (i, tok) in tokens.iter().enumerate() {
@@ -316,5 +320,30 @@ mod tests {
                 "unqualified mention was incorrectly authorized: {objective}"
             );
         }
+    }
+
+    #[test]
+    fn extracts_polyglot_code_deliverables() {
+        let obj = concat!(
+            "Create these files, one per language, each with a ",
+            "single function `add(a, b)` that returns a + b, ",
+            "and nothing else:\n",
+            "tmp/stress/a1/add.rs, tmp/stress/a1/add.py, ",
+            "tmp/stress/a1/add.ts, tmp/stress/a1/add.go (package ",
+            "main, no main func), tmp/stress/a1/Add.svelte ",
+            "(a `<script lang=\"ts\">` block exporting `add`).",
+            "\nVerify all five exist on disk with read_file ",
+            "after writing.",
+        );
+        assert_eq!(
+            paths(obj),
+            vec![
+                "tmp/stress/a1/add.rs",
+                "tmp/stress/a1/add.py",
+                "tmp/stress/a1/add.ts",
+                "tmp/stress/a1/add.go",
+                "tmp/stress/a1/Add.svelte",
+            ]
+        );
     }
 }

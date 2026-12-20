@@ -266,8 +266,7 @@ impl CorticalLoop {
                 if let Some(ref p) = attempted_path {
                     snap_paths.push(p.clone());
                 }
-            } else if let AgentAction::AtomicPatch { _thought_process: None, patches, .. } =
-                &action
+            } else if let AgentAction::AtomicPatch { _thought_process: None, patches, .. } = &action
             {
                 for patch in patches {
                     snap_paths.push(patch.path.trim().to_string());
@@ -281,49 +280,48 @@ impl CorticalLoop {
                 }
             }
 
-            let motor_cmd =
-                match MotorCortex::translate(
-                    &intent, None, action.clone(), capability, proposal.clone()
-                ) {
-                    Ok(command) => command,
-                    Err(error) => {
-                        mutation_paths.truncate(mutation_paths_checkpoint);
-                        rust_files_mutated = rust_files_mutated_checkpoint;
+            let motor_cmd = match MotorCortex::translate(
+                &intent,
+                None,
+                action.clone(),
+                capability,
+                proposal.clone(),
+            ) {
+                Ok(command) => command,
+                Err(error) => {
+                    mutation_paths.truncate(mutation_paths_checkpoint);
+                    rust_files_mutated = rust_files_mutated_checkpoint;
 
-                        let evidence =
-                            format!("[ACTION_TRANSLATION_REJECTED] {}", error);
-                        self.log(format!(
-                            "\x1b[1;31m>> {}\x1b[0m",
-                            evidence
+                    let evidence = format!("[ACTION_TRANSLATION_REJECTED] {}", error);
+                    self.log(format!("\x1b[1;31m>> {}\x1b[0m", evidence));
+                    let gov_out = crate::governance::protocol::record_boundary_event(
+                        &action_snapshot,
+                        "cortical_execute",
+                        "exec:translation_rejected",
+                        &proposal,
+                        &evidence,
+                    );
+                    if let crate::journal::PersistState::Failed(err) = gov_out.journal_state {
+                        self.log(format!("\x1b[1;31m>> [JOURNAL_PERSIST_FAILED] exec:translation_rejected: {}\x1b[0m", err));
+                        session.local_evidence.push_str(&format!(
+                            "[JOURNAL_PERSIST_FAILED] exec:translation_rejected: {}\n",
+                            err
                         ));
-                        let gov_out = crate::governance::protocol::record_boundary_event(
-                            &action_snapshot,
-                            "cortical_execute",
-                            "exec:translation_rejected",
-                            &proposal,
-                            &evidence,
-                        );
-                        if let crate::journal::PersistState::Failed(err) = gov_out.journal_state {
-                            self.log(format!("\x1b[1;31m>> [JOURNAL_PERSIST_FAILED] exec:translation_rejected: {}\x1b[0m", err));
-                            session.local_evidence.push_str(&format!("[JOURNAL_PERSIST_FAILED] exec:translation_rejected: {}\n", err));
-                        }
-
-                        let typed_rec =
-                            crate::evidence_adapter::from_executed_action(
-                                &action_snapshot,
-                                &evidence,
-                            );
-                        session.typed_evidence.push(typed_rec.clone());
-                        turn_typed_evidence.push(typed_rec);
-
-                        latest_evidence.push_str(&evidence);
-                        latest_evidence.push('\n');
-                        session.local_evidence.push_str(&evidence);
-                        session.local_evidence.push('\n');
-
-                        continue;
                     }
-                };
+
+                    let typed_rec =
+                        crate::evidence_adapter::from_executed_action(&action_snapshot, &evidence);
+                    session.typed_evidence.push(typed_rec.clone());
+                    turn_typed_evidence.push(typed_rec);
+
+                    latest_evidence.push_str(&evidence);
+                    latest_evidence.push('\n');
+                    session.local_evidence.push_str(&evidence);
+                    session.local_evidence.push('\n');
+
+                    continue;
+                }
+            };
 
             if let Err(gate_err) =
                 self.action_gate.approve_with_forced_search(&motor_cmd, &session.local_evidence)
@@ -340,8 +338,14 @@ impl CorticalLoop {
                     &gate_err.to_string(),
                 );
                 if let crate::journal::PersistState::Failed(err) = gov_out.journal_state {
-                    self.log(format!("\x1b[1;31m>> [JOURNAL_PERSIST_FAILED] exec:action_gate_denied: {}\x1b[0m", err));
-                    session.local_evidence.push_str(&format!("[JOURNAL_PERSIST_FAILED] exec:action_gate_denied: {}\n", err));
+                    self.log(format!(
+                        "\x1b[1;31m>> [JOURNAL_PERSIST_FAILED] exec:action_gate_denied: {}\x1b[0m",
+                        err
+                    ));
+                    session.local_evidence.push_str(&format!(
+                        "[JOURNAL_PERSIST_FAILED] exec:action_gate_denied: {}\n",
+                        err
+                    ));
                 }
                 if let Some(h_id) = session.best_hypothesis_id {
                     let obs_id = session.graph.add_node(
@@ -379,8 +383,14 @@ impl CorticalLoop {
                 "ActionGate approved; dispatching to RoboticExecutor",
             );
             if let crate::journal::PersistState::Failed(err) = gov_attempt.journal_state {
-                self.log(format!("\x1b[1;31m>> [JOURNAL_PERSIST_FAILED] exec:approved_attempt: {}\x1b[0m", err));
-                session.local_evidence.push_str(&format!("[JOURNAL_PERSIST_FAILED] exec:approved_attempt: {}\n", err));
+                self.log(format!(
+                    "\x1b[1;31m>> [JOURNAL_PERSIST_FAILED] exec:approved_attempt: {}\x1b[0m",
+                    err
+                ));
+                session.local_evidence.push_str(&format!(
+                    "[JOURNAL_PERSIST_FAILED] exec:approved_attempt: {}\n",
+                    err
+                ));
             }
 
             self.log("\x1b[35m>> [MOTOR CORTEX] Emitting authorized MotorCommand to RoboticExecutor...\x1b[0m".to_string());
@@ -401,11 +411,8 @@ impl CorticalLoop {
                         mutation_paths.truncate(mutation_paths_checkpoint);
                         rust_files_mutated = rust_files_mutated_checkpoint;
                     }
-                    let outcome_label = if rejected {
-                        "exec:outcome_rejected"
-                    } else {
-                        "exec:outcome_ok"
-                    };
+                    let outcome_label =
+                        if rejected { "exec:outcome_rejected" } else { "exec:outcome_ok" };
                     let gov_done = crate::governance::protocol::record_boundary_event(
                         &action_snapshot,
                         "cortical_execute",
@@ -414,8 +421,14 @@ impl CorticalLoop {
                         ev_trim,
                     );
                     if let crate::journal::PersistState::Failed(err) = gov_done.journal_state {
-                        self.log(format!("\x1b[1;31m>> [JOURNAL_PERSIST_FAILED] {}: {}\x1b[0m", outcome_label, err));
-                        session.local_evidence.push_str(&format!("[JOURNAL_PERSIST_FAILED] {}: {}\n", outcome_label, err));
+                        self.log(format!(
+                            "\x1b[1;31m>> [JOURNAL_PERSIST_FAILED] {}: {}\x1b[0m",
+                            outcome_label, err
+                        ));
+                        session.local_evidence.push_str(&format!(
+                            "[JOURNAL_PERSIST_FAILED] {}: {}\n",
+                            outcome_label, err
+                        ));
                     }
                     // The latest successfully executed action determines
                     // whether this batch ended with a HALT action.
@@ -441,8 +454,14 @@ impl CorticalLoop {
                         &msg,
                     );
                     if let crate::journal::PersistState::Failed(err) = gov_done.journal_state {
-                        self.log(format!("\x1b[1;31m>> [JOURNAL_PERSIST_FAILED] exec:outcome_failed: {}\x1b[0m", err));
-                        session.local_evidence.push_str(&format!("[JOURNAL_PERSIST_FAILED] exec:outcome_failed: {}\n", err));
+                        self.log(format!(
+                            "\x1b[1;31m>> [JOURNAL_PERSIST_FAILED] exec:outcome_failed: {}\x1b[0m",
+                            err
+                        ));
+                        session.local_evidence.push_str(&format!(
+                            "[JOURNAL_PERSIST_FAILED] exec:outcome_failed: {}\n",
+                            err
+                        ));
                     }
                     msg
                 }
@@ -879,12 +898,11 @@ impl CorticalLoop {
                 } else {
                     ""
                 };
-                let repair_guidance =
-                    build_write_conformance_repair_guidance(
-                        &failures,
-                        &joined_failures,
-                        any_existing_multiline,
-                    );
+                let repair_guidance = build_write_conformance_repair_guidance(
+                    &failures,
+                    &joined_failures,
+                    any_existing_multiline,
+                );
                 let message = format!(
                     "[WRITE_CONFORMANCE_FAILED] The file was written but does not satisfy the mission: {}.{} {}",
                     joined_failures, inspect_hint, repair_guidance
@@ -2414,27 +2432,20 @@ fn non_python_deliverable_defects(content: &str) -> Vec<String> {
     let mut defects = Vec::new();
     let trimmed = content.trim();
     if trimmed.len() < 8 {
-        defects.push(format!(
-            "source deliverable too short ({} bytes); likely a stub",
-            trimmed.len()
-        ));
+        defects
+            .push(format!("source deliverable too short ({} bytes); likely a stub", trimmed.len()));
     }
-    let todo_only = trimmed
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .all(|l| {
-            let t = l.trim().to_ascii_lowercase();
-            t.starts_with("// todo")
-                || t.starts_with("# todo")
-                || t.starts_with("/* todo")
-                || t == "pass"
-                || t.starts_with("unimplemented!")
-                || t.starts_with("todo!")
-        });
+    let todo_only = trimmed.lines().filter(|l| !l.trim().is_empty()).all(|l| {
+        let t = l.trim().to_ascii_lowercase();
+        t.starts_with("// todo")
+            || t.starts_with("# todo")
+            || t.starts_with("/* todo")
+            || t == "pass"
+            || t.starts_with("unimplemented!")
+            || t.starts_with("todo!")
+    });
     if todo_only && !trimmed.is_empty() {
-        defects.push(
-            "source deliverable is only TODO/unimplemented placeholders".into(),
-        );
+        defects.push("source deliverable is only TODO/unimplemented placeholders".into());
     }
     defects
 }
@@ -2646,15 +2657,11 @@ line4 = 4
     #[test]
     fn repair_guidance_scopes_torch_rule_to_python_tests_only() {
         let rs_fail = vec!["`pivot_test.rs`: bad".to_string()];
-        let rs_msg = super::build_write_conformance_repair_guidance(
-            &rs_fail, &rs_fail[0], false,
-        );
+        let rs_msg = super::build_write_conformance_repair_guidance(&rs_fail, &rs_fail[0], false);
         assert!(!rs_msg.contains("gate_proj"));
         assert!(!rs_msg.contains("torch.randn"));
         let py_fail = vec!["`tests/test_u.py`: pytest check failed: err".to_string()];
-        let py_msg = super::build_write_conformance_repair_guidance(
-            &py_fail, &py_fail[0], true,
-        );
+        let py_msg = super::build_write_conformance_repair_guidance(&py_fail, &py_fail[0], true);
         assert!(py_msg.contains("gate_proj"));
     }
 }

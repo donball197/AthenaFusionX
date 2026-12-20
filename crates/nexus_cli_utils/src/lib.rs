@@ -141,14 +141,8 @@ mod tests {
     #[test]
     fn resolve_workspace_path_checks_scope() {
         let root = Path::new("/ws");
-        assert_eq!(
-            resolve_workspace_path(root, "", true),
-            Err(PathScopeError::Empty)
-        );
-        assert_eq!(
-            resolve_workspace_path(root, ".", true),
-            Ok(root.to_path_buf())
-        );
+        assert_eq!(resolve_workspace_path(root, "", true), Err(PathScopeError::Empty));
+        assert_eq!(resolve_workspace_path(root, ".", true), Ok(root.to_path_buf()));
         assert_eq!(
             resolve_workspace_path(root, "../x", true),
             Err(PathScopeError::TraversalDenied)
@@ -157,9 +151,6 @@ mod tests {
             resolve_workspace_path(root, "/etc/passwd", false),
             Err(PathScopeError::TraversalDenied)
         );
-        assert_eq!(
-            resolve_workspace_path(root, "src/lib.rs", false),
-            Ok(root.join("src/lib.rs"))
-        );
+        assert_eq!(resolve_workspace_path(root, "src/lib.rs", false), Ok(root.join("src/lib.rs")));
     }
 }

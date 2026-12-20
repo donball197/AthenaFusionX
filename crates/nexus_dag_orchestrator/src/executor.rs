@@ -4,9 +4,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn is_refused(stdout: &[u8]) -> bool {
-    String::from_utf8_lossy(stdout)
-        .lines()
-        .any(|l| l.trim_start().starts_with("[TASK_REFUSED]"))
+    String::from_utf8_lossy(stdout).lines().any(|l| l.trim_start().starts_with("[TASK_REFUSED]"))
 }
 
 fn failure_body(code: i32, stderr: &str, stdout: &[u8]) -> String {
@@ -16,10 +14,7 @@ fn failure_body(code: i32, stderr: &str, stdout: &[u8]) -> String {
         .find(|l| l.trim_start().starts_with("[TASK_REFUSED]"))
         .map(|l| format!("{}\n", l.trim()))
         .unwrap_or_default();
-    format!(
-        "[TASK_FAILED] exit={}\n{}STDERR:\n{}\nSTDOUT:\n{}",
-        code, lead, stderr, out
-    )
+    format!("[TASK_FAILED] exit={}\n{}STDERR:\n{}\nSTDOUT:\n{}", code, lead, stderr, out)
 }
 
 /// Linux limits a single argv string to 128 KiB (MAX_ARG_STRLEN). Parent evidence is
@@ -102,9 +97,7 @@ impl DagExecutor {
             let output = match Self::run_command_with_timeout(cargo_cmd, Self::minion_timeout()) {
                 Ok(out) => out,
                 Err(e) => {
-                    let msg = format!(
-                        "[TASK_FAILED] cargo spawn error: {}", e
-                    );
+                    let msg = format!("[TASK_FAILED] cargo spawn error: {}", e);
                     return Some(Err(msg));
                 }
             };
@@ -220,9 +213,7 @@ impl DagExecutor {
     pub fn run_step(&mut self) -> Result<usize, String> {
         let bin_path = Self::get_minion_binary_path();
         self.run_step_with(|task_id, tier, desc, p_ev| {
-            if let Some(res) =
-                Self::execute_grounded_task(desc, p_ev)
-            {
+            if let Some(res) = Self::execute_grounded_task(desc, p_ev) {
                 match &res {
                     Ok(o) => println!("\n[+] Physical Result:\n{}", o),
                     Err(e) => eprintln!("\n[!] Physical Engine Failed:\n{}", e),
@@ -242,16 +233,12 @@ impl DagExecutor {
                 let output = Self::run_command_with_timeout(minion_cmd, Self::minion_timeout());
                 match output {
                     Ok(out) if out.status.success() && !is_refused(&out.stdout) => {
-                        let t = String::from_utf8_lossy(
-                            &out.stdout
-                        ).to_string();
+                        let t = String::from_utf8_lossy(&out.stdout).to_string();
                         print!("{}", t);
                         Ok(t)
                     }
                     Ok(out) => {
-                        let err = String::from_utf8_lossy(
-                            &out.stderr
-                        );
+                        let err = String::from_utf8_lossy(&out.stderr);
                         let c = out.status.code().unwrap_or(-1);
                         eprintln!(
                             "\n[Orchestrator] Task [{}] FAILED with code: {} | {}",
@@ -260,10 +247,7 @@ impl DagExecutor {
                         Err(failure_body(c, &err, &out.stdout))
                     }
                     Err(e) => {
-                        eprintln!(
-                            "\n[Orchestrator] FATAL: Failed to execute minion daemon: {}",
-                            e
-                        );
+                        eprintln!("\n[Orchestrator] FATAL: Failed to execute minion daemon: {}", e);
                         Err(format!("[TASK_FAILED] spawn error: {}", e))
                     }
                 }
@@ -271,8 +255,7 @@ impl DagExecutor {
         })
     }
 
-    fn run_step_with<F>(&mut self, mut dispatch: F)
-        -> Result<usize, String>
+    fn run_step_with<F>(&mut self, mut dispatch: F) -> Result<usize, String>
     where
         F: FnMut(&str, &str, &str, &str) -> Result<String, String>,
     {
@@ -319,9 +302,7 @@ impl DagExecutor {
             }
             println!("==================================================");
 
-            let task_output = dispatch(
-                &task_id, &tier, &description, &parent_evidence,
-            );
+            let task_output = dispatch(&task_id, &tier, &description, &parent_evidence);
 
             match task_output {
                 Ok(evidence) => {
@@ -353,10 +334,7 @@ mod tests {
     #[test]
     fn get_minion_binary_path_uses_hyphenated_name() {
         let p = DagExecutor::get_minion_binary_path();
-        assert_eq!(
-            p.file_name().and_then(|n| n.to_str()),
-            Some("nexus-minion")
-        );
+        assert_eq!(p.file_name().and_then(|n| n.to_str()), Some("nexus-minion"));
     }
 
     #[test]
@@ -403,7 +381,6 @@ mod tests {
         assert_eq!(exec.manager.nodes[other].status, TaskStatus::Pending);
     }
 }
-
 
 #[cfg(test)]
 mod refusal_tests {

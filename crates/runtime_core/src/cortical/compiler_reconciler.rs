@@ -40,7 +40,9 @@ impl CorticalLoop {
             crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence),
             latest_evidence.as_str()
         );
-        fn norm(s: &str) -> &str { s.trim().trim_start_matches("./") }
+        fn norm(s: &str) -> &str {
+            s.trim().trim_start_matches("./")
+        }
         let line_names_path = |line: &str, mp_norm: &str| -> bool {
             let t = line.trim_start();
             if let Some(rest) = t.strip_prefix("[ATOMIC_PATCH_OK]") {
@@ -61,10 +63,7 @@ impl CorticalLoop {
                 rest.split_whitespace().next()
             } else if let Some(rest) = t.strip_prefix("[DIFF_PATCH_OK]") {
                 let r = rest.trim();
-                r.strip_prefix("Applied changes to ")
-                    .unwrap_or(r)
-                    .split_whitespace()
-                    .next()
+                r.strip_prefix("Applied changes to ").unwrap_or(r).split_whitespace().next()
             } else if let Some(rest) = t
                 .strip_prefix("[PATCH_FUNCTION_OK]")
                 .or_else(|| t.strip_prefix("[PATCH_IDEMPOTENT_OK]"))
@@ -199,7 +198,8 @@ impl CorticalLoop {
                             if !ok {
                                 revert_all_succeeded = false;
                             }
-                            let label = if ok { "compiler_revert:ok" } else { "compiler_revert:failed" };
+                            let label =
+                                if ok { "compiler_revert:ok" } else { "compiler_revert:failed" };
                             let detail = match &res {
                                 Ok(()) => format!("reverted {path}"),
                                 Err(e) => format!("revert failed for {path}: {e}"),
@@ -271,7 +271,8 @@ impl CorticalLoop {
                             if !ok {
                                 revert_all_succeeded = false;
                             }
-                            let label = if ok { "compiler_revert:ok" } else { "compiler_revert:failed" };
+                            let label =
+                                if ok { "compiler_revert:ok" } else { "compiler_revert:failed" };
                             let detail = match &res {
                                 Ok(()) => format!("reverted {path}"),
                                 Err(e) => format!("revert failed for {path}: {e}"),

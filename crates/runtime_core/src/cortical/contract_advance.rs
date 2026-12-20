@@ -171,12 +171,7 @@ pub(crate) fn action_advances_unmet_contract_condition(
                 }
             }
             CC::PatchPathAcquired { kind, path: target_path, function_name } => {
-                patch_action_matches_condition(
-                    action,
-                    kind,
-                    target_path,
-                    function_name.as_deref(),
-                )
+                patch_action_matches_condition(action, kind, target_path, function_name.as_deref())
             }
             CC::CommandMarkerAcquired => {
                 matches!(action, AgentAction::ExecuteCommand { .. })
@@ -314,15 +309,7 @@ fn is_safe_discovery_command(command: &str) -> bool {
         };
         matches!(
             bin.to_lowercase().as_str(),
-            "head"
-                | "tail"
-                | "sort"
-                | "uniq"
-                | "wc"
-                | "grep"
-                | "rg"
-                | "cut"
-                | "tr"
+            "head" | "tail" | "sort" | "uniq" | "wc" | "grep" | "rg" | "cut" | "tr"
         )
     })
 }
@@ -350,30 +337,22 @@ fn discovery_command_matches_parts(
     let path_ok = match expected_path {
         Some(p) => {
             let p_norm = p.trim().trim_matches('/').to_lowercase();
-            p_norm.is_empty()
-                || p_norm == "."
-                || cmd_lower.contains(&p_norm)
+            p_norm.is_empty() || p_norm == "." || cmd_lower.contains(&p_norm)
         }
         None => true,
     };
-    let cmd_has_term = cmd_lower.contains(&term_lower)
-        || cmd_lower.contains(term_clean);
+    let cmd_has_term = cmd_lower.contains(&term_lower) || cmd_lower.contains(term_clean);
     path_ok && cmd_has_term
 }
 
-pub(crate) fn search_action_matches_target(
-    action: &AgentAction,
-    target: &str,
-) -> bool {
+pub(crate) fn search_action_matches_target(action: &AgentAction, target: &str) -> bool {
     let expected = target.trim();
     if expected.is_empty() {
         return false;
     }
     let (expected_path, expected_term) = match expected.split_once(':') {
         Some((candidate_path, candidate_term))
-            if crate::evidence_markers::looks_like_workspace_path(
-                candidate_path.trim(),
-            ) =>
+            if crate::evidence_markers::looks_like_workspace_path(candidate_path.trim()) =>
         {
             (Some(candidate_path.trim()), candidate_term.trim())
         }
@@ -385,25 +364,15 @@ pub(crate) fn search_action_matches_target(
     match action {
         AgentAction::SearchCode { path, query, .. } => {
             !query.trim().is_empty()
-                && query
-                    .trim()
-                    .to_lowercase()
-                    .contains(&expected_term.to_lowercase())
+                && query.trim().to_lowercase().contains(&expected_term.to_lowercase())
                 && expected_path.is_none_or(|t| {
-                    let effective_path = if path.trim().is_empty() {
-                        "crates"
-                    } else {
-                        path.trim()
-                    };
+                    let effective_path =
+                        if path.trim().is_empty() { "crates" } else { path.trim() };
                     workspace_path_covers(effective_path, t)
                 })
         }
         AgentAction::ExecuteCommand { command, .. } => {
-            discovery_command_matches_parts(
-                command,
-                expected_path,
-                expected_term,
-            )
+            discovery_command_matches_parts(command, expected_path, expected_term)
         }
         _ => false,
     }

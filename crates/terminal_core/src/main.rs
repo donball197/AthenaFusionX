@@ -1,7 +1,5 @@
 use anyhow::Result;
-use terminal_core::tui::{
-    parse_tui_args, print_tui_help, run_tui, TuiArgResult,
-};
+use terminal_core::tui::{parse_tui_args, print_tui_help, run_tui, TuiArgResult};
 
 #[tokio::main]
 async fn main() -> Result<()> {

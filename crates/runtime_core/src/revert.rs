@@ -287,7 +287,6 @@ mod tests {
     }
 }
 
-
 #[derive(Debug, Clone)]
 pub enum PreMutationState {
     Missing,
@@ -329,13 +328,9 @@ impl MutationSnapshot {
         let root = repo_root(dir)?;
         let dir_canon = dir.canonicalize().map_err(|e| e.to_string())?;
         let joined = dir_canon.join(path);
-        let file_name = joined
-            .file_name()
-            .ok_or_else(|| "path has no file name".to_string())?
-            .to_os_string();
-        let parent = joined
-            .parent()
-            .ok_or_else(|| "path has no parent".to_string())?;
+        let file_name =
+            joined.file_name().ok_or_else(|| "path has no file name".to_string())?.to_os_string();
+        let parent = joined.parent().ok_or_else(|| "path has no parent".to_string())?;
         let resolved_parent = if parent.exists() {
             parent.canonicalize().map_err(|e| e.to_string())?
         } else {
@@ -353,11 +348,8 @@ impl MutationSnapshot {
             return Err(format!("path escapes repo root: {}", path));
         }
         let target = resolved_parent.join(file_name);
-        let rel = target
-            .strip_prefix(&root)
-            .map_err(|e| e.to_string())?
-            .to_string_lossy()
-            .to_string();
+        let rel =
+            target.strip_prefix(&root).map_err(|e| e.to_string())?.to_string_lossy().to_string();
         if rel.split('/').any(|c| c == ".git") {
             return Err(format!("refusing to snapshot git metadata: {}", rel));
         }
@@ -387,11 +379,7 @@ impl MutationSnapshot {
                 return Err(format!("unsupported non-file mutation target: {}", path));
             }
         };
-        Ok(Self {
-            path: path.to_string(),
-            resolved_path: target,
-            state,
-        })
+        Ok(Self { path: path.to_string(), resolved_path: target, state })
     }
 
     pub fn restore_and_verify_no_journal(&self) -> RollbackReport {
@@ -451,9 +439,7 @@ impl MutationSnapshot {
                     // a target symlink for writing.
                     match std::fs::symlink_metadata(&self.resolved_path) {
                         Ok(meta) if meta.file_type().is_symlink() => {
-                            return Err(
-                                "refusing restore: target became a symlink".to_string()
-                            );
+                            return Err("refusing restore: target became a symlink".to_string());
                         }
                         Ok(meta) if !meta.is_file() => {
                             return Err(
@@ -499,8 +485,7 @@ impl MutationSnapshot {
                         }
                         f.sync_all().map_err(|e| e.to_string())?;
                         drop(f);
-                        std::fs::rename(&temp, &self.resolved_path)
-                            .map_err(|e| e.to_string())?;
+                        std::fs::rename(&temp, &self.resolved_path).map_err(|e| e.to_string())?;
 
                         #[cfg(unix)]
                         std::fs::File::open(parent)
@@ -537,7 +522,10 @@ impl MutationSnapshot {
                                         let actual_mode = meta.permissions().mode() & 0o7777;
                                         (
                                             actual_mode == *mode,
-                                            format!("mode {:o} (expected {:o})", actual_mode, *mode),
+                                            format!(
+                                                "mode {:o} (expected {:o})",
+                                                actual_mode, *mode
+                                            ),
                                         )
                                     }
                                     Err(e) => (false, format!("mode stat failed: {e}")),
@@ -587,9 +575,7 @@ impl MutationSnapshot {
                             detail: format!("symlink restore failed: {e}"),
                         },
                         Ok(()) => {
-                            let verified = std::fs::read_link(&self.resolved_path)
-                                .ok()
-                                .as_ref()
+                            let verified = std::fs::read_link(&self.resolved_path).ok().as_ref()
                                 == Some(target);
                             RollbackReport {
                                 path: self.path.clone(),
@@ -624,11 +610,8 @@ impl MutationSnapshot {
 
     pub fn restore_and_verify(&self) -> RollbackReport {
         let mut report = self.restore_and_verify_no_journal();
-        let label = if report.verified {
-            "revert:snapshot_verified"
-        } else {
-            "revert:snapshot_unverified"
-        };
+        let label =
+            if report.verified { "revert:snapshot_verified" } else { "revert:snapshot_unverified" };
         let rec = crate::journal::audit_event_record(
             "revert",
             label,
@@ -673,8 +656,18 @@ mod snapshot_rollback_tests {
         let (base, repo) = init_repo("tracked_unstaged");
         let f = repo.join("a.rs");
         fs::write(&f, "fn main() { /* head */ }\n").unwrap();
-        assert!(Command::new("git").current_dir(&repo).args(["add", "a.rs"]).status().unwrap().success());
-        assert!(Command::new("git").current_dir(&repo).args(["commit", "-q", "-m", "init"]).status().unwrap().success());
+        assert!(Command::new("git")
+            .current_dir(&repo)
+            .args(["add", "a.rs"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .current_dir(&repo)
+            .args(["commit", "-q", "-m", "init"])
+            .status()
+            .unwrap()
+            .success());
 
         let unstaged = "fn main() { /* user unstaged */ }\n";
         fs::write(&f, unstaged).unwrap();

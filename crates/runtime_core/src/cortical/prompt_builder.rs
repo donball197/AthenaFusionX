@@ -410,6 +410,32 @@ pub fn conformance_feedback(evidence: &str) -> String {
     }
 
     if failures.is_empty() && noop.is_none() && replace_rejected.is_none() {
+        if let Some(ok_i) = last_ok {
+            if let Some(ce) = lines[ok_i + 1..]
+                .iter()
+                .rposition(|l| l.starts_with("[CMD_ERR]") || l.starts_with("[ACTION FAILED]"))
+            {
+                let mut blk = String::new();
+                for &l in &lines[ok_i + 1 + ce..] {
+                    if crate::evidence_paths::is_marker_line(l) && !blk.is_empty() {
+                        break;
+                    }
+                    if blk.len() + l.len() + 1 > 3500 {
+                        break;
+                    }
+                    if !blk.is_empty() {
+                        blk.push('\n');
+                    }
+                    blk.push_str(l);
+                }
+                if !blk.trim().is_empty() {
+                    failures.push(blk);
+                }
+            }
+        }
+    }
+
+    if failures.is_empty() && noop.is_none() && replace_rejected.is_none() {
         return String::new();
     }
 

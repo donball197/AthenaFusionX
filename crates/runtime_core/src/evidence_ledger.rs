@@ -12,8 +12,8 @@
 //!   `evidence_markers::own_evidence`. (Un-defanged `CMD_OK` `STDOUT:` text
 //!   is not body-stripped, matching existing gate behavior.)
 
-use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// Controls whether inherited DAG-lineage blocks are included when parsing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -300,9 +300,7 @@ impl EvidenceEvent {
             self,
             Self::WriteOk { .. }
                 | Self::PatchOk {
-                    kind: PatchKind::DiffPatch
-                        | PatchKind::ReplaceLines
-                        | PatchKind::PatchFunction,
+                    kind: PatchKind::DiffPatch | PatchKind::ReplaceLines | PatchKind::PatchFunction,
                     ..
                 }
         )
@@ -312,10 +310,7 @@ impl EvidenceEvent {
         self.is_standard_mutation()
             || matches!(
                 self,
-                Self::PatchOk {
-                    kind: PatchKind::AtomicPatch | PatchKind::GenericPatch,
-                    ..
-                }
+                Self::PatchOk { kind: PatchKind::AtomicPatch | PatchKind::GenericPatch, .. }
             )
     }
 
@@ -545,11 +540,7 @@ pub fn derive_facts(events: &[EvidenceEvent], target: Option<&str>) -> Facts {
             EvidenceEvent::ConformancePassed { .. } => {
                 f.last_conformance_passed = Some(idx);
             }
-            EvidenceEvent::CriticVeto {
-                halt_reasoning_only,
-                demands_halt,
-                ..
-            } => {
+            EvidenceEvent::CriticVeto { halt_reasoning_only, demands_halt, .. } => {
                 f.last_critic_veto = Some(idx);
                 f.last_critic_veto_halt_only = *halt_reasoning_only;
                 f.last_critic_veto_demands_halt = *demands_halt;
@@ -566,7 +557,9 @@ pub fn derive_facts(events: &[EvidenceEvent], target: Option<&str>) -> Facts {
                 }
                 if matches!(
                     kind,
-                    HaltRejectKind::Mission | HaltRejectKind::SummaryMismatch | HaltRejectKind::Other
+                    HaltRejectKind::Mission
+                        | HaltRejectKind::SummaryMismatch
+                        | HaltRejectKind::Other
                 ) {
                     f.last_artifact_reject = Some(idx);
                 }
@@ -577,18 +570,12 @@ pub fn derive_facts(events: &[EvidenceEvent], target: Option<&str>) -> Facts {
             EvidenceEvent::LoopVeto { .. } => {
                 f.last_loop_veto = Some(idx);
             }
-            EvidenceEvent::Halt {
-                deterministic_contract_satisfied,
-                ..
-            } => {
+            EvidenceEvent::Halt { deterministic_contract_satisfied, .. } => {
                 if *deterministic_contract_satisfied {
                     f.has_deterministic_halt = true;
                 }
             }
-            EvidenceEvent::Signal {
-                signal: ControlSignal::CoderRecovery,
-                ..
-            } => {
+            EvidenceEvent::Signal { signal: ControlSignal::CoderRecovery, .. } => {
                 f.coder_recovery_count += 1;
             }
             _ => {}
@@ -627,7 +614,8 @@ pub fn derive_facts(events: &[EvidenceEvent], target: Option<&str>) -> Facts {
                     EvidenceEvent::CmdOk { .. }
                         | EvidenceEvent::WriteConformanceFailed { .. }
                         | EvidenceEvent::Signal {
-                            signal: ControlSignal::CoderRecovery | ControlSignal::ConformanceEditNote,
+                            signal: ControlSignal::CoderRecovery
+                                | ControlSignal::ConformanceEditNote,
                             ..
                         }
                 )
@@ -657,7 +645,8 @@ pub fn derive_facts(events: &[EvidenceEvent], target: Option<&str>) -> Facts {
                 ev,
                 EvidenceEvent::ConformancePassed { .. }
                     | EvidenceEvent::Signal {
-                        signal: ControlSignal::CoderRecovery | ControlSignal::ConformanceProgressStep,
+                        signal: ControlSignal::CoderRecovery
+                            | ControlSignal::ConformanceProgressStep,
                         ..
                     }
             )
@@ -668,10 +657,7 @@ pub fn derive_facts(events: &[EvidenceEvent], target: Option<&str>) -> Facts {
         if matches!(
             ev,
             EvidenceEvent::WriteConformanceFailed { .. }
-                | EvidenceEvent::Signal {
-                    signal: ControlSignal::PriorConformanceFailed,
-                    ..
-                }
+                | EvidenceEvent::Signal { signal: ControlSignal::PriorConformanceFailed, .. }
         ) {
             f.conformance_fails_since_recovery += 1;
         }
@@ -686,9 +672,7 @@ fn paths_match_for_gate(recorded: &str, target: &str) -> bool {
 
 fn parse_line(t: &str) -> EvidenceEvent {
     if let Some(rest) = t.strip_prefix(">> [WRITE CONFORMANCE] [WRITE_CONFORMANCE_FAILED]") {
-        return EvidenceEvent::WriteConformanceFailed {
-            raw: rest.trim().to_string(),
-        };
+        return EvidenceEvent::WriteConformanceFailed { raw: rest.trim().to_string() };
     }
     if !t.starts_with('[') {
         return EvidenceEvent::Other;
@@ -709,10 +693,7 @@ fn parse_line(t: &str) -> EvidenceEvent {
         return sig(ControlSignal::ContentTruncated, t);
     }
     if tag.starts_with("PARSE_FAULT_HASH") {
-        return EvidenceEvent::ParseFault {
-            tag: tag.to_string(),
-            raw: t.to_string(),
-        };
+        return EvidenceEvent::ParseFault { tag: tag.to_string(), raw: t.to_string() };
     }
 
     match tag {
@@ -739,9 +720,7 @@ fn parse_line(t: &str) -> EvidenceEvent {
                 .map(|(p, q)| {
                     (
                         p.trim().strip_prefix("Path:").unwrap_or(p).trim().to_string(),
-                        q.trim()
-                            .trim_matches(|c| c == '\'' || c == '"' || c == '`')
-                            .to_string(),
+                        q.trim().trim_matches(|c| c == '\'' || c == '"' || c == '`').to_string(),
                     )
                 })
                 .unwrap_or_else(|| (String::new(), rest.to_string()));
@@ -757,11 +736,7 @@ fn parse_line(t: &str) -> EvidenceEvent {
 
         "WRITE_OK" => EvidenceEvent::WriteOk { path: extract_write_path(rest) },
         "WRITE_NOOP" => {
-            let path = rest
-                .split_once("--")
-                .map(|(p, _)| p.trim())
-                .unwrap_or(rest)
-                .to_string();
+            let path = rest.split_once("--").map(|(p, _)| p.trim()).unwrap_or(rest).to_string();
             EvidenceEvent::WriteNoop { path }
         }
         "DIFF_PATCH_OK" => EvidenceEvent::PatchOk {
@@ -792,11 +767,9 @@ fn parse_line(t: &str) -> EvidenceEvent {
                 function_name: f,
             }
         }
-        "ATOMIC_PATCH_OK" => EvidenceEvent::PatchOk {
-            kind: PatchKind::AtomicPatch,
-            path: None,
-            function_name: None,
-        },
+        "ATOMIC_PATCH_OK" => {
+            EvidenceEvent::PatchOk { kind: PatchKind::AtomicPatch, path: None, function_name: None }
+        }
         "PATCH_OK" => EvidenceEvent::PatchOk {
             kind: PatchKind::GenericPatch,
             path: non_empty(rest),
@@ -823,14 +796,12 @@ fn parse_line(t: &str) -> EvidenceEvent {
             kind: HaltRejectKind::SummaryMismatch,
             detail: rest.to_string(),
         },
-        "HALT_REJECTED_REPORT" => EvidenceEvent::HaltRejected {
-            kind: HaltRejectKind::Report,
-            detail: rest.to_string(),
-        },
-        "HALT_REJECTED_SYMBOLS" => EvidenceEvent::HaltRejected {
-            kind: HaltRejectKind::Symbols,
-            detail: rest.to_string(),
-        },
+        "HALT_REJECTED_REPORT" => {
+            EvidenceEvent::HaltRejected { kind: HaltRejectKind::Report, detail: rest.to_string() }
+        }
+        "HALT_REJECTED_SYMBOLS" => {
+            EvidenceEvent::HaltRejected { kind: HaltRejectKind::Symbols, detail: rest.to_string() }
+        }
         "HALT_REJECTED_VERIFY_READ" => EvidenceEvent::HaltRejected {
             kind: HaltRejectKind::VerifyRead,
             detail: rest.to_string(),
@@ -842,13 +813,11 @@ fn parse_line(t: &str) -> EvidenceEvent {
         "LOOP_VETO" => EvidenceEvent::LoopVeto { raw: rest.to_string() },
         "STRATEGY_VIOLATION" => EvidenceEvent::StrategyViolation { raw: rest.to_string() },
         "PARSE_FAULT" | "PARSE_FAULT_ACTION" | "PARSE_FAULT_SCHEMA" | "PARSE_FAULT_ITEM" => {
-            EvidenceEvent::ParseFault {
-                tag: tag.to_string(),
-                raw: rest.to_string(),
-            }
+            EvidenceEvent::ParseFault { tag: tag.to_string(), raw: rest.to_string() }
         }
         "HALT" => EvidenceEvent::Halt {
-            deterministic_contract_satisfied: rest.starts_with("Deterministic contract is satisfied."),
+            deterministic_contract_satisfied: rest
+                .starts_with("Deterministic contract is satisfied."),
             raw: rest.to_string(),
         },
         "NODE PHASE" => EvidenceEvent::NodePhase { message: rest.to_string() },
@@ -931,9 +900,7 @@ fn parse_line(t: &str) -> EvidenceEvent {
         "COMPILE_FAIL_ACTION" => sig(ControlSignal::CompileFailAction, t),
         "COMPILER_FAULT" => sig(ControlSignal::CompilerFault, t),
         "COMPILER_FAULT_RETRY" => sig(ControlSignal::CompilerFaultRetry, t),
-        "COMPILER_FAULT_BUDGET_EXHAUSTED" => {
-            sig(ControlSignal::CompilerFaultBudgetExhausted, t)
-        }
+        "COMPILER_FAULT_BUDGET_EXHAUSTED" => sig(ControlSignal::CompilerFaultBudgetExhausted, t),
         "CODER" => sig(ControlSignal::Coder, t),
         "WRITE_REWRITE_REQUIRED" => sig(ControlSignal::WriteRewriteRequired, t),
         "WRITE_REJECTED_TERMINAL" => sig(ControlSignal::WriteRejectedTerminal, t),
@@ -954,9 +921,7 @@ fn parse_line(t: &str) -> EvidenceEvent {
         "LOGIC" => sig(ControlSignal::Logic, t),
         "LOCAL_EXEC" => sig(ControlSignal::LocalExec, t),
         "INHERITED_EVIDENCE_BODY_CAPPED" => sig(ControlSignal::InheritedEvidenceBodyCapped, t),
-        "INHERITED_EVIDENCE_BODY_OMITTED" => {
-            sig(ControlSignal::InheritedEvidenceBodyOmitted, t)
-        }
+        "INHERITED_EVIDENCE_BODY_OMITTED" => sig(ControlSignal::InheritedEvidenceBodyOmitted, t),
         "HYPOTHESIS_FLOOR_RESTORED" => sig(ControlSignal::HypothesisFloorRestored, t),
         "HIGH_FITNESS_PATTERN" => sig(ControlSignal::HighFitnessPattern, t),
         "EVIDENCE" => sig(ControlSignal::Evidence, t),
@@ -1008,7 +973,11 @@ fn sig(signal: ControlSignal, raw: &str) -> EvidenceEvent {
 }
 
 fn non_empty(s: &str) -> Option<String> {
-    if s.is_empty() { None } else { Some(s.to_string()) }
+    if s.is_empty() {
+        None
+    } else {
+        Some(s.to_string())
+    }
 }
 
 fn extract_write_path(rest: &str) -> String {
@@ -1174,19 +1143,17 @@ mod tests {
             "[NODE PHASE] done\n",
         );
         let parsed = parse(ev);
-        assert!(parsed.contains(&EvidenceEvent::WriteConformanceFailed {
-            raw: "pytest failed".into(),
-        }));
+        assert!(
+            parsed.contains(&EvidenceEvent::WriteConformanceFailed { raw: "pytest failed".into() })
+        );
         assert!(parsed.contains(&EvidenceEvent::ReadOk { path: "src/lib.rs".into() }));
         assert!(parsed.contains(&EvidenceEvent::ReadChunkOk { path: "src/main.rs".into() }));
         assert!(parsed.contains(&EvidenceEvent::ReadFunctionOk {
             path: "src/lib.rs".into(),
             function_name: "run".into(),
         }));
-        assert!(parsed.contains(&EvidenceEvent::SearchCodeOk {
-            path: "crates".into(),
-            query: "foo".into(),
-        }));
+        assert!(parsed
+            .contains(&EvidenceEvent::SearchCodeOk { path: "crates".into(), query: "foo".into() }));
         assert!(parsed.contains(&EvidenceEvent::CmdOk { command: "cargo test".into() }));
         assert!(parsed.contains(&EvidenceEvent::WriteOk { path: "out/r.md".into() }));
         assert!(parsed.contains(&EvidenceEvent::WriteNoop { path: "out/r.md".into() }));
@@ -1316,10 +1283,8 @@ mod tests {
                         || t.starts_with("[PRIOR_CONFORMANCE_FAILED]")
                 })
                 .count();
-            let recoveries = lines
-                .iter()
-                .filter(|l| l.trim_start().starts_with("[CODER_RECOVERY]"))
-                .count();
+            let recoveries =
+                lines.iter().filter(|l| l.trim_start().starts_with("[CODER_RECOVERY]")).count();
             (v_count, c_vetoes, fails, recoveries)
         }
 
@@ -1359,22 +1324,14 @@ mod tests {
             // Add each file once all its marker string consumers are migrated:
             // "src/cortical_loop/recovery_gates.rs",
         ];
-        let patterns = [
-            "starts_with(\"[",
-            "strip_prefix(\"[",
-            "contains(\"[",
-            "find(\"[",
-            "rfind(\"[",
-        ];
+        let patterns =
+            ["starts_with(\"[", "strip_prefix(\"[", "contains(\"[", "find(\"[", "rfind(\"["];
         for rel in migrated_clean {
             let path = format!("{}/{}", env!("CARGO_MANIFEST_DIR"), rel);
             let src = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path}: {e}"));
             let code_only: String = src.split("#[cfg(test)]").next().unwrap_or(&src).into();
             for pat in patterns {
-                assert!(
-                    !code_only.contains(pat),
-                    "{rel} regressed: found `{pat}` outside tests"
-                );
+                assert!(!code_only.contains(pat), "{rel} regressed: found `{pat}` outside tests");
             }
         }
     }

@@ -657,18 +657,16 @@ impl PolyglotScanner {
             let Ok(query) = Query::new(&ts_lang, &rule.tree_sitter_query) else {
                 continue;
             };
-            if let Ok(mut discovered) =
-                Self::parse_security(
-                    path,
-                    source,
-                    SinkQuery {
-                        lang: file_lang,
-                        query: &query,
-                        rule_id: &rule.id,
-                        severity: &rule.severity,
-                    },
-                )
-            {
+            if let Ok(mut discovered) = Self::parse_security(
+                path,
+                source,
+                SinkQuery {
+                    lang: file_lang,
+                    query: &query,
+                    rule_id: &rule.id,
+                    severity: &rule.severity,
+                },
+            ) {
                 findings.append(&mut discovered);
             }
         }

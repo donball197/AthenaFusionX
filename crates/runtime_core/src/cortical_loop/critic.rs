@@ -124,15 +124,11 @@ impl CorticalLoop {
                             // Skip non-existent paths (cannot read
                             // files before creating them; matches
                             // preflight.rs:494).
-                            missing_reads.retain(
-                                |m| std::path::Path::new(m).is_file(),
-                            );
+                            missing_reads.retain(|m| std::path::Path::new(m).is_file());
                             // Skip non-existent paths (cannot read
                             // files before creating them; matches
                             // preflight.rs:494).
-                            missing_reads.retain(
-                                |m| std::path::Path::new(m).is_file(),
-                            );
+                            missing_reads.retain(|m| std::path::Path::new(m).is_file());
                             if !is_patch_edit
                                 && (!std::path::Path::new(path).is_file()
                                     || crate::cortical::python_conformance::is_python_test_file(
@@ -237,16 +233,14 @@ impl CorticalLoop {
                 );
                 // conformance_guard: in repair mode, skip anti-redundant-read veto so
                 // the strategist can re-read source to understand APIs
-                let stripped_ev = crate::cortical::util::strip_read_bodies_for_markers(
-                    &session.local_evidence,
-                );
+                let stripped_ev =
+                    crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence);
                 if stripped_ev.contains("CORTEX SURGICAL REPAIR")
                     || stripped_ev.contains("Pytest conformance failed")
                 {
                     // In surgical repair mode, allow re-reading source files
                     // to understand APIs for test fixes
-                } else if stripped_ev.contains("[WRITE_CONFORMANCE_FAILED]")
-                {
+                } else if stripped_ev.contains("[WRITE_CONFORMANCE_FAILED]") {
                     self.log("\x1b[1;33m>> [CRITIC FORCED] Previous write failed conformance; LLM critic review required.\x1b[0m".to_string());
                     // fall through to LLM critic
                 } else if is_next_chunk {
@@ -449,7 +443,7 @@ impl CorticalLoop {
                     session.last_critic_rejected_at_evidence_len =
                         Some(session.local_evidence.len());
                     session.local_evidence.push_str(&format!(
-                        "\n[CRITIC_VETO] CONTENT CONSISTENCY GATE: report `{}` conflicts with source evidence: {}. Keep your current defect if it is genuinely evidenced in the source — cite and reconcile the existing tests listed above instead of switching to a different defect. Only abandon the defect (or report NO_DEFECT) if a test or source line directly disproves it. [CRITIC_VETO_ACTION] Do not repeat the conflicting claim.\n",
+                        "\n[CRITIC_VETO] CONTENT CONSISTENCY GATE: report `{}` conflicts with source evidence: {}. Keep your current defect if it is genuinely evidenced in the source — cite and preserve existing passing tests listed above instead of switching to a different defect. Only abandon the defect (or report NO_DEFECT) if a test or source line directly disproves it. [CRITIC_VETO_ACTION] Do not repeat the conflicting claim.\n",
                         path, msg
                     ));
                     return Ok(CortexState::Strategize);
@@ -2260,20 +2254,17 @@ pub(crate) fn condense_critic_evidence(evidence: &str) -> String {
     let mut i = 0usize;
     while i < lines.len() {
         let line = lines[i];
-        if let Some(rest) = line.strip_prefix("[WRITE_OK] ") {
-            last_write.insert(rest.trim().to_string(), i);
+        if let Some(mp) = crate::evidence_paths::mutation_marker_path(line) {
+            last_write.insert(mp.to_string(), i);
         }
         if line.starts_with("[NODE PHASE] The artifact `")
             && (line.contains("rejected by the Adversarial Critic")
-                || line.contains(
-                    "not accepted by deterministic completion verification",
-                ))
+                || line.contains("not accepted by deterministic completion verification"))
         {
             notices.push(i);
         }
         let is_read = line.starts_with("[READ_OK] ");
-        let is_veto = line.starts_with("[CRITIC_VETO]")
-            || line.starts_with("[HALT_REJECTED");
+        let is_veto = line.starts_with("[CRITIC_VETO]") || line.starts_with("[HALT_REJECTED");
         if is_read || is_veto {
             let mut j = i + 1;
             while j < lines.len() && !critic_marker_line(lines[j]) {
@@ -2296,10 +2287,13 @@ pub(crate) fn condense_critic_evidence(evidence: &str) -> String {
         std::collections::HashMap::new();
 
     for (idx, span) in reads.iter().enumerate() {
-        let re_read = reads[idx + 1..]
+        let re_read = reads[idx + 1..].iter().any(|later| {
+            crate::evidence_paths::paths_equivalent(&later.key, &span.key)
+                && later.end > later.start + 1
+        });
+        let rewritten = last_write
             .iter()
-            .any(|later| later.key == span.key && later.end > later.start + 1);
-        let rewritten = last_write.get(&span.key).is_some_and(|w| *w > span.start);
+            .any(|(k, w)| *w > span.start && crate::evidence_paths::paths_equivalent(k, &span.key));
         if re_read || rewritten {
             elide.insert(
                 span.start,
@@ -2701,14 +2695,10 @@ pub(crate) fn is_write_phase_citation_lookup(
     session: &EpistemicSession,
     actions: &[AgentAction],
 ) -> bool {
-    if session.contract.required_artifact_paths.is_empty()
-        || actions.len() != 1
-    {
+    if session.contract.required_artifact_paths.is_empty() || actions.len() != 1 {
         return false;
     }
-    let cleaned = super::strategize::strip_read_bodies_for_markers(
-        &session.local_evidence,
-    );
+    let cleaned = super::strategize::strip_read_bodies_for_markers(&session.local_evidence);
     let since = cleaned.rfind("[WRITE_OK]").unwrap_or(0);
     let tail = &cleaned[since..];
     let has_fb = tail.contains("[WRITE_TRUNCATION]") || tail.contains("[CRITIC_VETO]");
@@ -2734,9 +2724,7 @@ pub(crate) fn is_write_phase_citation_lookup(
                         || lc.contains(" rg ")
                         || lc.starts_with("nl ")
                         || lc.starts_with("sed -n"))
-                    && !session.local_evidence.contains(&format!(
-                        "[CMD_OK] Command: {}", cmd
-                    ))
+                    && !session.local_evidence.contains(&format!("[CMD_OK] Command: {}", cmd))
             }
             _ => false,
         }
@@ -2750,8 +2738,7 @@ mod citation_lookup_bypass_tests {
 
     #[test]
     fn bypasses_fresh_lookup_and_blocks_dups_or_writes() {
-        let tmp = std::env::temp_dir().join(format!(
-            "af_crit_lk_{}.rs", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("af_crit_lk_{}.rs", std::process::id()));
         let _ = std::fs::write(&tmp, "fn ok() {}\n");
         let p = tmp.to_string_lossy().to_string();
         let mut s = EpistemicSession::new("Read src/lib.rs and write audit.md");
@@ -2794,21 +2781,17 @@ mod citation_lookup_bypass_tests {
         assert!(is_write_phase_citation_lookup(&s, &[mk_grep()]));
         assert!(!is_write_phase_citation_lookup(&s, &[bad]));
         assert!(!is_write_phase_citation_lookup(&s, &[write]));
-        assert!(!is_write_phase_citation_lookup(
-            &s, &[mk_chunk(), mk_grep()]));
-        s.local_evidence.push_str(&format!(
-            "\n[READ_CHUNK_OK] File: {} | Lines 1-20\n", p));
+        assert!(!is_write_phase_citation_lookup(&s, &[mk_chunk(), mk_grep()]));
+        s.local_evidence.push_str(&format!("\n[READ_CHUNK_OK] File: {} | Lines 1-20\n", p));
         assert!(!is_write_phase_citation_lookup(&s, &[mk_chunk()]));
-        s.local_evidence.push_str(&format!(
-            "\n[CMD_OK] Command: grep -n ok {}\n", p));
+        s.local_evidence.push_str(&format!("\n[CMD_OK] Command: grep -n ok {}\n", p));
         assert!(!is_write_phase_citation_lookup(&s, &[mk_grep()]));
         let _ = std::fs::remove_file(&tmp);
     }
 
     #[test]
     fn requires_artifact_and_resets_after_clean_write() {
-        let tmp = std::env::temp_dir().join(format!(
-            "af_crit_rst_{}.rs", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("af_crit_rst_{}.rs", std::process::id()));
         let _ = std::fs::write(&tmp, "fn ok() {}\n");
         let p = tmp.to_string_lossy().to_string();
         let mk_grep = || AgentAction::ExecuteCommand {
@@ -3052,17 +3035,12 @@ fn critic_unavailable_must_re_strategize(actions: &[AgentAction]) -> bool {
 
 #[cfg(test)]
 mod critic_hardening_tests {
-    use super::{
-        condense_critic_evidence, critic_unavailable_must_re_strategize,
-    };
     use super::AgentAction;
+    use super::{condense_critic_evidence, critic_unavailable_must_re_strategize};
 
     #[test]
     fn critic_unavailable_blocks_halt_and_writes() {
-        let halt = [AgentAction::Halt {
-            _thought_process: None,
-            reasoning: "done".into(),
-        }];
+        let halt = [AgentAction::Halt { _thought_process: None, reasoning: "done".into() }];
         let wf = [AgentAction::WriteFile {
             _thought_process: None,
             path: "a.md".into(),

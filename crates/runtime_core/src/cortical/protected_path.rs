@@ -337,18 +337,21 @@ mod protected_path_tests {
                    "path":"foo/../vendor/openfang/a.rs",
                    "content":"x"}),
             &[],
-        ).is_some());
+        )
+        .is_some());
         assert!(check(
             json!({"type":"diff_patch",
                    "path":"a\\..\\third_party\\b.c"}),
             &[],
-        ).is_some());
+        )
+        .is_some());
         assert!(check(
             json!({"type":"write_file",
                    "path":"crates/../vendor/x.rs",
                    "content":"x"}),
             &[],
-        ).is_some());
+        )
+        .is_some());
     }
 
     #[test]

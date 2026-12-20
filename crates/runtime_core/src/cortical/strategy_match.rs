@@ -186,12 +186,22 @@ pub fn action_matches_strategy(strategy: &str, action: &AgentAction) -> bool {
         return matches!(action, AgentAction::SearchMemory { .. });
     }
 
+    if strategy == "execute_command" {
+        return matches!(
+            action,
+            AgentAction::ExecuteCommand { command, .. }
+                if !command.trim().is_empty()
+        );
+    }
+
     if let Some(expected_command) = strategy.strip_prefix("execute_command:") {
         let expected = crate::cmd_match::normalize_cmd(expected_command);
         return matches!(
             action,
             AgentAction::ExecuteCommand { command, .. }
-                if crate::cmd_match::normalize_cmd(command) == expected
+                if expected.is_empty()
+                    || crate::cmd_match::normalize_cmd(command)
+                        == expected
         );
     }
 
@@ -594,5 +604,18 @@ mod action_matches_strategy_tests {
             r#"[{"type":"execute_command","command":"find /root/AthenaFusionX -maxdepth 1 -name \"mission_*.md\"","reasoning":"t"}]"#,
         );
         assert!(action_matches_strategy("search_code:.:mission_*.md", &find_act));
+    }
+
+    #[test]
+    fn bare_execute_command_matches_nonempty_cmd_only() {
+        let cmd = act(
+            r#"[{"type":"execute_command","command":"rustc --test a2/lib.rs","reasoning":"t"}]"#,
+        );
+        let wf = act(r#"[{"type":"write_file","path":"a.rs","content":"x","reasoning":"t"}]"#);
+        let empty = act(r#"[{"type":"execute_command","command":"  ","reasoning":"t"}]"#);
+        assert!(action_matches_strategy("execute_command", &cmd));
+        assert!(action_matches_strategy("execute_command:", &cmd));
+        assert!(!action_matches_strategy("execute_command", &wf));
+        assert!(!action_matches_strategy("execute_command", &empty));
     }
 }

@@ -182,8 +182,7 @@ fn strip_prefix_ignore_ascii_case<'a>(s: &'a str, prefix: &str) -> Option<&'a st
 
 fn has_action_label(text: &str, markers: &[&str]) -> bool {
     markers.iter().any(|marker| {
-        text.lines()
-            .any(|line| strip_prefix_ignore_ascii_case(line.trim(), marker).is_some())
+        text.lines().any(|line| strip_prefix_ignore_ascii_case(line.trim(), marker).is_some())
     })
 }
 
@@ -202,11 +201,7 @@ fn labeled_value(text: &str, markers: &[&str]) -> Option<String> {
     for marker in markers {
         for line in text.lines() {
             if let Some(rest) = strip_prefix_ignore_ascii_case(line.trim(), marker) {
-                let cleaned = rest
-                    .trim()
-                    .trim_matches('`')
-                    .trim_matches('"')
-                    .trim_matches(':');
+                let cleaned = rest.trim().trim_matches('`').trim_matches('"').trim_matches(':');
                 return Some(cleaned.trim().to_string());
             }
         }
@@ -225,10 +220,7 @@ mod tests {
         let s = "abcdefg\u{2060}hijklm";
         assert!(intercept_fallback_action(s).is_none());
         let ok = "abcdefg\u{2060}h\n[ACTION]: execute_command\n[COMMAND]: echo ok";
-        assert!(matches!(
-            intercept_fallback_action(ok),
-            Some(AgentAction::ExecuteCommand { .. })
-        ));
+        assert!(matches!(intercept_fallback_action(ok), Some(AgentAction::ExecuteCommand { .. })));
     }
 
     #[test]

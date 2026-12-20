@@ -11,9 +11,8 @@ fn resolve_bind() -> String {
 async fn main() {
     let app = Router::new().route("/health", get(health_check));
     let addr = resolve_bind();
-    let listener = tokio::net::TcpListener::bind(&addr)
-        .await
-        .expect("Failed to bind health_api listener");
+    let listener =
+        tokio::net::TcpListener::bind(&addr).await.expect("Failed to bind health_api listener");
     println!("Listening on {}", addr);
     axum::serve(listener, app).await.expect("health_api server failed");
 }

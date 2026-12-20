@@ -201,7 +201,7 @@ pub fn all_tool_declarations() -> Vec<FunctionDeclaration> {
 pub fn native_tool_name_for_strategy(strategy: &str) -> Option<&'static str> {
     let strategy = strategy.trim();
 
-    if strategy.starts_with("execute_command:") {
+    if strategy == "execute_command" || strategy.starts_with("execute_command:") {
         Some("execute_command")
     } else if strategy.starts_with("read_file:") {
         Some("read_file")
@@ -493,6 +493,20 @@ pub fn parse_tool_call(tool_name: &str, args: &serde_json::Value) -> Result<Agen
             replace: get_str("replace")?,
             reasoning: get_str("reasoning")?,
         }),
+        "replace_lines" => {
+            let rep = get_str("replacement")
+                .or_else(|_| get_str("new_content"))
+                .or_else(|_| get_str("content"))
+                .or_else(|_| get_str("new_body"))?;
+            Ok(AgentAction::ReplaceLines {
+                _thought_process: None,
+                path: get_str("path")?,
+                start_line: get_int("start_line")?,
+                end_line: get_int("end_line")?,
+                replacement: rep,
+                reasoning: get_str("reasoning")?,
+            })
+        }
         "patch_function" => Ok(AgentAction::PatchFunction {
             _thought_process: None,
             path: get_str("path")?,
@@ -647,6 +661,15 @@ mod surgical_strategy_tool_tests {
         assert_eq!(
             native_tool_name_for_strategy("surgical_edit_or_inspect:pkg/tests/test_module.py"),
             None
+        );
+    }
+
+    #[test]
+    fn bare_execute_command_exposes_only_execute_command() {
+        assert_eq!(native_tool_name_for_strategy("execute_command"), Some("execute_command"),);
+        assert_eq!(
+            names(CognitivePhase::Execution, "execute_command"),
+            vec!["execute_command".to_string()],
         );
     }
 }

@@ -158,9 +158,6 @@ mod node_auth_tests {
     fn token_requires_non_empty_value() {
         assert!(DistributedScheduler::parse_node_auth_token(None).is_err());
         assert!(DistributedScheduler::parse_node_auth_token(Some("   ")).is_err());
-        assert_eq!(
-            DistributedScheduler::parse_node_auth_token(Some(" tok ")).unwrap(),
-            "tok"
-        );
+        assert_eq!(DistributedScheduler::parse_node_auth_token(Some(" tok ")).unwrap(), "tok");
     }
 }

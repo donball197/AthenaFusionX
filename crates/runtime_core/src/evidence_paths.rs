@@ -108,13 +108,42 @@ pub fn is_marker_line(line: &str) -> bool {
 /// line-anchored (trimmed) `[CMD_OK]` whose record carries
 /// `Status: exit status: 0`, either inline or on a following line bounded
 /// by the next marker line.
+fn is_noop_echo_command(cmd: &str) -> bool {
+    let mut s = cmd.trim();
+    while let Some(rest) = s.strip_prefix("cd ") {
+        let Some(idx) = rest.find("&&") else {
+            break;
+        };
+        s = rest[idx + 2..].trim_start();
+    }
+    if s.contains('>') || s.contains('|') || s.contains("&&") || s.contains(';') {
+        return false;
+    }
+    matches!(s.split_whitespace().next().unwrap_or(""), "echo" | "printf" | "true" | ":")
+}
+
 pub fn cmd_ok_binds_command(evidence: &str) -> bool {
+    cmd_ok_binds_inner(evidence, true)
+}
+
+pub fn cmd_ok_has_zero_exit(evidence: &str) -> bool {
+    cmd_ok_binds_inner(evidence, false)
+}
+
+fn cmd_ok_binds_inner(evidence: &str, no_noop: bool) -> bool {
     let lines: Vec<&str> = evidence.lines().collect();
     for (i, line) in lines.iter().enumerate() {
         let t = line.trim_start();
         let Some(rest) = t.strip_prefix("[CMD_OK]") else {
             continue;
         };
+        if no_noop {
+            if let Some(c) = rest.trim_start().strip_prefix("Command:") {
+                if is_noop_echo_command(c) {
+                    continue;
+                }
+            }
+        }
         if let Some(status) = rest.trim_start().strip_prefix("Status:") {
             if status.trim() == "exit status: 0" {
                 return true;
@@ -136,8 +165,49 @@ pub fn cmd_ok_binds_command(evidence: &str) -> bool {
 ///   * [READ_CHUNK_OK] File: <path> | ...
 ///   * confirmed-absence [ACTION FAILED] path=<path> OS rejected action: ENOENT...
 ///   * [SEARCH_CODE_OK] Path: <path> | ...
+pub fn mutation_marker_path(line: &str) -> Option<&str> {
+    let t = line.trim_start();
+    if let Some(r) = t.strip_prefix("[WRITE_OK]") {
+        let r = r.trim();
+        let p = r.strip_prefix("Successfully synthesized and wrote report to ").unwrap_or(r).trim();
+        return (!p.is_empty()).then_some(p);
+    }
+    if let Some(r) = t.strip_prefix("[DIFF_PATCH_OK]") {
+        let r = r.trim();
+        let p = r.strip_prefix("Applied changes to ").unwrap_or(r).trim();
+        return (!p.is_empty()).then_some(p);
+    }
+    if let Some(r) = t.strip_prefix("[REPLACE_LINES_OK]") {
+        let r = r.trim();
+        let p = r.rsplit_once(" in ").map(|(_, a)| a).unwrap_or(r).trim();
+        return (!p.is_empty()).then_some(p);
+    }
+    if let Some(r) = t.strip_prefix("[PATCH_FUNCTION_OK]") {
+        let r = r.trim();
+        let p = if let Some((_, a)) = r.rsplit_once(" in ") {
+            a.trim()
+        } else if let Some((b, _)) = r.rsplit_once(':') {
+            b.trim()
+        } else {
+            r
+        };
+        return (!p.is_empty()).then_some(p);
+    }
+    None
+}
+
 pub fn read_path_satisfied(evidence: &str, expected: &str) -> bool {
-    evidence.lines().any(|line| {
+    let last_mut = evidence
+        .lines()
+        .enumerate()
+        .filter_map(|(i, l)| {
+            mutation_marker_path(l).filter(|p| paths_equivalent(p, expected)).map(|_| i)
+        })
+        .max();
+    evidence.lines().enumerate().any(|(idx, line)| {
+        if last_mut.is_some_and(|m| idx <= m) {
+            return false;
+        }
         if let Some(rest) = line.strip_prefix("[READ_OK]") {
             return paths_equivalent(rest, expected);
         }
@@ -149,8 +219,8 @@ pub fn read_path_satisfied(evidence: &str, expected: &str) -> bool {
                 .unwrap_or(false);
         }
         if let Some(rest) = line.strip_prefix("[ACTION FAILED] path=") {
-            let path_part = rest.split(" OS rejected action").next().unwrap_or("");
-            return paths_equivalent(path_part, expected) && is_confirmed_absence(rest);
+            let pp = rest.split(" OS rejected action").next().unwrap_or("");
+            return paths_equivalent(pp, expected) && is_confirmed_absence(rest);
         }
         if let Some(rest) = line.strip_prefix("[SEARCH_CODE_OK] Path: ") {
             return rest
@@ -253,5 +323,30 @@ mod tilde_tests {
     #[test]
     fn mid_path_tilde_is_not_expanded() {
         assert_eq!(normalize_path("/foo/~/bar"), "/foo/~/bar");
+    }
+}
+
+#[cfg(test)]
+mod stale_read_and_noop_tests {
+    use super::{cmd_ok_binds_command, read_path_satisfied};
+
+    #[test]
+    fn mutation_invalidates_prior_read_and_absence() {
+        let ev = concat!(
+            "[ACTION FAILED] path=a.py OS rejected action: ENOENT\n",
+            "[READ_OK] a.py\n",
+            "[DIFF_PATCH_OK] Applied changes to a.py\n",
+        );
+        assert!(!read_path_satisfied(ev, "a.py"));
+        let ev2 = format!("{ev}[READ_OK] a.py\n");
+        assert!(read_path_satisfied(&ev2, "a.py"));
+    }
+
+    #[test]
+    fn rejects_standalone_echo_and_allows_redirect() {
+        let e1 = concat!("[CMD_OK] Command: echo Deploying\n", "Status: exit status: 0\n",);
+        assert!(!cmd_ok_binds_command(e1));
+        let e2 = concat!("[CMD_OK] Command: echo 3 > a.txt\n", "Status: exit status: 0\n",);
+        assert!(cmd_ok_binds_command(e2));
     }
 }
