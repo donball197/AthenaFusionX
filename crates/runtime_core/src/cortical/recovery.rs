@@ -216,14 +216,14 @@ impl CorticalLoop {
                     _ => None,
                 })
                 .collect();
-            let _has_unmet_patch_target = !unmet_patch_targets.is_empty();
+            let has_unmet_patch_target = !unmet_patch_targets.is_empty();
 
             let read_only_mission = session.contract.read_only
                 || crate::cortical::read_only_gate::mission_read_only_intent(mission);
 
             if read_ok_done
                 && patch_marker_needed
-                && !already_mutated
+                && (!already_mutated || has_unmet_patch_target)
                 && !write_phase_ready
                 && !read_only_mission
             {
@@ -357,13 +357,13 @@ impl CorticalLoop {
 
                     let mutation_strats: Vec<String> = if !typed_patch_requirements.is_empty() {
                         let mut strats: Vec<String> = Vec::new();
-                        for (kind, _contract_path, fn_opt) in &typed_patch_requirements {
+                        for (kind, contract_path, fn_opt) in &typed_patch_requirements {
                             let strat = match kind.as_str() {
-                                "DIFF_PATCH_OK" => format!("diff_patch:{}", path_str),
-                                "REPLACE_LINES_OK" => format!("replace_lines:{}", path_str),
+                                "DIFF_PATCH_OK" => format!("diff_patch:{}", contract_path),
+                                "REPLACE_LINES_OK" => format!("replace_lines:{}", contract_path),
                                 "PATCH_FUNCTION_OK" => match fn_opt.as_ref().or(fn_name.as_ref()) {
-                                    Some(f) => format!("patch_function:{}:{}", path_str, f),
-                                    None => format!("patch_function:{}", path_str),
+                                    Some(f) => format!("patch_function:{}:{}", contract_path, f),
+                                    None => format!("patch_function:{}", contract_path),
                                 },
                                 _ => continue,
                             };
@@ -1212,6 +1212,10 @@ impl crate::cortical_loop::CorticalLoop {
                 }
                 return;
             }
+            if should_skip_contract_first_cmd(&session.contract, active_strategy, &stripped_markers)
+            {
+                return;
+            }
             if let Some(strat) = session.contract.conditions.iter().find_map(|c| {
                 let cmd = match c {
                     CC::CommandExecutionVerified { command }
@@ -1431,5 +1435,82 @@ mod halt_guard_tests {
             ),
             "apply_post_search_expansion must short-circuit on a halt strategy"
         );
+    }
+}
+
+fn is_mutation_or_halt_strategy(strategy: &str) -> bool {
+    let s = strategy.trim();
+    s == "halt"
+        || s.starts_with("halt:")
+        || s.starts_with("write_file:")
+        || s.starts_with("edit_or_write:")
+        || s.starts_with("surgical_edit")
+        || s.starts_with("patch_function:")
+        || s.starts_with("replace_lines:")
+        || s.starts_with("diff_patch:")
+        || s.starts_with("repair ")
+}
+
+fn cmd_failed_since_last_mutation(stripped_markers: &str) -> bool {
+    let last_mut = [
+        "[WRITE_OK]",
+        "[WRITE_NOOP]",
+        "[DIFF_PATCH_OK]",
+        "[REPLACE_LINES_OK]",
+        "[PATCH_FUNCTION_OK]",
+    ]
+    .iter()
+    .filter_map(|m| stripped_markers.rfind(m))
+    .max();
+    last_mut.is_some_and(|pos| {
+        let tail = &stripped_markers[pos..];
+        tail.contains("[CMD_ERR]") || tail.contains("[ACTION FAILED]")
+    })
+}
+
+fn should_skip_contract_first_cmd(
+    contract: &crate::completion_engine::SubgoalContract,
+    active_strategy: &str,
+    stripped_markers: &str,
+) -> bool {
+    if is_mutation_or_halt_strategy(active_strategy) {
+        return true;
+    }
+    (!contract.required_artifact_paths.is_empty() || contract.is_mutation_task)
+        && cmd_failed_since_last_mutation(stripped_markers)
+}
+
+#[cfg(test)]
+mod contract_first_cmd_guard_tests {
+    use super::should_skip_contract_first_cmd;
+    use crate::completion_engine::{ArtifactSpec, CompletionCondition as CC, SubgoalContract};
+
+    fn py_contract() -> SubgoalContract {
+        SubgoalContract {
+            node_id: "n1".into(),
+            objective: "Create a.py and test_a.py".into(),
+            conditions: vec![
+                CC::WritePathAcquired { path: "a.py".into() },
+                CC::CommandExecutionVerified { command: "python3 test_a.py".into() },
+            ],
+            is_mutation_task: true,
+            read_only: false,
+            required_artifact_paths: vec![ArtifactSpec { path: "a.py".into(), reason: "d".into() }],
+        }
+    }
+
+    #[test]
+    fn surgical_edit_not_overridden_by_contract_first_cmd() {
+        let c = py_contract();
+        let ev = "[WRITE_OK] a.py\n[ACTION FAILED] exit status: 1\n";
+        assert!(should_skip_contract_first_cmd(&c, "surgical_edit:a.py", ev));
+        assert!(should_skip_contract_first_cmd(&c, "execute_command:x", ev));
+    }
+
+    #[test]
+    fn fresh_write_without_failure_allows_contract_cmd_forcing() {
+        let c = py_contract();
+        let ev = "[WRITE_OK] a.py\n";
+        assert!(!should_skip_contract_first_cmd(&c, "read_file:a.py", ev));
     }
 }
