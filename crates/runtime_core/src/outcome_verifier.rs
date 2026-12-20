@@ -61,7 +61,48 @@ impl OutcomeVerifier {
                     let typed_sc =
                         crate::evidence_adapter::assess_read_path_typed(local_evidence, expected)
                             == nexus_evidence_requirements::assessment::Assessment::SC;
-                    typed_sc || crate::evidence_paths::read_path_satisfied(local_evidence, expected)
+                    typed_sc
+                        || local_evidence.lines().any(|l| {
+                            if let Some(rest) = l.strip_prefix("[READ_OK]") {
+                                crate::evidence_paths::paths_equivalent(rest.trim(), expected)
+                            } else if let Some(rest) = l.strip_prefix("[READ_CHUNK_OK] File: ") {
+                                rest.split(" | ")
+                                    .next()
+                                    .map(|p| crate::evidence_paths::paths_equivalent(p, expected))
+                                    .unwrap_or(false)
+                            } else if let Some(rest) = l.strip_prefix("[ACTION FAILED] path=") {
+                                // CONFIRMED-ABSENCE ONLY. ENOENT proves the target
+                                // was inspected and found absent; sandbox denials
+                                // inspected nothing. See
+                                // evidence_paths::is_confirmed_absence.
+                                rest.split(" OS rejected action")
+                                    .next()
+                                    .map(|p| crate::evidence_paths::paths_equivalent(p, expected))
+                                    .unwrap_or(false)
+                                    && crate::evidence_paths::is_confirmed_absence(rest)
+                            } else if let Some(rest) = l.strip_prefix("[SEARCH_CODE_OK] Path: ") {
+                                // "Inspect this location" is satisfied by a
+                                // documented, path-scoped search attempt even
+                                // when it finds nothing -- e.g. confirming a
+                                // target file does not yet exist before
+                                // creating it. Without this, a ReadPathAcquired
+                                // condition on a not-yet-created path is
+                                // permanently unsatisfiable: every ReadFile
+                                // attempt fails with ENOENT, and no other
+                                // action can ever produce a [READ_OK] for a
+                                // path with nothing there to read. Confirmed
+                                // root cause of the reflection_test.rs
+                                // mission's task_1 stall (0/3 nodes, belief
+                                // decayed to 0.00 across 11 turns). Path
+                                // comparison uses the shared paths_equivalent.
+                                rest.split(" | ")
+                                    .next()
+                                    .map(|p| crate::evidence_paths::paths_equivalent(p, expected))
+                                    .unwrap_or(false)
+                            } else {
+                                false
+                            }
+                        })
                 }
                 CompletionCondition::SearchMarkerAcquired => {
                     own_evidence.lines().any(|l| l.trim_start().starts_with("[SEARCH_CODE_OK]"))
@@ -216,7 +257,7 @@ impl OutcomeVerifier {
                 CompletionCondition::MathematicalExecutionVerified { command } => {
                     crate::cmd_match::command_condition_met(command, &own_evidence)
                         || (crate::completion_engine::math_command_satisfied(&own_evidence)
-                            && crate::evidence_paths::cmd_ok_has_zero_exit(&own_evidence))
+                            && crate::evidence_paths::cmd_ok_binds_command(&own_evidence))
                 }
                 CompletionCondition::SourceCodeEvidenceRequired => {
                     // Has at least one distinct source path actually been examined?
