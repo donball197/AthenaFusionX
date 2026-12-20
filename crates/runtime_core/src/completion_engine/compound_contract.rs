@@ -232,10 +232,15 @@ pub(super) fn build_compound_contract(
         // some command succeeded and is therefore insufficient.
         if let Some(command) = extract_required_command(objective) {
             conditions.push(CompletionCondition::CommandExecutionVerified { command });
+        } else if crate::contract_status::objective_is_effectful(objective) {
+            conditions.push(CompletionCondition::CommandExecutionVerified {
+                command: crate::contract_status::UNBINDABLE_EFFECTFUL_COMMAND.to_string(),
+            });
         } else {
             // Preserve the legacy contract only when the objective does
             // not expose a command string that can be bound deterministically.
             conditions.push(CompletionCondition::CommandMarkerAcquired);
+            conditions.push(CompletionCondition::HaltDelivered);
         }
     }
 

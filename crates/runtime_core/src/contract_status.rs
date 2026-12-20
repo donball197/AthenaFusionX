@@ -214,6 +214,24 @@ pub fn is_noop_command(cmd: &str) -> bool {
     matches!(first, "echo" | "true" | ":" | "printf" | "sleep" | "pwd" | "ls" | "test" | "[")
 }
 
+/// Placeholder for effectful objectives that name no command. Never matches
+/// real evidence, so the node cannot "succeed" on an unrelated exit-0 command.
+pub const UNBINDABLE_EFFECTFUL_COMMAND: &str =
+    "__EFFECTFUL_OBJECTIVE_NEEDS_EXPLICIT_COMMAND__";
+
+/// True when the objective asks for a state-changing operation (deploy,
+/// delete, migrate, ...). Token-stem match, so "deploying"/"deleted" count.
+pub fn objective_is_effectful(objective: &str) -> bool {
+    const STEMS: &[&str] = &[
+        "deploy", "delet", "drop", "migrat", "publish", "provision", "uninstall",
+        "install", "restart", "rollout", "terminat", "release", "kubectl", "helm",
+    ];
+    objective
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|t| STEMS.iter().any(|st| t.starts_with(st)))
+}
+
 #[cfg(test)]
 mod proposal_path_matching_tests {
     use super::*;

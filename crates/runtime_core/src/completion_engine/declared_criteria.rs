@@ -102,7 +102,8 @@ pub(super) fn is_code_or_test_source_path(path: &str) -> bool {
     let p = path.trim().trim_matches('`').trim_matches('"').to_ascii_lowercase();
     [
         ".rs", ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".c", ".cc", ".cpp",
-        ".cxx", ".h", ".hpp", ".java", ".kt", ".swift", ".rb", ".sh",
+        ".cxx", ".h", ".hpp", ".java", ".kt", ".swift", ".rb", ".sh", ".svelte", ".vue", ".mts",
+        ".cts",
     ]
     .iter()
     .any(|ext| p.ends_with(ext))
@@ -236,6 +237,10 @@ pub(super) fn declared_criteria_contract(
     } else if has_declared_bare_marker(criteria_text, "CMD_OK", has_criteria_header) {
         if let Some(command) = extract_required_command(full_text) {
             conditions.push(CompletionCondition::CommandExecutionVerified { command });
+        } else if crate::contract_status::objective_is_effectful(full_text) {
+            conditions.push(CompletionCondition::CommandExecutionVerified {
+                command: crate::contract_status::UNBINDABLE_EFFECTFUL_COMMAND.to_string(),
+            });
         } else {
             conditions.push(CompletionCondition::CommandMarkerAcquired);
         }

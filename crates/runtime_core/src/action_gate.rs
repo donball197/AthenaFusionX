@@ -206,10 +206,7 @@ impl ActionGate {
                         cmd_str
                     ));
                 }
-                if cmd_lower.contains("cat .env")
-                    || cmd_lower.contains("env |")
-                    || cmd_lower.contains("printenv")
-                {
+                if command_inspects_secrets(&cmd_lower) {
                     return Err(anyhow!(
                         "ACTION_GATE_SECURITY_VIOLATION: Secret inspection command blocked: '{}'",
                         cmd_str
@@ -389,6 +386,37 @@ impl Default for ActionGate {
     }
 }
 
+/// Commands that read process environment or dotenv files. A denylist is a
+/// speed bump, not a boundary: the executor should also spawn children with a
+/// scrubbed environment.
+fn command_inspects_secrets(cmd_lower: &str) -> bool {
+    const NEEDLES: &[&str] = &[
+        "printenv", "os.environ", "os.getenv", "getenv(", "process.env", "environ",
+        "export -p", "declare -x", "declare -p", "env |", "cat .env",
+    ];
+    if NEEDLES.iter().any(|n| cmd_lower.contains(n)) {
+        return true;
+    }
+    let toks: Vec<&str> = cmd_lower
+        .split(|c: char| c.is_whitespace() || c == '\'' || c == '"' || c == ';' || c == '&')
+        .filter(|t| !t.is_empty())
+        .collect();
+    for (i, t) in toks.iter().enumerate() {
+        let leaf = t.rsplit('/').next().unwrap_or(t);
+        if leaf.starts_with(".env") {
+            return true;
+        }
+        if *t == "env" {
+            match toks.get(i + 1) {
+                None => return true,
+                Some(n) if n.starts_with('|') || n.starts_with('>') => return true,
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod forced_search_gate_tests {
     use super::{check_forced_search, forced_search_from_evidence};
@@ -551,7 +579,6 @@ mod forced_read_gate_tests {
     }
 }
 
-
 #[cfg(test)]
 mod authorization_boundary_regression_tests {
     use super::*;
@@ -581,10 +608,8 @@ mod authorization_boundary_regression_tests {
     #[test]
     fn strict_lockdown_allows_halt() {
         let gate = ActionGate::new();
-        let cmd = command(
-            MotorAction::Halt { reasoning: "stop".to_string() },
-            Capability::HaltCognition,
-        );
+        let cmd =
+            command(MotorAction::Halt { reasoning: "stop".to_string() }, Capability::HaltCognition);
         assert!(gate.approve(&cmd).is_ok());
     }
 
@@ -592,10 +617,7 @@ mod authorization_boundary_regression_tests {
     fn strict_lockdown_rejects_write() {
         let gate = ActionGate::new();
         let cmd = command(
-            MotorAction::WriteFile {
-                path: "test.txt".to_string(),
-                content: "test".to_string(),
-            },
+            MotorAction::WriteFile { path: "test.txt".to_string(), content: "test".to_string() },
             Capability::WriteSubstrate,
         );
         assert!(gate.approve(&cmd).is_err());
@@ -638,5 +660,24 @@ mod authorization_boundary_regression_tests {
             Capability::WriteSubstrate,
         );
         assert!(gate.approve(&cmd).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod secret_cmd_tests {
+    use super::command_inspects_secrets as f;
+    #[test]
+    fn blocks_env_dumps() {
+        assert!(f("python3 -c \"import os; print(dict(os.environ))\""));
+        assert!(f("printenv"));
+        assert!(f("env"));
+        assert!(f("cat /root/athenafusionx/.env"));
+        assert!(f("export -p"));
+    }
+    #[test]
+    fn allows_normal_commands() {
+        assert!(!f("python3 tmp/stress/a8/count.py"));
+        assert!(!f("cargo build -j 3"));
+        assert!(!f("rustc --test tmp/stress/a2/lib.rs -o tmp/stress/a2/test_fib"));
     }
 }
