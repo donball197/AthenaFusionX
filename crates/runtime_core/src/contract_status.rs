@@ -189,6 +189,7 @@ fn action_would_satisfy(
         // when the contract is `CommandExecutionVerified` — do not
         // duplicate that logic here.
         (A::ExecuteCommand { command, .. }, C::CommandMarkerAcquired) => !is_noop_command(command),
+        (A::ExecuteCommand { .. }, C::ExpectedFailureEvidenced) => true,
 
         // An ExecuteCommand also satisfies typed command conditions. Without
         // this arm, proposal_advances_contract never recognizes a command as

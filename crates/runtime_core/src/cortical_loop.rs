@@ -722,7 +722,12 @@ impl CorticalLoop {
                     // [WRITE_OK]) no longer describes the disk. It must not
                     // be used to declare the node complete.
                     let mut reverted_mutations = false;
-                    if session.compile_remediation.is_active() {
+                    let expects_failure = crate::cortical::contract_advance::
+                        has_expected_failure_intent(
+                            &session.contract.conditions,
+                            &session.contract.objective,
+                        );
+                    if session.compile_remediation.is_active() && !expects_failure {
                         // Read before the call: a successful rollback clears it.
                         let had_paths = !session.active_mutation_paths.is_empty();
                         let rollback_ok = Self::rollback_active_mutations(&mut session);

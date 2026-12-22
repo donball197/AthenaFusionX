@@ -153,11 +153,13 @@ impl Verifier {
             } else if criterion == "ANALYSIS_OK" {
                 own_evidence.lines().any(|l| l.trim_start().starts_with("[HALT]"))
                     && crate::halt_gate::halt_range_gate(&own_evidence).is_none()
+            } else if criterion == "CMD_FAIL_OK" {
+                expected_failure_evidenced(&own_evidence)
             } else if criterion == "SEARCH_MEMORY_OK" {
                 own_evidence.lines().any(|l| l.trim_start().starts_with("[SEARCH_MEMORY_OK]"))
             } else if let Some(path) = criterion.strip_prefix("WRITE_OK:") {
                 let target = path.trim();
-                crate::evidence_markers::write_path_satisfied(evidence, target)
+                crate::evidence_markers::write_path_satisfied(&own_evidence, target)
             } else if let Some(cmd) =
                 criterion.strip_prefix("CMD_OK:").or_else(|| criterion.strip_prefix("COMMAND_OK:"))
             {
@@ -470,6 +472,52 @@ mod tests {
     }
 
     #[test]
+    fn write_ok_rejects_inherited_ancestor_write() {
+        let criteria = vec!["WRITE_OK:out.md".to_string()];
+        let evidence = concat!(
+            "[DAG LINEAGE INHERITED EVIDENCE sha256:deadbeef]\n",
+            "[WRITE_OK] out.md\n",
+            "[DAG LINEAGE COMPLETE sha256:deadbeef]\n",
+            "[READ_OK] src/input.rs\n",
+        );
+
+        assert!(matches!(
+            Verifier::verify_contract("child", evidence, &criteria),
+            VerificationResult::Retry(_)
+        ));
+    }
+
+    #[test]
+    fn write_ok_accepts_child_owned_write_after_inherited_lineage() {
+        let criteria = vec!["WRITE_OK:out.md".to_string()];
+        let evidence = concat!(
+            "[DAG LINEAGE INHERITED EVIDENCE sha256:deadbeef]\n",
+            "[WRITE_OK] out.md\n",
+            "[DAG LINEAGE COMPLETE sha256:deadbeef]\n",
+            "[WRITE_OK] out.md\n",
+        );
+
+        assert_eq!(
+            Verifier::verify_contract("child", evidence, &criteria),
+            VerificationResult::Success
+        );
+    }
+
+    #[test]
+    fn write_ok_fails_closed_on_unterminated_inherited_lineage() {
+        let criteria = vec!["WRITE_OK:out.md".to_string()];
+        let evidence = concat!(
+            "[DAG LINEAGE INHERITED EVIDENCE sha256:deadbeef]\n",
+            "[WRITE_OK] out.md\n",
+        );
+
+        assert!(matches!(
+            Verifier::verify_contract("child", evidence, &criteria),
+            VerificationResult::Retry(_)
+        ));
+    }
+
+    #[test]
     fn command_ok_for_ignores_ancestor_lineage_and_requires_exact_command() {
         let inherited_only = concat!(
             "[DAG LINEAGE INHERITED EVIDENCE sha256:deadbeef]\n",
@@ -617,5 +665,55 @@ mod read_chunk_verifier_tests {
             Verifier::verify_contract("read_chunk_contract_test", evidence, &criterion(),),
             VerificationResult::Success
         ));
+    }
+}
+
+
+/// True if the node's own evidence holds a command that genuinely ran and
+/// failed: nonzero exit other than 126/127 (not executable / not found) with
+/// non-empty STDERR. Used for objectives that expect a command to fail.
+pub(crate) fn expected_failure_evidenced(own: &str) -> bool {
+    let lines: Vec<&str> = own.lines().collect();
+    for (i, l) in lines.iter().enumerate() {
+        let t = l.trim_start();
+        if !t.starts_with("[ACTION FAILED]") {
+            continue;
+        }
+        let Some(pos) = t.find("exit status: ") else { continue };
+        let code: String =
+            t[pos + 13..].chars().take_while(|c| c.is_ascii_digit()).collect();
+        let Ok(code) = code.parse::<i32>() else { continue };
+        if code == 0 || code == 126 || code == 127 {
+            continue;
+        }
+        let mut seen_stderr = false;
+        for nxt in lines.iter().skip(i + 1) {
+            let n = nxt.trim();
+            if n.starts_with("[ACTION FAILED]") || n.starts_with("[CMD_OK]") {
+                break;
+            }
+            if seen_stderr && !n.is_empty() {
+                return true;
+            }
+            if n == "STDERR:" {
+                seen_stderr = true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod cmd_fail_tests {
+    use super::expected_failure_evidenced as f;
+    #[test]
+    fn accepts_real_compile_failure() {
+        assert!(f("[ACTION FAILED] OS rejected action: Command execution error: Command failed with status: exit status: 1\nSTDOUT:\n\nSTDERR:\nerror[E0308]: mismatched types\n"));
+    }
+    #[test]
+    fn rejects_missing_tool_and_empty_stderr() {
+        assert!(!f("[ACTION FAILED] OS rejected action: Command execution error: Command failed with status: exit status: 127\nSTDOUT:\n\nSTDERR:\nbash: kubectl: command not found\n"));
+        assert!(!f("[ACTION FAILED] OS rejected action: Command execution error: Command failed with status: exit status: 1\nSTDOUT:\n\nSTDERR:\n\n"));
+        assert!(!f("[CMD_OK] Command: rustc x.rs\nStatus: exit status: 0\n"));
     }
 }

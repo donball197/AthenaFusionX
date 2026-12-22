@@ -999,7 +999,8 @@ fn extract_patch_fn_path(rest: &str) -> (String, Option<String>) {
 }
 
 fn parse_critic_veto(rest: &str) -> EvidenceEvent {
-    let lower = rest.to_ascii_lowercase().replace('`', "");
+    let core = rest.split("[CRITIC_VETO_ACTION]").next().unwrap_or(rest);
+    let lower = core.to_ascii_lowercase().replace('`', "");
     let targets_halt = lower.contains("proposed action is a halt")
         || lower.contains("proposed halt is vetoed")
         || lower.contains("halt reasoning")
@@ -1012,7 +1013,23 @@ fn parse_critic_veto(rest: &str) -> EvidenceEvent {
         || lower.contains("incomplete report")
         || lower.contains("content consistency gate")
         || lower.contains("path grounding check")
-        || lower.contains("semantic report support");
+        || lower.contains("semantic report support")
+        || lower.contains("execute_command")
+        || lower.contains("run_tests")
+        || lower.contains("read_file")
+        || lower.contains("search_code")
+        || lower.contains("patch_function")
+        || lower.contains("test binary")
+        || lower.contains("compiled binary")
+        || lower.contains("run the test")
+        || lower.contains("run the binary")
+        || lower.contains("has not been run")
+        || lower.contains("not been run")
+        || lower.contains("not yet run")
+        || lower.contains("has not been executed")
+        || lower.contains("not been executed")
+        || lower.contains("never executed")
+        || lower.contains("rustc");
     let demands_halt = lower.contains("anti-redundant-read")
         || lower.contains("proceed directly to halt")
         || lower.contains("next action is halt")
@@ -1022,6 +1039,59 @@ fn parse_critic_veto(rest: &str) -> EvidenceEvent {
         halt_reasoning_only: targets_halt && !rejects_artifact_or_requests_edit,
         demands_halt,
     }
+}
+
+pub(crate) fn critic_vetoed_non_halt_after_progress(
+    evidence: &str,
+) -> Option<bool> {
+    let cleaned = crate::cortical::util::strip_read_bodies_for_markers(
+        evidence,
+    );
+    let mut last_prog: Option<usize> = None;
+    let mut last_veto: Option<(usize, &str)> = None;
+    for (i, line) in cleaned.lines().enumerate() {
+        let t = line.trim_start();
+        if t.starts_with("[WRITE_OK]")
+            || t.starts_with("[DIFF_PATCH_OK]")
+            || t.starts_with("[REPLACE_LINES_OK]")
+            || t.starts_with("[PATCH_FUNCTION_OK]")
+            || t.starts_with("[CMD_OK]")
+            || t.starts_with("[RUN_TESTS_OK]")
+        {
+            last_prog = Some(i);
+        } else if let Some(rest) = t.strip_prefix("[CRITIC_VETO]") {
+            last_veto = Some((i, rest.trim()));
+        }
+    }
+    let (vi, rest) = last_veto?;
+    if last_prog.is_some_and(|pi| pi > vi) {
+        return None;
+    }
+    if let EvidenceEvent::CriticVeto { halt_reasoning_only, .. } =
+        parse_critic_veto(rest)
+    {
+        if halt_reasoning_only {
+            return None;
+        }
+        let c = rest
+            .split("[CRITIC_VETO_ACTION]")
+            .next()
+            .unwrap_or(rest)
+            .to_ascii_lowercase();
+        let asks_cmd = c.contains("execute_command")
+            || c.contains("run_tests")
+            || c.contains("test binary")
+            || c.contains("compiled binary")
+            || c.contains("run the test")
+            || c.contains("run the binary")
+            || c.contains("not been run")
+            || c.contains("not yet run")
+            || c.contains("not been executed")
+            || c.contains("never executed")
+            || c.contains("rustc");
+        return Some(asks_cmd);
+    }
+    None
 }
 
 #[cfg(test)]

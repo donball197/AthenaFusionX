@@ -196,6 +196,16 @@ impl OutcomeVerifier {
                         && crate::evidence_paths::cmd_ok_binds_command(own)
                         && has_non_noop_cmd_ok(own)
                 }
+                CompletionCondition::ExpectedFailureEvidenced => {
+                    // SURGICAL PATCH 2: explicit Command provenance.
+                    let cmd_fail = own_evidence.lines().any(|l| {
+                        l.trim_start().starts_with("[ACTION FAILED]")
+                            && l.contains("Command execution error")
+                    });
+                    cmd_fail
+                        && crate::orchestrator_v2::verifier::
+                            expected_failure_evidenced(&own_evidence)
+                }
                 CompletionCondition::LineageEvidenceAcquired => {
                     verify_lineage_provenance(local_evidence)
                 }
@@ -1094,5 +1104,21 @@ mod p4_search_source_tests {
         let conditions = vec![CompletionCondition::SourceCodeEvidenceRequired];
         let ev = "[CMD_OK] Command: echo\nStatus: exit status: 0\n  [SEARCH_CODE_OK] Path: x | Query: y\n";
         assert!(!OutcomeVerifier::mission_completion_authorized(ev, 1.0, &conditions));
+    }
+}
+
+
+#[cfg(test)]
+mod expected_failure_provenance_tests {
+    use super::OutcomeVerifier;
+    use crate::completion_engine::CompletionCondition;
+
+    #[test]
+    fn requires_command_execution_error_provenance() {
+        let conds = vec![CompletionCondition::ExpectedFailureEvidenced];
+        let ok = "[ACTION FAILED] OS rejected action: Command execution error: Command failed with status: exit status: 1\nSTDOUT:\n\nSTDERR:\nerror[E0425]: x\n";
+        let wr = "[ACTION FAILED] OS rejected action: WriteFile error: Command failed with status: exit status: 1\nSTDOUT:\n\nSTDERR:\nerror: x\n";
+        assert!(OutcomeVerifier::mission_completion_authorized(ok, 1.0, &conds));
+        assert!(!OutcomeVerifier::mission_completion_authorized(wr, 1.0, &conds));
     }
 }

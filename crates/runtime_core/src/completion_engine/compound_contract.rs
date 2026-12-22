@@ -28,8 +28,15 @@ pub(super) fn build_compound_contract(
     // Previously the write/mutation branch was mutually exclusive with
     // reconnaissance, causing WRITE_OK to masquerade as full completion.
 
-    let has_patch =
-        any_word_unnegated(classify_text, &["patch", "apply", "fix", "remediate", "mutate"]);
+    let has_targeted = classify_text.contains("targeted edit")
+        || classify_text.contains("surgical edit")
+        || classify_text.contains("minimal edit")
+        || classify_text.contains("not full rewrite")
+        || classify_text.contains("not a full rewrite");
+    let has_patch = has_targeted
+        || any_word_unnegated(
+            classify_text, &["patch", "apply", "fix", "remediate", "mutate"]
+        );
 
     let has_write = any_word_unnegated(
         classify_text,

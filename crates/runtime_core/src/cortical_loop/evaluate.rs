@@ -256,11 +256,11 @@ impl CorticalLoop {
                         .any(|line| line.starts_with("[WRITE_CONFORMANCE_FAILED]"))
                 {
                     self.log(
-                        "\x1b[1;33m>> [CORTEX] HALT rejected: unresolved Python write-conformance failure.\x1b[0m"
+                        "\x1b[1;33m>> [CORTEX] HALT rejected: unresolved deliverable write-conformance failure.\x1b[0m"
                             .to_string(),
                     );
                     session.local_evidence.push_str(
-                        "[HALT_REJECTED] A Python deliverable failed conformance. Correct the file and pass conformance verification before halting.\n",
+                        "[HALT_REJECTED] A deliverable failed conformance. Correct the file and pass conformance verification before halting.\n",
                     );
                     append_eval_journal(
                         session.best_hypothesis_id,
@@ -1156,6 +1156,8 @@ verification: {}. Rewrite the complete artifact before halting.\n",
                             has_halt, cited, gate, ledgers
                         )
                     };
+                    eprintln!("[HALT UNMET] {:?}{}", unmet, halt_diag);
+                    eprintln!("[HALT UNMET] {:?}{}", unmet, halt_diag);
                     self.log(format!(
                         "\x1b[1;33m>> [CORTEX] HALT rejected: deterministic completion contract is not satisfied. Unmet: {:?}\x1b[0m",
                         unmet

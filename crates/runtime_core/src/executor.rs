@@ -1029,6 +1029,7 @@ impl RoboticExecutor {
                     "--glob=!active_workspace_signatures.txt",
                     "--glob=!*.log",
                     "--glob=!*.bak*",
+                    "--glob=!*tokenizer*.json",
                 ]);
                 if searching_root && !searching_vendor {
                     rg_args.extend_from_slice(&[
@@ -1072,6 +1073,7 @@ impl RoboticExecutor {
                     "--exclude=active_workspace_signatures.txt",
                     "--exclude=*.log",
                     "--exclude=*.bak*",
+                    "--exclude=*tokenizer*.json",
                 ]);
                 if searching_root && !searching_vendor {
                     grep_args.extend_from_slice(&[
@@ -1195,6 +1197,13 @@ impl RoboticExecutor {
                             path, start_line, end_line, err, lo + 1, hi, ctx.join("\n")
                         ));
                     }
+                }
+                let current = tokio::fs::read_to_string(&safe_path).await.unwrap_or_default();
+                if current.trim_end() == new_content.trim_end() {
+                    return Ok(format!(
+                        "[REPLACE_LINES_REJECTED] {} NOT applied (file unchanged): replacement is identical to existing content.",
+                        path
+                    ));
                 }
                 tokio::fs::write(&safe_path, new_content).await?;
                 *self.action_cache.lock().await = crate::memory_cortex::ActionCache::new();

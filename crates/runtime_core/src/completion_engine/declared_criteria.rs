@@ -246,6 +246,10 @@ pub(super) fn declared_criteria_contract(
         }
     }
 
+    if has_declared_bare_marker(criteria_text, "CMD_FAIL_OK", has_criteria_header) {
+        conditions.push(CompletionCondition::ExpectedFailureEvidenced);
+    }
+
     // Infer command execution requirements from explicit "run:" directives
     // in the objective body. A compound objective like "Create file X.
     // After writing the file, run: <cmd>" must not complete on the write
@@ -259,6 +263,7 @@ pub(super) fn declared_criteria_contract(
             c,
             CompletionCondition::CommandExecutionVerified { .. }
                 | CompletionCondition::CommandMarkerAcquired
+                | CompletionCondition::ExpectedFailureEvidenced
                 | CompletionCondition::MathematicalExecutionVerified { .. }
         )
     }) {
@@ -364,6 +369,8 @@ pub(super) fn declared_criteria_contract(
         conditions.push(CompletionCondition::HaltDelivered);
     }
 
+    let read_only = read_only
+        && !conditions.iter().any(|c| matches!(c, CompletionCondition::ExpectedFailureEvidenced));
     let has_source_mutation = conditions.iter().any(|c| match c {
         CompletionCondition::PatchMarkerAcquired
         | CompletionCondition::PatchPathAcquired { .. } => true,

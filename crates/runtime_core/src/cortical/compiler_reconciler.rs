@@ -163,8 +163,31 @@ impl CorticalLoop {
 
             CompilerGateResult::CompilationFailed {
                 error_preview: err_preview,
-                failed_targets: _,
+                failed_targets,
             } => {
+                self.log(format!(
+                    ">> [COMPILER CRITIC] failed_targets={:?} (ef guard)",
+                    failed_targets
+                ));
+                if crate::cortical::contract_advance::
+                    is_expected_failure_remediation(
+                        &session.contract.conditions,
+                        &session.contract.objective,
+                        &failed_targets,
+                    )
+                {
+                    self.log(
+                        "\x1b[1;33m>> [COMPILER CRITIC] Expected-failure contract; skipping remediation.\x1b[0m"
+                            .to_string(),
+                    );
+                    let mut ev = String::from(
+                        "[EXPECTED_COMPILE_ERROR]\n");
+                    ev.push_str(&err_preview);
+                    ev.push('\n');
+                    session.local_evidence.push_str(&ev);
+                    latest_evidence.push_str(&ev);
+                    return Ok(CompilerVerificationOutcome::Passed);
+                }
                 let decision = session.compile_remediation.classify(false);
 
                 match &decision {

@@ -262,7 +262,9 @@ impl CorticalLoop {
                 && (hc::wants_pub_items(&session.contract.objective)
                     || hc::wants_pub_items(mission))
             {
-                let (grounded, ungrounded) = hc::check_pub_claims(content, &session.local_evidence);
+                let (grounded, ungrounded) = hc::check_pub_claims_for_objective(
+                    content, &session.local_evidence, &session.contract.objective
+                );
                 if !ungrounded.is_empty() || grounded.is_empty() {
                     let names = ungrounded
                         .iter()
@@ -423,11 +425,16 @@ impl CorticalLoop {
                     ));
                     return Ok(CortexState::Strategize);
                 }
-                let conflicts = crate::cortical::halt_claims::write_report_claim_conflicts(
+                let mut conflicts = crate::cortical::halt_claims::write_report_claim_conflicts(
                     path,
                     content,
                     &session.local_evidence,
                 );
+                let ol = session.contract.objective.to_ascii_lowercase();
+                if !ol.contains("root cause") && !ol.contains("defect")
+                    && !ol.contains("bug") {
+                    conflicts.retain(|c| !c.starts_with("root-cause symbol "));
+                }
                 if !conflicts.is_empty() {
                     let msg = conflicts.join(" | ");
                     self.log(format!(
@@ -638,7 +645,9 @@ impl CorticalLoop {
         // against the physical read ledger instead.
         let halt_check = match actions.first() {
             Some(AgentAction::Halt { reasoning, .. }) => {
-                Some(crate::cortical::halt_claims::halt_defects(reasoning, &session.local_evidence))
+                Some(crate::cortical::halt_claims::halt_defects_for_objective(
+                    reasoning, &session.local_evidence, &session.contract.objective
+                ))
             }
             _ => None,
         };
@@ -1255,7 +1264,11 @@ impl CorticalLoop {
             _ => false,
         });
 
+        let retry_after_reject = actions.iter().any(|a| matches!(a, AgentAction::DiffPatch { .. } | AgentAction::ReplaceLines { .. }))
+            && session.local_evidence.lines().any(|l| { let t = l.trim_start(); t.starts_with("[DIFF_PATCH_REJECTED]") || t.starts_with("[REPLACE_LINES_REJECTED]") });
+
         if !semantic_report_write
+            && !retry_after_reject
             && crate::contract_status::proposal_advances_contract(
                 &actions,
                 &session.contract,
@@ -1626,8 +1639,7 @@ impl CorticalLoop {
                      REPLACES/UPDATES any previous content of this path visible in \
                      evidence — it is a NEW edit NOT yet applied to disk. Judge the \
                      PROPOSAL CONTENT against SOURCE-CODE evidence (READ_OK, CMD_OK, \
-                     SEARCH_CODE_OK). Do NOT reject it using prior [HALT_REJECTED] \
-                     or [CRITIC_VETO] claims that quoted an older draft.\n",
+                     SEARCH_CODE_OK). Do NOT reject it using prior [HALT_REJECTED], [PRIOR_CONFORMANCE_FAILED], [WRITE_CONFORMANCE_FAILED], [WRITE_TRUNCATION], or [CRITIC_VETO] claims that quoted an older draft.\n",
                     path, kind
                 ))
             })

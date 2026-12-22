@@ -363,10 +363,38 @@ fn criterion_is_inspection_only(criterion: &str) -> bool {
 ///   * only `.md`, `.txt`, `.json`, `.yaml`, `.yml` extensions
 ///   * only relative or bare paths (rejects absolute and `..`)
 ///   * no wildcards, no globs, no directory names
+fn extract_directive_dir_prefix(directive: &str) -> Option<String> {
+    let tokens: Vec<&str> = directive.split_whitespace().collect();
+    for pair in tokens.windows(2) {
+        let prep = pair[0].trim_matches(|c: char| !c.is_ascii_alphanumeric()).to_ascii_lowercase();
+        if matches!(prep.as_str(), "in" | "under" | "inside") {
+            let dir = pair[1]
+                .trim_matches(|c: char| !c.is_alphanumeric() && c != '/' && c != '_' && c != '-' && c != '.')
+                .trim_end_matches('/');
+            if !dir.is_empty() && dir.contains('/') && !dir.contains("..") {
+                return Some(dir.to_string());
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn extract_write_targets_from_directive(directive: &str) -> Vec<String> {
+    let dir_prefix = extract_directive_dir_prefix(directive);
     let mut out: Vec<String> = Vec::new();
     for spec in crate::completion_engine::extract_required_artifact_paths(directive) {
-        let t = spec.path.trim();
+        let raw_t = spec.path.trim();
+        let resolved;
+        let t = if !raw_t.contains('/') {
+            if let Some(ref dir) = dir_prefix {
+                resolved = format!("{dir}/{raw_t}");
+                resolved.as_str()
+            } else {
+                raw_t
+            }
+        } else {
+            raw_t
+        };
         let lower = t.to_ascii_lowercase();
         let is_write_target = [
             ".md", ".txt", ".json", ".yaml", ".yml", ".py", ".rs", ".ts", ".tsx", ".mts", ".cts",
@@ -409,6 +437,10 @@ fn apply_write_deliverable_criterion(graph: &mut TaskGraph, directive: &str) {
             && !t.contains("..")
             && (!t.starts_with('/') || crate::executor::is_authorized_external_path_str(t))
             && !targets.iter().any(|e| e == t)
+            && !(!t.contains('/')
+                && targets.iter().any(|e| {
+                    e.contains('/') && e.rsplit('/').next() == Some(t)
+                }))
         {
             targets.push(t.to_string());
         }
@@ -475,7 +507,43 @@ fn apply_write_deliverable_criterion(graph: &mut TaskGraph, directive: &str) {
     }
 }
 
+/// True when the directive says a command is EXPECTED to fail. Such a command
+/// can never yield [CMD_OK] (exit != 0), so a CMD_OK criterion is unsatisfiable.
+fn directive_expects_failure(directive: &str) -> bool {
+    let l = directive.to_ascii_lowercase();
+    [
+        "only if the compile fails",
+        "only if it fails",
+        "only if the command fails",
+        "succeeds only if",
+        "must fail",
+        "expected to fail",
+        "must not compile",
+        "should not compile",
+    ]
+    .iter()
+    .any(|p| l.contains(p))
+}
+
 fn apply_command_deliverable_criterion(graph: &mut TaskGraph, directive: &str) {
+    if directive_expects_failure(directive) {
+        for n in graph.nodes.values_mut() {
+            n.success_criteria.retain(|c| {
+                let t = c.trim();
+                !(t == "CMD_OK" || t.starts_with("CMD_OK:") || t.starts_with("COMMAND_OK:"))
+            });
+            let l = n.objective.to_ascii_lowercase();
+            let runs = l.contains("compile") || l.contains("run ") || l.contains("execute");
+            if runs {
+                for want in ["CMD_FAIL_OK", "ANALYSIS_OK"] {
+                    if !n.success_criteria.iter().any(|c| c.trim() == want) {
+                        n.success_criteria.push(want.to_string());
+                    }
+                }
+            }
+        }
+        return;
+    }
     if directive_is_read_only(directive) && directive_has_audit_intent(directive) {
         return;
     }
@@ -3053,5 +3121,17 @@ fn apply_patch_criterion_normalization(graph: &mut TaskGraph, directive: &str) {
             }
         }
         node.success_criteria = dedup;
+    }
+}
+
+
+#[cfg(test)]
+mod expected_failure_tests {
+    use super::directive_expects_failure as f;
+    #[test]
+    fn detects_expected_failure() {
+        assert!(f("compile it with rustc. The task succeeds only if the compile fails and the error is quoted."));
+        assert!(!f("run the tests and fix any failures"));
+        assert!(!f("compile it and report the pass count"));
     }
 }

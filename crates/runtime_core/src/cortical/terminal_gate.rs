@@ -27,6 +27,81 @@ pub fn classify_archetype(c: &SubgoalContract) -> MissionArchetype {
     }
 }
 
+fn mutation_line_matches_path(line: &str, target: &str) -> bool {
+    let t = line.trim_start();
+    let cand = if let Some(r) = t.strip_prefix("[WRITE_OK]") {
+        let r = r.trim();
+        r.strip_prefix("Successfully synthesized and wrote report to ")
+            .unwrap_or(r)
+            .trim()
+    } else if let Some(r) = t.strip_prefix("[DIFF_PATCH_OK]") {
+        let r = r.trim();
+        r.strip_prefix("Applied changes to ").unwrap_or(r).trim()
+    } else if let Some(r) = t.strip_prefix("[REPLACE_LINES_OK]") {
+        let r = r.trim();
+        r.rfind(" in ").map_or("", |i| r[i + 4..].trim())
+    } else if let Some(r) = t.strip_prefix("[PATCH_FUNCTION_OK]") {
+        let r = r.trim();
+        r.split_once(':').map_or("", |(p, _)| p.trim())
+    } else {
+        return false;
+    };
+    crate::evidence_paths::paths_equivalent(cand, target)
+}
+
+pub fn post_mutation_contracts_satisfied(
+    contract: &SubgoalContract,
+    evidence: &str,
+) -> bool {
+    let ol = contract
+        .objective
+        .split("\nROOT DIRECTIVE CONTEXT:")
+        .next()
+        .unwrap_or(&contract.objective)
+        .split("\nLINEAGE CONTEXT:")
+        .next()
+        .unwrap_or(&contract.objective)
+        .to_ascii_lowercase();
+    let needs_rb = ol.contains("read back")
+        || ol.contains("read both back")
+        || ol.contains("re-read");
+    if !needs_rb {
+        return true;
+    }
+    let ev_clean =
+        crate::cortical::util::strip_read_bodies_for_markers(evidence);
+    for cond in &contract.conditions {
+        let path = match cond {
+            crate::completion_engine::CompletionCondition::WritePathAcquired {
+                path,
+            }
+            | crate::completion_engine::CompletionCondition::PatchPathAcquired {
+                path,
+                ..
+            } => path.trim(),
+            _ => continue,
+        };
+        if crate::cortical::halt_claims::is_report_artifact(path) {
+            continue;
+        }
+        let mut after_mut: Option<usize> = None;
+        let mut pos = 0usize;
+        for line in ev_clean.split_inclusive('\n') {
+            if mutation_line_matches_path(line, path) {
+                after_mut = Some(pos + line.len());
+            }
+            pos += line.len();
+        }
+        if let Some(end_pos) = after_mut {
+            let tail = &ev_clean[end_pos..];
+            if !crate::evidence_paths::read_path_satisfied(tail, path) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Authoritative terminal completion gate across cognitive states.
 pub struct TerminalGate {
     pub archetype: MissionArchetype,
@@ -45,6 +120,9 @@ impl TerminalGate {
             &session.contract,
             &session.local_evidence,
             belief,
+        ) && post_mutation_contracts_satisfied(
+            &session.contract,
+            &session.local_evidence,
         );
         let compile_remediation_resolved = !session.compile_remediation.is_active();
         let is_command_only = session.contract.conditions.len() == 1

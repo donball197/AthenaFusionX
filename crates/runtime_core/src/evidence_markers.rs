@@ -664,6 +664,11 @@ pub fn patch_path_satisfied(
                 None => false,
             }
         }),
+        "ANY_PATCH" => {
+            patch_path_satisfied(evidence, "DIFF_PATCH_OK", path, None)
+                || patch_path_satisfied(evidence, "REPLACE_LINES_OK", path, None)
+                || patch_path_satisfied(evidence, "PATCH_FUNCTION_OK", path, None)
+        }
         _ => false,
     }
 }

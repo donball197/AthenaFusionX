@@ -75,10 +75,26 @@ pub fn build_enhanced_mission(
                 snippets
             )
         } else {
+            let done: Vec<&str> = session
+                .contract
+                .required_artifact_paths
+                .iter()
+                .map(|a| a.path.as_str())
+                .filter(|p| {
+                    !unwritten_targets.iter().any(|u| u == *p)
+                })
+                .collect();
+            let note = if done.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " Already written (DO NOT overwrite): {}.",
+                    done.join(", ")
+                )
+            };
             format!(
-                "{}\n\n[PHASE MANDATE: RECONNAISSANCE VERIFIED]\nThe deterministic reconnaissance contract has been satisfied. The required deliverable MUST now be produced at '{}' using the native `write_file` action.",
-                mission,
-                target
+                "{}\n\n[PHASE MANDATE: RECONNAISSANCE VERIFIED]\nThe deterministic reconnaissance contract has been satisfied.{} The NEXT required deliverable MUST now be produced at '{}' using the native `write_file` action.",
+                mission, note, target
             )
         }
     } else if let Some((gap_s, gap_e)) = coverage_gap {

@@ -733,9 +733,13 @@ pub fn write_report_unverified_with_suggestions(
         corpus.push('\n');
         corpus.push_str(strip_lineage(objective));
     }
+    let obj_clean = strip_lineage(objective);
     unverified_symbols(content, &corpus)
         .into_iter()
-        .filter(|s| !is_proposed_or_fixture_symbol(content, s))
+        .filter(|s| {
+            !is_proposed_or_fixture_symbol(content, s)
+                && !word_present(obj_clean, s)
+        })
         .map(|s| {
             let hint = suggest_verified_similar(&s, &corpus).filter(|h| {
                 // Avoid silly hints like `child` -> `Build` on short lowercase names.
@@ -981,6 +985,27 @@ fn has_lexical_substance(report: &str) -> bool {
 
 /// Defects that make a halt text a non-report. Empty = acceptable.
 pub fn report_defects(report: &str, corpus: &str) -> Vec<String> {
+    report_defects_for_objective(report, corpus, "")
+}
+
+fn effective_corpus_len(corpus: &str) -> usize {
+    const CHATTER: &[&str] = &[
+        "[HALT", "[CRITIC_VETO]", "[AUTO_HALT_REJECT]",
+        "[PRIOR_CONFORMANCE_FAILED]", "[WRITE_CONFORMANCE_FAILED]",
+        "[WRITE_TRUNCATION]", "[PROPOSITION]", "[NODE PHASE]",
+        "[VERIFY_CMD_PHASE]", "[STRATEGY_VIOLATION]", "[LOOP_VETO]",
+        "[CONFORMANCE_PROGRESS]", "[FACT_OVERRIDE]",
+        "[DELIVERABLE_VERIFY_NEEDED]", "[EXEC_PRECHECK_BLOCK]",
+    ];
+    corpus.lines().filter(|l| {
+        let t = l.trim_start();
+        !CHATTER.iter().any(|p| t.starts_with(p))
+    }).map(|l| l.len() + 1).sum()
+}
+
+pub fn report_defects_for_objective(
+    report: &str, corpus: &str, objective: &str
+) -> Vec<String> {
     let mut out = Vec::new();
     let n = report.chars().count();
     if n < 50 {
@@ -1023,14 +1048,26 @@ pub fn report_defects(report: &str, corpus: &str) -> Vec<String> {
         );
     }
     // Large evidence corpus: a one-symbol, two-paragraph stub is not an audit.
-    if corpus.len() > 20_000 {
-        if verified_any.len() < 3 {
+    if effective_corpus_len(corpus) > 20_000 {
+        let ol = objective.to_ascii_lowercase();
+        let narrow = ol.contains("review only")
+            || ol.contains("inspect only")
+            || ol.contains("only the ");
+        let need_syms = if narrow { 1 } else { 3 };
+        if verified_any.len() < need_syms {
             out.push(format!(
-                "only {} distinct verified symbol(s) cited; a report over this much read evidence must cite at least 3",
-                verified_any.len()
+                "only {} distinct verified symbol(s) cited; a report over this much read evidence must cite at least {}",
+                verified_any.len(), need_syms
             ));
         }
-        if report.chars().count() < 2000 {
+        let min_chars = if narrow {
+            250
+        } else if verified_any.len() >= 4 {
+            600
+        } else {
+            2000
+        };
+        if report.chars().count() < min_chars {
             out.push(
                 "report is too short for the amount of evidence read; deliver the full structured findings, not a summary"
                     .to_string(),
@@ -1508,6 +1545,12 @@ pub fn unverified_symbols_in_halt(report: &str, corpus: &str) -> Vec<String> {
 }
 
 pub fn halt_defects(report: &str, local_evidence: &str) -> Vec<String> {
+    halt_defects_for_objective(report, local_evidence, "")
+}
+
+pub fn halt_defects_for_objective(
+    report: &str, local_evidence: &str, objective: &str
+) -> Vec<String> {
     // Symbol verification MUST run against the raw evidence blob, not the
     // read_lines map. read_lines exists for line-number tracking
     // (function_spans); using its values as a symbol corpus drops any file
@@ -1520,12 +1563,16 @@ pub fn halt_defects(report: &str, local_evidence: &str) -> Vec<String> {
     let lines = read_lines(local_evidence);
     let spans = function_spans(&lines);
     let mut out = Vec::new();
-    let bad = unverified_symbols_in_halt(report, &corpus);
+    let obj_clean = strip_lineage(objective);
+    let bad: Vec<String> = unverified_symbols_in_halt(report, &corpus)
+        .into_iter()
+        .filter(|s| !word_present(obj_clean, s))
+        .collect();
     if !bad.is_empty() {
         out.push(format!("symbols not found in the file content read: {}", bad.join(", ")));
     }
     out.extend(unsupported_absence_paths(report, local_evidence));
-    out.extend(report_defects(report, &corpus));
+    out.extend(report_defects_for_objective(report, &corpus, obj_clean));
     out.extend(range_defects(report, &spans, 20));
     out
 }
@@ -1691,6 +1738,14 @@ pub(crate) fn is_grounding_skip_token(name: &str) -> bool {
             | "Arc" | "Mutex" | "RwLock" | "Handle" | "JoinHandle"
             | "Drop" | "Iterator" | "Clone" | "Debug" | "Default"
             | "Send" | "Sync" | "Any" | "Box" | "Duration" | "Instant"
+            | "Add" | "Sub" | "Mul" | "Div" | "Copy" | "Eq" | "PartialEq"
+            | "Ord" | "PartialOrd" | "Display" | "From" | "Into"
+            | "TryFrom" | "TryInto" | "checked_add" | "saturating_add"
+            | "wrapping_add" | "overflowing_add" | "int" | "float" | "str"
+            | "bool" | "None" | "number" | "string" | "bigint" | "boolean"
+            | "void" | "never" | "unknown" | "any" | "i8" | "i16" | "i32"
+            | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64"
+            | "u128" | "usize" | "f32" | "f64"
         // Std methods and combinators.
             | "unwrap" | "expect" | "clone" | "to_string" | "from_str" | "parse"
             | "unwrap_or" | "unwrap_or_else" | "unwrap_or_default"
@@ -1743,6 +1798,47 @@ pub fn check_pub_claims(report: &str, corpus: &str) -> (Vec<String>, Vec<String>
         let bucket = if public.contains(name) { &mut ok } else { &mut bad };
         if !bucket.iter().any(|b| b == name) {
             bucket.push(name.to_string());
+        }
+    }
+    (ok, bad)
+}
+
+fn all_definitions(corpus: &str) -> std::collections::HashSet<String> {
+    let mut out = public_definitions(corpus);
+    for line in corpus.lines() {
+        let t = strip_line_number_prefix(line.trim_start()).trim_start();
+        if let Some((name, _)) = definition_on(t) {
+            out.insert(name);
+        }
+    }
+    out
+}
+
+pub fn check_pub_claims_for_objective(
+    report: &str, corpus: &str, objective: &str
+) -> (Vec<String>, Vec<String>) {
+    let ol = objective.to_ascii_lowercase();
+    let allow_non_pub = ol.contains("#[test]") || ol.contains("test")
+        || ol.contains("caller") || ol.contains("calls it")
+        || ol.contains("private");
+    if !allow_non_pub {
+        return check_pub_claims(report, corpus);
+    }
+    let public = public_definitions(corpus);
+    let defined = all_definitions(corpus);
+    let (mut ok, mut bad): (Vec<String>, Vec<String>) = (vec![], vec![]);
+    for span in report.split('`').skip(1).step_by(2) {
+        let raw = span.trim().trim_end_matches("()");
+        let explicit_pub = raw.starts_with("pub ");
+        let Some(c) = claimed_name(raw) else { continue };
+        let name = c.as_str();
+        if SKIP.contains(&name) || is_grounding_skip_token(name) { continue; }
+        if public.contains(name) {
+            if !ok.iter().any(|x| x == name) { ok.push(name.into()); }
+        } else if !explicit_pub && defined.contains(name) {
+            continue;
+        } else if !bad.iter().any(|x| x == name) {
+            bad.push(name.into());
         }
     }
     (ok, bad)
@@ -2135,15 +2231,21 @@ mod wants_pub_items_dry_run {
 
 /// Backticked spans (paths, symbols) legitimately repeat in an audit report.
 fn strip_code_spans(s: &str) -> String {
+    use std::collections::HashMap;
+    let parts: Vec<&str> = s.split('`').collect();
+    let closed_pairs = (parts.len().saturating_sub(1)) / 2;
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for i in 0..closed_pairs {
+        *counts.entry(parts[2 * i + 1].trim()).or_insert(0) += 1;
+    }
     let mut out = String::with_capacity(s.len());
-    let mut in_code = false;
-    for c in s.chars() {
-        if c == '`' {
-            in_code = !in_code;
-            continue;
-        }
-        if !in_code {
-            out.push(c);
+    for (idx, part) in parts.iter().enumerate() {
+        if idx % 2 == 0 {
+            out.push_str(part);
+        } else if idx / 2 < closed_pairs
+            && counts.get(part.trim()).copied().unwrap_or(0) == 1
+        {
+            out.push_str(part);
         }
     }
     out

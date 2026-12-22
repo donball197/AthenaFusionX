@@ -157,6 +157,12 @@ impl CorticalLoop {
             }
 
             if let AgentAction::ExecuteCommand { _thought_process: None, command, .. } = &action {
+                if command.trim() == "execute_command" {
+                    session.local_evidence.push_str(
+                        "[ACTION FAILED] Invalid literal command `execute_command`; supply the concrete bash command from OBJECTIVE.\n"
+                    );
+                    continue;
+                }
                 // Defensive: an arbitrary shell command (e.g. invoking an external
                 // tool like nexus_ast_tool) can mutate a .rs file without going
                 // through any recognized AgentAction write variant. If the command
@@ -836,7 +842,9 @@ impl CorticalLoop {
                 }
 
                 let report_defects =
-                    crate::cortical::halt_claims::halt_defects(&content, &session.local_evidence);
+                    crate::cortical::halt_claims::halt_defects_for_objective(
+                        &content, &session.local_evidence, &session.contract.objective,
+                    );
                 if !report_defects.is_empty() {
                     failures.push(format!(
                         "`{}`: report verification: {}",

@@ -109,6 +109,17 @@ add_models_from_var "${NEXUS_PLANNER_MODEL:-}"
 add_models_from_var "${NEXUS_LIGHT_CASCADE:-}"
 add_models_from_var "${NEXUS_HEAVY_CASCADE:-}"
 add_models_from_var "${NEXUS_PLANNER_CASCADE:-}"
+add_models_from_var "${NEXUS_MODEL:-}"
+add_models_from_var "${NEXUS_CRITIC_MODEL:-}"
+add_models_from_var "${NEXUS_VERIFIER_MODEL:-}"
+add_models_from_var "${NEXUS_CODER_MODEL:-}"
+add_models_from_var "${NEXUS_SURGICAL_MODEL:-}"
+add_models_from_var "${NEXUS_STRATEGIST_MODEL:-}"
+add_models_from_var "${NEXUS_CRITIC_CASCADE:-}"
+add_models_from_var "${NEXUS_VERIFIER_CASCADE:-}"
+add_models_from_var "${NEXUS_CODER_CASCADE:-}"
+add_models_from_var "${NEXUS_SURGICAL_CASCADE:-}"
+add_models_from_var "${NEXUS_STRATEGIST_CASCADE:-}"
 
 TOTAL_MODELS=${#ALL_MODELS[@]}
 

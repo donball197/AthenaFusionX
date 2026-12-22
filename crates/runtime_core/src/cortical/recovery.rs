@@ -359,7 +359,7 @@ impl CorticalLoop {
                         let mut strats: Vec<String> = Vec::new();
                         for (kind, contract_path, fn_opt) in &typed_patch_requirements {
                             let strat = match kind.as_str() {
-                                "DIFF_PATCH_OK" => format!("diff_patch:{}", contract_path),
+                                "DIFF_PATCH_OK" | "ANY_PATCH" => format!("diff_patch:{}", contract_path),
                                 "REPLACE_LINES_OK" => format!("replace_lines:{}", contract_path),
                                 "PATCH_FUNCTION_OK" => match fn_opt.as_ref().or(fn_name.as_ref()) {
                                     Some(f) => format!("patch_function:{}:{}", contract_path, f),

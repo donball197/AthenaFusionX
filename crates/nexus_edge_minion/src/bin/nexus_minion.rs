@@ -112,7 +112,7 @@ async fn main() {
         println!(">> [GATEWAY] Workspace root for tools: {}", workspace_root.display());
 
         let gateway = ApiGateway::new();
-        let contract = "\n\n[OUTPUT CONTRACT] If you cannot complete the task (unresolvable objective, missing inputs, blocked), begin your final answer with the exact token [TASK_REFUSED] followed by the reason. Never use that token otherwise.";
+        let contract = "\n\n[OUTPUT CONTRACT] If you cannot complete the task (unresolvable objective, missing inputs, blocked, or missing external targets/credentials, or blocked — never substitute unrelated local config or scripts), begin your final answer with the exact token [TASK_REFUSED] followed by the reason. Never use that token otherwise.";
         let request = AgentRequest {
             prompt: format!("{}{}", prompt, contract),
             temperature: 0.2,

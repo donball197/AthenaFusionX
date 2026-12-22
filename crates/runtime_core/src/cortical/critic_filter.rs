@@ -378,6 +378,7 @@ fn is_state_sensitive(action: &AgentAction) -> bool {
             | AgentAction::ReadFileChunk { _thought_process: None, .. }
             | AgentAction::ReadFunction { _thought_process: None, .. }
             | AgentAction::SearchCode { _thought_process: None, .. }
+            | AgentAction::DiffPatch { .. }
     )
 }
 

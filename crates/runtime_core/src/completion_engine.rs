@@ -66,6 +66,9 @@ pub enum CompletionCondition {
         command: String,
     },
     LineageEvidenceAcquired,
+    /// A command must run AND fail (nonzero exit other than 126/127, stderr present).
+    /// Built from the CMD_FAIL_OK criterion; the contract is not read-only.
+    ExpectedFailureEvidenced,
     ReadFunctionMarkerAcquired {
         path: String,
         function_name: String,
@@ -192,6 +195,38 @@ impl SubgoalCompletionEngine {
         // mission rather than this node's role and must not force leaf
         // read/search nodes to overwrite the final report deliverable).
         Self::merge_prose_deliverables(&mut contract, scopes.objective);
+        let ol = scopes.objective.to_ascii_lowercase();
+        let targeted = ol.contains("targeted edit")
+            || ol.contains("surgical edit")
+            || ol.contains("minimal edit")
+            || ol.contains("not full rewrite")
+            || ol.contains("not a full rewrite");
+        if !contract.read_only && targeted {
+            let paths: Vec<String> = contract.conditions.iter().filter_map(|c| {
+                if let CompletionCondition::WritePathAcquired { path } = c {
+                    if !crate::cortical::halt_claims::is_report_artifact(path) {
+                        return Some(path.clone());
+                    }
+                }
+                None
+            }).collect();
+            for p in paths {
+                contract.is_mutation_task = true;
+                let has_p = contract.conditions.iter().any(|c| matches!(
+                    c, CompletionCondition::PatchPathAcquired { path, .. }
+                    if crate::evidence_paths::paths_equivalent(path, &p)
+                ));
+                if !has_p {
+                    contract.conditions.push(
+                        CompletionCondition::PatchPathAcquired {
+                            kind: "ANY_PATCH".to_string(),
+                            path: p,
+                            function_name: None,
+                        }
+                    );
+                }
+            }
+        }
         contract
     }
 
@@ -209,12 +244,30 @@ impl SubgoalCompletionEngine {
             // WriteMarkerAcquired but no path-bound WritePathAcquired;
             // the old `already` check saw the artifact and skipped,
             // leaving the prose deliverable ungated.
-            let has_condition = contract.conditions.iter().any(|c| {
+            let has_cond = contract.conditions.iter().any(|c| {
                 matches!(c,
                     CompletionCondition::WritePathAcquired { path }
                         if *path == art.path)
             });
-            if has_condition {
+            let bare_dup = !art.path.contains('/')
+                && contract.conditions.iter().any(|c| {
+                    matches!(c,
+                        CompletionCondition::WritePathAcquired { path }
+                            if path.contains('/')
+                            && path.rsplit('/').next()
+                                == Some(art.path.as_str()))
+                });
+            let read_src = !contract.conditions.iter().any(|c| {
+                matches!(c,
+                    CompletionCondition::PatchMarkerAcquired
+                        | CompletionCondition::PatchPathAcquired { .. })
+            }) && contract.conditions.iter().any(|c| {
+                matches!(c,
+                    CompletionCondition::ReadPathAcquired { path }
+                        if crate::evidence_paths::paths_equivalent(
+                            path, &art.path))
+            });
+            if has_cond || bare_dup || read_src {
                 continue;
             }
             if contract.read_only && art.path.trim().ends_with(".rs") {

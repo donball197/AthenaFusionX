@@ -206,6 +206,7 @@ pub(crate) fn action_advances_unmet_contract_condition(
                     | AgentAction::SearchCode { .. }
             ),
             CC::HaltDelivered => matches!(action, AgentAction::Halt { .. }),
+            CC::ExpectedFailureEvidenced => matches!(action, AgentAction::ExecuteCommand { .. }),
             CC::LineageEvidenceAcquired | CC::MinBeliefScore(_) => false,
         };
         if advances {
@@ -247,6 +248,15 @@ pub(crate) fn patch_action_matches_condition(
                     if same_workspace_path(path, target_path)
             ),
         },
+        "ANY_PATCH" => {
+            patch_action_matches_condition(action, "DIFF_PATCH_OK", target_path, None)
+                || patch_action_matches_condition(
+                    action, "REPLACE_LINES_OK", target_path, None
+                )
+                || patch_action_matches_condition(
+                    action, "PATCH_FUNCTION_OK", target_path, None
+                )
+        }
         _ => false,
     }
 }
@@ -508,5 +518,72 @@ mod search_action_matches_target_tests {
     #[test]
     fn empty_target_never_matches() {
         assert!(!search_action_matches_target(&sc("crates", "todo!"), ""));
+    }
+}
+
+// SURGICAL PATCH 1: expected-failure remediation bypass guard
+pub(crate) fn has_expected_failure_intent(
+    conditions: &[crate::completion_engine::CompletionCondition],
+    objective: &str,
+) -> bool {
+    use crate::completion_engine::CompletionCondition as CC;
+    if conditions.iter().any(|c| matches!(c, CC::ExpectedFailureEvidenced)) {
+        return true;
+    }
+    let obj = objective.to_ascii_lowercase();
+    let asks_fail = obj.contains("compile fails")
+        || obj.contains("fails to compile")
+        || obj.contains("fail to compile")
+        || obj.contains("cmd_fail_ok")
+        || obj.contains("expected compile")
+        || obj.contains("intentional compile");
+    asks_fail && (obj.contains("rustc") || obj.contains("compile"))
+}
+
+pub(crate) fn is_expected_failure_remediation(
+    conditions: &[crate::completion_engine::CompletionCondition],
+    objective: &str,
+    failed_targets: &[String],
+) -> bool {
+    use crate::completion_engine::CompletionCondition as CC;
+    if !has_expected_failure_intent(conditions, objective) {
+        return false;
+    }
+    let wp: Vec<&str> = conditions
+        .iter()
+        .filter_map(|c| match c {
+            CC::WritePathAcquired { path } if path.trim().ends_with(".rs") => {
+                Some(path.trim())
+            }
+            _ => None,
+        })
+        .collect();
+    if wp.is_empty() || failed_targets.is_empty() {
+        return false;
+    }
+    if !failed_targets.iter().all(|ft| ft.contains('/') || ft.ends_with(".rs")) {
+        return false;
+    }
+    failed_targets.iter().all(|ft| wp.iter().any(|w| same_workspace_path(ft, w)))
+}
+
+#[cfg(test)]
+mod expected_failure_guard_tests {
+    use super::is_expected_failure_remediation;
+    use crate::completion_engine::CompletionCondition as CC;
+
+    #[test]
+    fn guard_cases() {
+        let p = "crates/runtime_core/src/b.rs";
+        let ef = vec![
+            CC::WritePathAcquired { path: p.into() },
+            CC::ExpectedFailureEvidenced,
+        ];
+        assert!(is_expected_failure_remediation(&ef, "", &[p.into()]));
+        assert!(!is_expected_failure_remediation(&ef, "", &["runtime_core".into()]));
+        assert!(!is_expected_failure_remediation(&ef, "", &[]));
+        assert!(!is_expected_failure_remediation(&ef[..1], "", &[p.into()]));
+        let obj = "compile with rustc; succeeds only if the compile fails";
+        assert!(is_expected_failure_remediation(&ef[..1], obj, &[p.into()]));
     }
 }

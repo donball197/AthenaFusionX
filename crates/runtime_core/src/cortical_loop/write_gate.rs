@@ -50,11 +50,16 @@ pub(super) fn deliverable_truncation_flags(content: &str, semantic: bool) -> (bo
         || unclosed_last_line_paren
         || content.matches('`').count() % 2 == 1;
     let truncated_ending = semantic && !tail.is_empty() && dangling_tail;
-    let tiny = content.trim().len() < 500 && semantic;
-    // A stub under 200 bytes is always suspicious for a semantic deliverable --
-    // the model overcorrected after a truncation rejection. Flag it even if
-    // `semantic` is false so the gate can reject and request a full report.
-    let tiny = tiny || content.trim().len() < 200;
+    let body = content.trim();
+    let clean_term = tail_lower.contains("end of report")
+        || tail.ends_with(['.', '`', '|', '!', '?']);
+    let short_complete = body.len() >= 200
+        && body.contains('\n')
+        && !unclosed_fence
+        && !truncated_ending
+        && clean_term;
+    let tiny = body.len() < 200
+        || (body.len() < 500 && semantic && !short_complete);
     (unclosed_fence, truncated_ending, tiny)
 }
 

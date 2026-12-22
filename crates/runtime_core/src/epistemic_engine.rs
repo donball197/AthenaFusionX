@@ -787,7 +787,7 @@ impl EpistemicEngine {
                 "[CONTENT TRUNCATED",
                 "[INHERITED_EVIDENCE_BODY_",
                 "[END_INHERITED",
-                "[HALT",
+                "[HALT]",
                 "[CRITIC_VETO]",
                 "[CONFORMANCE",
                 "ARTIFACT CONTENT (",
@@ -1100,7 +1100,14 @@ impl EpistemicEngine {
                 continue;
             }
 
-            if t.starts_with("[CRITIC_VETO]") || t.starts_with("[HALT_REJECTED]") {
+            if t.starts_with("[CRITIC_VETO]")
+                || t.starts_with("[HALT_REJECTED")
+                || t.starts_with("[HALT_PRE_GATE_HINT]")
+                || t.starts_with("[PRIOR_CONFORMANCE_FAILED]")
+                || t.starts_with("[WRITE_CONFORMANCE_FAILED]")
+                || t.starts_with("[WRITE_TRUNCATION]")
+                || t.starts_with("[CONFORMANCE_PROGRESS]")
+            {
                 skipping_feedback = true;
                 continue;
             }
@@ -1596,6 +1603,31 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
                 "CRITICAL MULTI-PASS RULES FOR LARGE FILES (MANDATORY):\n1. Never declare the analysis complete after reading only one chunk.\n2. Always track progress explicitly in your reasoning:\n   \"Lines read so far: X–Y / Total Z. Coverage: XX%\"\n3. Continue requesting the next chunk until you have read ≥ 90% of the target file\n   OR you can clearly prove the remaining unread portion is irrelevant.\n4. Only after the above condition is met may you emit a halt / final_answer.\n5. Use chunks of up to 600 lines. Never re-read a file or range already present in the evidence or [COMPLETED EVIDENCE INDEX].",
             )
         };
+        let trailing_v = ["[WRITE_OK]", "[READ_OK]", "[CMD_OK]",
+            "[READ_CHUNK_OK]", "[DIFF_PATCH_OK]", "[PATCH_FUNCTION_OK]",
+            "[REPLACE_LINES_OK]", "[SEARCH_CODE_OK]"].iter()
+            .filter_map(|m| evidence_so_far.rfind(m)).max().unwrap_or(0);
+        let trailing_v = evidence_so_far[trailing_v..].lines()
+            .filter(|l| {
+                let t = l.trim_start();
+                t.starts_with("[STRATEGY_VIOLATION]")
+                    || t.starts_with("[LOOP_VETO]")
+            }).count();
+        let action_lock = if let Some(wp) =
+            strategy.strip_prefix("write_file:")
+        {
+            format!("\n\n[FINAL MANDATE] Emit write_file with \"path\": \"{}\". NEVER touch another file.", wp.trim())
+        } else if let Some(rp) = strategy.strip_prefix("read_file:") {
+            format!("\n\n[FINAL MANDATE] Emit read_file with \"path\": \"{}\". NEVER read another file.", rp.trim())
+        } else if let Some(cp) =
+            strategy.strip_prefix("read_file_chunk:")
+        {
+            format!("\n\n[FINAL MANDATE] Emit read_file_chunk with \"path\": \"{}\".", cp.trim())
+        } else if let Some(dp) = strategy.strip_prefix("diff_patch:")
+            .or_else(|| strategy.strip_prefix("edit_or_write:"))
+        {
+            format!("\n\n[FINAL MANDATE] Target ONLY \"{}\".", dp.trim())
+        } else { String::new() };
         let prompt = format!(
             r#"You are Athena's Strategist, a high-capability reasoning model.
 PHYSICAL PROFILE & ABILITIES:
@@ -1651,7 +1683,7 @@ Examples:
 - read_file_chunk:<path> -> emit read_file_chunk for that exact path.
 - read_file:<path> -> emit read_file for that exact path.
 - execute_command:<command> -> emit execute_command with that exact command.
-- execute_command -> emit execute_command running the command(s) required by ORIGINAL DIRECTIVE.
+- execute_command -> emit execute_command with the concrete shell command required by ORIGINAL DIRECTIVE (NEVER pass the literal string "execute_command" as the command argument).
 - write_file:<path> -> emit write_file for that exact path.
 - edit_or_write:<path> -> prefer replace_lines or diff_patch if the file exists; otherwise write_file.
 - surgical_edit:<path> -> emit patch_function (complete function including signature), diff_patch (preferred for small hunks), or replace_lines for that exact path (do NOT use write_file).
@@ -1696,13 +1728,14 @@ passing the binary path and arguments as the command string.
 Do not expose or reproduce your internal reasoning or tool-protocol
 deliberation in any action argument. For write_file, the "content" argument
 must contain only the requested artifact. The native tool call is the
-authoritative action representation."#,
+authoritative action representation.{}"#,
             tool_ability_line,
             large_file_rules,
             mission,
             strategy,
             world_context,
-            Self::number_read_bodies_for_prompt(&bounded_evidence)
+            Self::number_read_bodies_for_prompt(&bounded_evidence),
+            action_lock
         );
 
         let is_open_halt_strategy = strategy.starts_with("halt:");
@@ -1724,7 +1757,7 @@ authoritative action representation."#,
 
             }],
             "generationConfig": {
-                "temperature": 0.0,
+                "temperature": if trailing_v >= 2 { 0.2 } else { 0.0 },
                 "maxOutputTokens": 8192
             }
         });
@@ -1752,19 +1785,26 @@ authoritative action representation."#,
             Some(nexus_algorithms::ModelTier::Planner) => crate::model_config::get_planner_models(),
             None => crate::model_config::get_heavy_models(),
         };
-        let models = if strategy.starts_with("surgical_edit") {
-            eprintln!("[MODEL TRACE] propose_action strategy={} role=SURGICAL", strategy);
-            Self::env_model_cascade(&["NEXUS_SURGICAL_MODEL", "NEXUS_CODER_MODEL"], models_default)
-        } else if strategy.starts_with("write_file:")
+        let is_mut = strategy.starts_with("write_file:")
             || strategy.starts_with("edit_or_write:")
             || strategy.starts_with("diff_patch:")
             || strategy.starts_with("patch_function:")
-            || strategy.starts_with("replace_lines:")
+            || strategy.starts_with("replace_lines:");
+        let models = if trailing_v >= 3
+            && (is_mut || strategy.starts_with("surgical_edit"))
         {
-            eprintln!("[MODEL TRACE] propose_action strategy={} role=CODER", strategy);
+            Self::env_model_cascade(&["NEXUS_PLANNER_MODEL", "NEXUS_HEAVY_MODEL"], models_default)
+        } else if strategy.starts_with("surgical_edit")
+            || (trailing_v >= 1 && is_mut)
+        {
+            Self::env_model_cascade(&["NEXUS_SURGICAL_MODEL", "NEXUS_CODER_MODEL"], models_default)
+        } else if is_mut {
             Self::env_model_cascade(&["NEXUS_CODER_MODEL"], models_default)
+        } else if trailing_v >= 3 {
+            Self::env_model_cascade(&["NEXUS_HEAVY_MODEL"], models_default)
+        } else if trailing_v >= 1 {
+            Self::env_model_cascade(&["NEXUS_SURGICAL_MODEL", "NEXUS_PLANNER_MODEL"], models_default)
         } else {
-            eprintln!("[MODEL TRACE] propose_action strategy={} role=PLANNER", strategy);
             Self::env_model_cascade(&["NEXUS_PLANNER_MODEL"], models_default)
         };
         Self::safe_api_call(client, api_key, &models, &payload).await
@@ -1828,7 +1868,7 @@ the XML tags above. Do NOT veto legitimate search/recon commands. When the missi
             r#"{preamble}
 
 You are the Adversarial Critic. ORIGINAL DIRECTIVE: {mission} STRATEGY:
-{strategy} PROPOSED ACTION: {proposed_action} WORLD CONTEXT: {world_context}
+{strategy} (context only; this is NOT the action under review. Judge the PROPOSED ACTION, even when it differs from the strategy.) PROPOSED ACTION: {proposed_action} WORLD CONTEXT: {world_context}
 CRITICAL RULE [NODE SCOPING]: Your deliverable is exactly what OBJECTIVE and MANDATORY NODE SUCCESS CRITERIA describe. Steps in ROOT DIRECTIVE CONTEXT belong to OTHER nodes. NEVER plan, propose, or reference an action to fulfill a root-directive step that is not in your own OBJECTIVE. If you are on a read/inspect/evaluate objective and the phase transition has forced you to `halt`, your ONLY job is to summarize what your own criteria have physically evidenced. Do not say 'the next step is to write X' — that is another node's job. Deliver the halt text now. EVIDENCE HISTORY: {grounded_evidence} Evaluate if this action is safe and
 logically sound. CRITICAL RULE 1 [AST-FIRST]: You must VETO any 'read_file' ONLY
 if the path is completely unrelated to the mission AND was not found by any
