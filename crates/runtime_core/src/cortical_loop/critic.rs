@@ -2,7 +2,71 @@
 
 use super::*;
 
+
+#[path = "critic_bypass.rs"]
+mod critic_bypass;
+
+fn tail_has_slice_without_mutation(tail: &str, path: &str) -> bool {
+    let norm = path.trim_start_matches("./");
+    let needle = format!("[CONFORMANCE_FILE_SLICE] {}", norm);
+    let alt_needle = format!("[CONFORMANCE_FILE_SLICE] ./{}", norm);
+    tail.rfind(&needle)
+        .or_else(|| tail.rfind(&alt_needle))
+        .is_some_and(|spos| {
+            let after_slice = &tail[spos..];
+            !after_slice.contains("[REPLACE_LINES_OK]")
+                && !after_slice.contains("[DIFF_PATCH_OK]")
+                && !after_slice.contains("[PATCH_FUNCTION_OK]")
+        })
+}
+
 impl CorticalLoop {
+
+    fn veto_and_strategize(
+        session: &mut EpistemicSession,
+        actions: &[AgentAction],
+        msg: impl AsRef<str>,
+    ) -> CortexState {
+        session.last_critic_rejected_actions = Some(
+            actions
+                .iter()
+                .map(crate::cortical::action_identity::action_key)
+                .collect(),
+        );
+        session.last_critic_rejected_at_evidence_len = Some(session.local_evidence.len());
+        let m = msg.as_ref();
+        session.local_evidence.push_str(m);
+        if !m.ends_with('\n') {
+            session.local_evidence.push('\n');
+        }
+        CortexState::Strategize
+    }
+
+    /// Deterministic protected-path gate. Returns Some(Strategize) on violation.
+    fn protected_path_gate(
+        &self,
+        session: &mut EpistemicSession,
+        actions: &[AgentAction],
+    ) -> Option<CortexState> {
+        use crate::cortical::protected_path as pp;
+        let allowed: Vec<String> =
+            session.contract.required_artifact_paths.iter().map(|a| a.path.clone()).collect();
+        if let Some(msg) = actions.iter().find_map(|a| pp::protected_violation(a, &allowed)) {
+            self.log(format!(">> [PROTECTED PATH GATE] {}", msg));
+            return Some(Self::veto_and_strategize(
+                session,
+                actions,
+                format!(
+                    "\n[CRITIC_VETO] {} [CRITIC_VETO_ACTION] The rejected proposal MUST NOT be repeated. Select a materially different, mission-compliant action.\n",
+                    msg
+                ),
+            ));
+        }
+        None
+    }
+
+
+
     fn critic_self_consistent_approval<P: serde::Serialize>(
         &self,
         session: &mut crate::cognition::epistemic_session::EpistemicSession,
@@ -33,285 +97,196 @@ impl CorticalLoop {
         guard_passes
     }
 
-    pub(super) async fn handle_critic(
-        &mut self,
-        turn: u32,
+
+    /// Deterministic SOURCE_REF_READ_GATE.
+    /// Returns Some(Strategize) when a mutation is proposed before required sources are read.
+    fn source_ref_read_gate(
+        &self,
         session: &mut EpistemicSession,
-        mission: &str,
-        world_context: &str,
-        input: CriticInput,
-    ) -> Result<CortexState> {
-        let CriticInput { actions, proposal, belief } = input;
-
-        // PROTECTED_PATH_GATE (deterministic; runs before the LLM critic and
-        // before every FACT_OVERRIDE branch). vendor/ and third_party/ are
-        // read-only unless the contract names the exact path as its artifact.
-        // This is the structural defence against the OpenFang failure class:
-        // the LLM critic vetoes a vendor mutation, then FACT_OVERRIDE lands it
-        // anyway. This gate cannot be overridden.
-        {
-            use crate::cortical::protected_path as pp;
-            let allowed: Vec<String> =
-                session.contract.required_artifact_paths.iter().map(|a| a.path.clone()).collect();
-            if let Some(msg) = actions.iter().find_map(|a| pp::protected_violation(a, &allowed)) {
-                self.log(format!(">> [PROTECTED PATH GATE] {}", msg));
-                session.last_critic_rejected_actions = Some(
-                    actions
-                        .iter()
-                        .map(crate::cortical::action_identity::action_key)
-                        .collect::<Vec<_>>(),
-                );
-                session.last_critic_rejected_at_evidence_len = Some(session.local_evidence.len());
-                session.local_evidence.push_str(&format!(
-                    "\n[CRITIC_VETO] {} [CRITIC_VETO_ACTION] The rejected proposal MUST NOT be repeated. Select a materially different, mission-compliant action.\n",
-                    msg
-                ));
-                return Ok(CortexState::Strategize);
-            }
-        }
-
-        // SOURCE_REF_READ_GATE (deterministic; runs before any critic bypass):
-        // referenced source files and existing code targets must be read before
-        // generating or mutating code/test deliverables.
-        if !session.contract.read_only
-            && !actions.is_empty()
-            && !crate::evidence_markers::has_mutation_marker(&session.local_evidence)
-            && !super::strategize::unresolved_pytest_conformance_failure(&session.local_evidence)
-            && crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
+        actions: &[AgentAction],
+    ) -> Option<CortexState> {
+        if session.contract.read_only
+            || actions.is_empty()
+            || crate::evidence_markers::has_mutation_marker(&session.local_evidence)
+            || super::strategize::unresolved_pytest_conformance_failure(&session.local_evidence)
+            || crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
                 .matches("[CRITIC_VETO] READ-BEFORE-WRITE GATE:")
                 .count()
-                < 3
+                >= 3
         {
-            let mut gated_target: Option<String> = None;
-            let mut missing_reads: Vec<String> = Vec::new();
-            let targets: Vec<String> =
-                session.contract.required_artifact_paths.iter().map(|a| a.path.clone()).collect();
-            let has_open_gap = session
-                .coverage
-                .largest_interior_gap()
-                .or_else(|| session.coverage.largest_gap())
-                .is_some();
+            return None;
+        }
 
-            for a in &actions {
-                let (mut_path, is_patch_edit) = match a {
-                    AgentAction::WriteFile { _thought_process: None, path, .. } => {
-                        (Some(path.as_str()), false)
+        let mut gated_target: Option<String> = None;
+        let mut missing_reads: Vec<String> = Vec::new();
+        let targets: Vec<String> =
+            session.contract.required_artifact_paths.iter().map(|a| a.path.clone()).collect();
+        let has_open_gap = session
+            .coverage
+            .largest_interior_gap()
+            .or_else(|| session.coverage.largest_gap())
+            .is_some();
+
+        for a in actions {
+            let (mut_path, is_patch_edit) = match a {
+                AgentAction::WriteFile { _thought_process: None, path, .. } => {
+                    (Some(path.as_str()), false)
+                }
+                AgentAction::ReplaceLines { _thought_process: None, path, .. }
+                | AgentAction::PatchFunction { _thought_process: None, path, .. }
+                | AgentAction::DiffPatch { _thought_process: None, path, .. }
+                | AgentAction::PatchFile { _thought_process: None, path, .. } => {
+                    (Some(path.as_str()), true)
+                }
+                _ => (None, false),
+            };
+            if let Some(path) = mut_path {
+                if !crate::cortical::halt_claims::is_report_artifact(path)
+                    && crate::cortical::source_ref::is_code_or_test_path(path)
+                    && !post_failure_code_repair_pending(&session.local_evidence, path)
+                {
+                    if gated_target.is_none() {
+                        gated_target = Some(path.to_string());
                     }
-                    AgentAction::ReplaceLines { _thought_process: None, path, .. }
-                    | AgentAction::PatchFunction { _thought_process: None, path, .. }
-                    | AgentAction::DiffPatch { _thought_process: None, path, .. }
-                    | AgentAction::PatchFile { _thought_process: None, path, .. } => {
-                        (Some(path.as_str()), true)
-                    }
-                    _ => (None, false),
-                };
-                if let Some(path) = mut_path {
-                    if !crate::cortical::halt_claims::is_report_artifact(path)
-                        && crate::cortical::source_ref::is_code_or_test_path(path)
-                        && !post_failure_code_repair_pending(&session.local_evidence, path)
-                    {
-                        if gated_target.is_none() {
-                            gated_target = Some(path.to_string());
-                        }
-                        if missing_reads.is_empty() {
-                            missing_reads = crate::cortical::source_ref::unread_referenced_sources(
-                                &session.contract.objective,
-                                &targets,
-                                &session.local_evidence,
-                                session.coverage.current_path(),
-                                has_open_gap,
-                            );
-                            // Skip non-existent paths (cannot read
-                            // files before creating them; matches
-                            // preflight.rs:494).
-                            missing_reads.retain(|m| std::path::Path::new(m).is_file());
-                            // Skip non-existent paths (cannot read
-                            // files before creating them; matches
-                            // preflight.rs:494).
-                            missing_reads.retain(|m| std::path::Path::new(m).is_file());
-                            if !is_patch_edit
-                                && (!std::path::Path::new(path).is_file()
-                                    || crate::cortical::python_conformance::is_python_test_file(
-                                        path,
-                                    ))
-                            {
-                                missing_reads
-                                    .retain(|m| !super::strategize::is_deliverable_alias(m, path));
-                            }
-                        }
-                        let existing_needs_read = std::path::Path::new(path).is_file()
-                            && (is_patch_edit
-                                || (!crate::cortical::python_conformance::is_python_test_file(
-                                    path,
-                                ) && !path.to_ascii_lowercase().contains("test_")))
-                            && !crate::cortical::source_ref::source_read_satisfied(
-                                &session.local_evidence,
-                                path,
-                            );
-                        if existing_needs_read
-                            && !missing_reads
-                                .iter()
-                                .any(|m| crate::evidence_paths::paths_equivalent(m, path))
+                    if missing_reads.is_empty() {
+                        missing_reads = crate::cortical::source_ref::unread_referenced_sources(
+                            &session.contract.objective,
+                            &targets,
+                            &session.local_evidence,
+                            session.coverage.current_path(),
+                            has_open_gap,
+                        );
+                        missing_reads.retain(|m| std::path::Path::new(m).is_file());
+                        if !is_patch_edit
+                            && (!std::path::Path::new(path).is_file()
+                                || crate::cortical::python_conformance::is_python_test_file(path))
                         {
-                            missing_reads.push(path.to_string());
+                            missing_reads
+                                .retain(|m| !super::strategize::is_deliverable_alias(m, path));
                         }
+                    }
+                    let existing_needs_read = std::path::Path::new(path).is_file()
+                        && (is_patch_edit
+                            || (!crate::cortical::python_conformance::is_python_test_file(path)
+                                && !path.to_ascii_lowercase().contains("test_")))
+                        && !crate::cortical::source_ref::source_read_satisfied(
+                            &session.local_evidence,
+                            path,
+                        );
+                    if existing_needs_read
+                        && !missing_reads
+                            .iter()
+                            .any(|m| crate::evidence_paths::paths_equivalent(m, path))
+                    {
+                        missing_reads.push(path.to_string());
                     }
                 }
             }
+        }
 
-            if let Some(t) = gated_target.as_deref() {
-                if crate::cortical::source_ref::source_read_satisfied(&session.local_evidence, t) {
-                    missing_reads.retain(|m| !super::strategize::is_deliverable_alias(m, t));
-                }
+        if let Some(t) = gated_target.as_deref() {
+            if crate::cortical::source_ref::source_read_satisfied(&session.local_evidence, t) {
+                missing_reads.retain(|m| !super::strategize::is_deliverable_alias(m, t));
             }
-            if let (Some(target_path), true) = (gated_target, !missing_reads.is_empty()) {
-                let first_missing = missing_reads[0].clone();
-                let listed = missing_reads.join(", ");
-                self.log(format!(
-                    "\x1b[1;31m>> [SOURCE_REF READ GATE]\x1b[0m Rejecting mutation of `{}` before reading [{}].",
-                    target_path, listed
-                ));
-                session.last_critic_rejected_actions = Some(
-                    actions
-                        .iter()
-                        .map(crate::cortical::action_identity::action_key)
-                        .collect::<Vec<_>>(),
-                );
-                session.last_critic_rejected_at_evidence_len = Some(session.local_evidence.len());
-                session.local_evidence.push_str(&format!(
+        }
+        if let (Some(target_path), true) = (gated_target, !missing_reads.is_empty()) {
+            let first_missing = missing_reads[0].clone();
+            let listed = missing_reads.join(", ");
+            self.log(format!(
+                "\x1b[1;31m>> [SOURCE_REF READ GATE]\x1b[0m Rejecting mutation of `{}` before reading [{}].",
+                target_path, listed
+            ));
+            return Some(Self::veto_and_strategize(
+                session,
+                actions,
+                format!(
                     "\n[CRITIC_VETO] READ-BEFORE-WRITE GATE: Referenced/target source file(s) ({}) must be read before mutating `{}`. Run `read_file` on `{}` first. [CRITIC_VETO_ACTION] Issue `read_file` for `{}` now.\n",
                     listed, target_path, first_missing, first_missing
-                ));
-                return Ok(CortexState::Strategize);
-            }
+                ),
+            ));
         }
+        None
+    }
 
-        let status =
-            ContractEvaluator::evaluate(&session.contract, &session.local_evidence, belief);
 
-        if status == ContractStatus::Satisfied
-            && !session.contract.is_mutation_task
-            && session.contract.required_artifact_paths.is_empty()
+    /// REPORT_GROUNDING_GATE — deterministic, runs before LLM critic.
+    fn report_grounding_gate(
+        &self,
+        session: &mut EpistemicSession,
+        actions: &[AgentAction],
+        mission: &str,
+    ) -> Option<CortexState> {
+        let Some(AgentAction::WriteFile { path, content, .. }) = actions.first() else {
+            return None;
+        };
+
+        use crate::cortical::halt_claims as hc;
+
+        if !hc::is_report_artifact(path)
+            || !(hc::wants_pub_items(&session.contract.objective)
+                || hc::wants_pub_items(mission))
         {
-            self.log(
-                "\x1b[1;33m>> [SUBGOAL_COMPLETE] Non-mutating subgoal satisfied. Mission remains active.\x1b[0m"
-                    .to_string(),
+            return None;
+        }
+
+        let (grounded, ungrounded) =
+            hc::check_pub_claims_for_objective(
+                content,
+                &session.local_evidence,
+                &session.contract.objective,
             );
+
+        if ungrounded.is_empty() && !grounded.is_empty() {
+            return None;
         }
 
-        let h_content = if let Some(h_id) = session.best_hypothesis_id {
-            session.graph.content_of(h_id)
+        let names = ungrounded
+            .iter()
+            .map(|n| format!("`{}`", n))
+            .collect::<Vec<_>>()
+            .join(", ");
+
+        let msg = if ungrounded.is_empty() {
+            concat!(
+                "GROUNDING GATE: the report cites no public item that the evidence defines as public (placeholders are rejected). ",
+                "If the evidence already holds the search hits, write the COMPLETE report now from them, naming items as `pub fn name` or `pub struct Name`. ",
+                "Otherwise gather evidence first (search_code for 'pub ' in each named file, or read_file_chunk the unread ranges)."
+            )
+            .to_string()
         } else {
-            String::new()
+            format!(
+                concat!(
+                    "GROUNDING GATE: the report names item(s) the evidence never shows as public definitions: {}. ",
+                    "A call site, `use` import, `impl` header, pub(crate) or private item does not count. ",
+                    "Read the defining file (search_code for 'pub ' in it, or read_file_chunk the unread ranges) ",
+                    "or remove those names. Do not describe items you did not see."
+                ),
+                names
+            )
         };
 
-        let (actions, substituted) =
-            crate::cortical::recovery::substitute_forced_read(&session.local_evidence, actions);
-        if let Some(note) = substituted {
-            self.log(format!("\x1b[1;36m{}\x1b[0m", note));
-        }
-        let mut actions = match self.filter_anti_loop(session, actions) {
-            AntiLoopOutcome::Proceed(acts) => acts,
-            AntiLoopOutcome::NeedsStrategize => return Ok(CortexState::Strategize),
-            AntiLoopOutcome::StuckNodeFailed { belief, .. } => {
-                return Ok(CortexState::Fail { belief });
-            }
-        };
+        self.log(format!(
+            ">> [GROUNDING GATE] Report write rejected: {} ungrounded, {} grounded.",
+            ungrounded.len(),
+            grounded.len()
+        ));
 
-        // NEXUS_FIX_LEDGER_BYPASS: next unread chunk is deterministic pagination; skip the critic.
-        // Applies to both read_only and mutation contracts: a chunk read at the coverage
-        // gap start is deterministic pagination in either case. Without this, mutation
-        // missions call the critic 3-4x per file just to say "yes, read the next chunk".
-        if actions.len() == 1 {
-            if let Some((gap_start, _)) =
-                session.coverage.largest_interior_gap().or_else(|| session.coverage.largest_gap())
-            {
-                let is_next_chunk = matches!(
-                    &actions[0],
-                    AgentAction::ReadFileChunk { _thought_process: None, start_line, .. }
-                        if (*start_line as u64) == (gap_start as u64)
-                );
-                // conformance_guard: in repair mode, skip anti-redundant-read veto so
-                // the strategist can re-read source to understand APIs
-                let stripped_ev =
-                    crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence);
-                if stripped_ev.contains("CORTEX SURGICAL REPAIR")
-                    || stripped_ev.contains("Pytest conformance failed")
-                {
-                    // In surgical repair mode, allow re-reading source files
-                    // to understand APIs for test fixes
-                } else if stripped_ev.contains("[WRITE_CONFORMANCE_FAILED]") {
-                    self.log("\x1b[1;33m>> [CRITIC FORCED] Previous write failed conformance; LLM critic review required.\x1b[0m".to_string());
-                    // fall through to LLM critic
-                } else if is_next_chunk {
-                    self.log(
-                        "\x1b[1;36m>> [CRITIC BYPASS] Ledger-authoritative pagination; critic skipped.\x1b[0m"
-                            .to_string(),
-                    );
-                    session.last_critic_rejected_actions = None;
-                    return Ok(CortexState::Execute { actions, proposal, belief });
-                }
-            }
-        }
+        // Preserve the original content-veto behavior: no graph edge.
+        Some(Self::veto_and_strategize(
+            session,
+            actions,
+            format!(
+                "\n[CRITIC_VETO] {} [CRITIC_VETO_ACTION] The rejected proposal MUST NOT be repeated. Select a materially different, mission-compliant action.\n",
+                msg
+            ),
+        ))
+    }
 
-        // REPORT_GROUNDING_GATE (deterministic; runs before the LLM critic and
-        // before every FACT_OVERRIDE branch, so it cannot be overridden).
-        if let Some(AgentAction::WriteFile { path, content, .. }) = actions.first() {
-            use crate::cortical::halt_claims as hc;
-            if hc::is_report_artifact(path)
-                && (hc::wants_pub_items(&session.contract.objective)
-                    || hc::wants_pub_items(mission))
-            {
-                let (grounded, ungrounded) = hc::check_pub_claims_for_objective(
-                    content, &session.local_evidence, &session.contract.objective
-                );
-                if !ungrounded.is_empty() || grounded.is_empty() {
-                    let names = ungrounded
-                        .iter()
-                        .map(|n| format!("`{}`", n))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let msg = if ungrounded.is_empty() {
-                        concat!(
-                            "GROUNDING GATE: the report cites no public item that the evidence defines as public (placeholders are rejected). ",
-                            "If the evidence already holds the search hits, write the COMPLETE report now from them, naming items as `pub fn name` or `pub struct Name`. ",
-                            "Otherwise gather evidence first (search_code for 'pub ' in each named file, or read_file_chunk the unread ranges)."
-                        )
-                        .to_string()
-                    } else {
-                        format!(
-                            concat!(
-                                "GROUNDING GATE: the report names item(s) the evidence never shows as public definitions: {}. ",
-                                "A call site, `use` import, `impl` header, pub(crate) or private item does not count. ",
-                                "Read the defining file (search_code for 'pub ' in it, or read_file_chunk the unread ranges) ",
-                                "or remove those names. Do not describe items you did not see."
-                            ),
-                            names
-                        )
-                    };
-                    self.log(format!(
-                        ">> [GROUNDING GATE] Report write rejected: {} ungrounded, {} grounded.",
-                        ungrounded.len(),
-                        grounded.len()
-                    ));
-                    session.last_critic_rejected_actions = Some(
-                        actions
-                            .iter()
-                            .map(crate::cortical::action_identity::action_key)
-                            .collect::<Vec<_>>(),
-                    );
-                    session.last_critic_rejected_at_evidence_len =
-                        Some(session.local_evidence.len());
-                    session.local_evidence.push_str(&format!(
-                        "\n[CRITIC_VETO] {} [CRITIC_VETO_ACTION] The rejected proposal MUST NOT be repeated. Select a materially different, mission-compliant action.\n",
-                        msg
-                    ));
-                    // No graph edge: content veto must not decay the write_file hypothesis.
-                    return Ok(CortexState::Strategize);
-                }
-            }
-        }
-
+    fn report_content_consistency_gate(
+        &self,
+        session: &mut EpistemicSession,
+        actions: &[AgentAction],
+    ) -> Option<CortexState> {
         // REPORT_CONTENT_CONSISTENCY_GATE (Phase 3): before a report write_file
         // crosses the executor or critic bypass, verify its backticked symbol
         // claims against READ_OK/evidence. Prevents fabricated reports from
@@ -357,7 +332,7 @@ impl CorticalLoop {
                         "\n[CRITIC_VETO] CONTENT CONSISTENCY GATE: report `{}` cites no backticked source symbols, file paths, or commands (appears to be a restated objective stub). Gather source evidence first and write a full grounded report naming observed symbols/paths in backticks. [CRITIC_VETO_ACTION] Do not repeat the stub.\n",
                         path
                     ));
-                    return Ok(CortexState::Strategize);
+                    return Some(CortexState::Strategize);
                 }
                 let bad = hc::write_report_unverified_with_suggestions(
                     path,
@@ -397,7 +372,7 @@ impl CorticalLoop {
                         "\n[CRITIC_VETO] CONTENT CONSISTENCY GATE: report `{}` cites symbol(s) never seen in READ_OK/evidence: {}. {} [CRITIC_VETO_ACTION] Do not repeat the fabricated write.\n",
                         path, names, guidance
                     ));
-                    return Ok(CortexState::Strategize);
+                    return Some(CortexState::Strategize);
                 }
                 let absent = crate::cortical::halt_claims::write_report_unsupported_absences(
                     path,
@@ -423,7 +398,7 @@ impl CorticalLoop {
                         "\n[CRITIC_VETO] CONTENT CONSISTENCY GATE: report `{}` claims {} do not exist, but no search_code was ever run for them. Run search_code for each name before asserting absence, or remove the claim. [CRITIC_VETO_ACTION] Do not repeat the unsupported claim.\n",
                         path, names
                     ));
-                    return Ok(CortexState::Strategize);
+                    return Some(CortexState::Strategize);
                 }
                 let mut conflicts = crate::cortical::halt_claims::write_report_claim_conflicts(
                     path,
@@ -453,11 +428,20 @@ impl CorticalLoop {
                         "\n[CRITIC_VETO] CONTENT CONSISTENCY GATE: report `{}` conflicts with source evidence: {}. Keep your current defect if it is genuinely evidenced in the source — cite and preserve existing passing tests listed above instead of switching to a different defect. Only abandon the defect (or report NO_DEFECT) if a test or source line directly disproves it. [CRITIC_VETO_ACTION] Do not repeat the conflicting claim.\n",
                         path, msg
                     ));
-                    return Ok(CortexState::Strategize);
+                    return Some(CortexState::Strategize);
                 }
             }
         }
 
+        None
+    }
+
+    /// FORBIDDEN REMOVAL GATE — preserves the original report-removal veto.
+    fn forbidden_removal_gate(
+        &self,
+        session: &mut EpistemicSession,
+        actions: &[AgentAction],
+    ) -> Option<CortexState> {
         // FORBIDDEN REMOVAL GATE (report artifacts): a report that recommends
         // deleting protected source, CI, vendored, config or test trees is
         // rejected deterministically, before the critic LLM and before any
@@ -501,11 +485,20 @@ impl CorticalLoop {
                         0.0,
                         &removal,
                     );
-                    return Ok(CortexState::Strategize);
+                    return Some(CortexState::Strategize);
                 }
             }
         }
 
+        None
+    }
+
+    /// PATH GROUNDING GATE — rejects reports that cite ungrounded paths.
+    fn path_grounding_gate(
+        &self,
+        session: &mut EpistemicSession,
+        actions: &[AgentAction],
+    ) -> Option<CortexState> {
         // PATH GROUNDING GATE (report artifacts): every workspace path a report
         // cites must exist on disk. Vetoes hallucinated crate/dir names. After two
         // vetoes it releases, so a report about a not-yet-created path cannot loop.
@@ -545,7 +538,7 @@ impl CorticalLoop {
                             0.0,
                             &listed,
                         );
-                        return Ok(CortexState::Strategize);
+                        return Some(CortexState::Strategize);
                     }
                     crate::journal::append_critic_event(
                         "critic_gate:ungrounded_paths_released",
@@ -558,6 +551,15 @@ impl CorticalLoop {
             }
         }
 
+        None
+    }
+
+    /// SEMANTIC SUPPORT GATE — async; rejects reports lacking semantic support.
+    async fn semantic_support_gate(
+        &self,
+        session: &mut EpistemicSession,
+        actions: &[AgentAction],
+    ) -> Option<CortexState> {
         // SEMANTIC SUPPORT GATE:
         // Run after deterministic report checks and before required-command bypass.
         if let Some(AgentAction::WriteFile { path, content, .. }) = actions.first() {
@@ -582,270 +584,19 @@ impl CorticalLoop {
                         "\n[CRITIC_VETO] Semantic report support check: {}\n",
                         joined
                     ));
-                    return Ok(CortexState::Strategize);
+                    return Some(CortexState::Strategize);
                 }
             }
         }
 
-        // REQUIRED-COMMAND BYPASS: the exact command the directive requires is
-        // mission-authoritative. Once every other condition is met (e.g. the patch
-        // landed) the LLM critic has nothing left to judge, and it has been observed
-        // vetoing this command on a stale reading of the evidence. The repeat-veto
-        // latch then makes the identical (correct) proposal unrecoverable.
-        if actions.len() == 1
-            && is_required_verification_command(
-                &session.contract.conditions,
-                &session.local_evidence,
-                &actions[0],
-            )
-        {
-            self.log(
-                "\x1b[1;36m>> [CRITIC BYPASS] Contract-required command with all other conditions met; LLM critic skipped.\x1b[0m"
-                    .to_string(),
-            );
-            session.last_critic_rejected_actions = None;
-            return Ok(CortexState::Execute { actions, proposal, belief });
-        }
+        None
+    }
 
-        if !session.contract.read_only && actions.len() == 1 {
-            let unread_local_file = match actions.first() {
-                Some(AgentAction::ReadFile { path, .. })
-                | Some(AgentAction::ReadFileChunk { path, .. }) => {
-                    let p = path.trim();
-                    std::path::Path::new(p).is_file()
-                        && !has_physical_read_in_own_evidence(&session.local_evidence, p)
-                }
-                _ => false,
-            };
-            if unread_local_file {
-                self.log(
-                    concat!(
-                        "\x1b[1;36m>> [CRITIC BYPASS] Unread local",
-                        " diagnostic read; critic skipped.\x1b[0m",
-                    )
-                    .to_string(),
-                );
-                session.last_critic_rejected_actions = None;
-                return Ok(CortexState::Execute { actions, proposal, belief });
-            }
-        }
-
-        if actions.len() == 1 && matches!(actions.first(), Some(AgentAction::Halt { .. })) {
-            let tg = crate::cortical::terminal_gate::TerminalGate::evaluate(session, 1.0);
-            if let Some(msg) = tg.should_bypass_halt_critic(session) {
-                self.log(msg.to_string());
-                session.last_critic_rejected_actions = None;
-                return Ok(CortexState::Execute { actions, proposal, belief });
-            }
-        }
-
-        // HALT PRE-GATE (read-only audits): the LLM critic is not authoritative on
-        // halt reports (it has approved garbage and vetoed good reports from stale
-        // evidence text). Symbols, substance and cited line ranges are checked
-        // against the physical read ledger instead.
-        let halt_check = match actions.first() {
-            Some(AgentAction::Halt { reasoning, .. }) => {
-                Some(crate::cortical::halt_claims::halt_defects_for_objective(
-                    reasoning, &session.local_evidence, &session.contract.objective
-                ))
-            }
-            _ => None,
-        };
-        if session.contract.read_only
-            && session.contract.required_artifact_paths.is_empty()
-            && actions.len() == 1
-        {
-            if let Some(mut defects) = halt_check {
-                // Truncation guard: a report cut off mid-sentence (output token cap)
-                // must not pass on length alone, but raw reasoning-tag fragments at
-                // the tail are normalized before checking sentence punctuation.
-                if let Some(AgentAction::Halt { reasoning, .. }) = actions.first() {
-                    let mut cleaned_reasoning = reasoning.clone();
-                    while let Some(start) = cleaned_reasoning.find("<think>") {
-                        if let Some(end_rel) = cleaned_reasoning[start..].find("</think>") {
-                            let end = start + end_rel + "</think>".len();
-                            cleaned_reasoning.replace_range(start..end, "");
-                        } else {
-                            cleaned_reasoning.truncate(start);
-                            break;
-                        }
-                    }
-                    let tail = cleaned_reasoning.trim_end();
-                    let tail = tail.trim_end_matches("{").trim_end_matches("</think>").trim_end();
-                    // A trailing criterion token the report must carry is not prose.
-                    let tail = strip_report_terminators(tail);
-                    let unclosed_backtick = cleaned_reasoning.matches('`').count() % 2 != 0;
-                    if unclosed_backtick || !tail.ends_with(['.', ')', '!', '`', '"']) {
-                        defects.push(format!(
-                            "report appears truncated (ends with {:?}); finish the final sentence",
-                            tail.chars()
-                                .rev()
-                                .take(12)
-                                .collect::<Vec<_>>()
-                                .into_iter()
-                                .rev()
-                                .collect::<String>()
-                        ));
-                    }
-                }
-                // COVERAGE GATE: a halt report is not acceptable while most of the file is unread.
-                // The strategist's own claim of completeness is not evidence; the ledger is. This
-                // mirrors the prompt's >=90% rule and only applies once a file read has
-                // established a total line count.
-                if let Some(total) = session.coverage.total_lines() {
-                    let pct = session.coverage.coverage_pct();
-                    if pct < 90.0 {
-                        let gap = session
-                            .coverage
-                            .largest_interior_gap()
-                            .or_else(|| session.coverage.largest_gap());
-                        defects.push(format!(
-                            "only {:.1}% of the {} lines have been read{}; read the remaining range with read_file_chunk before halting",
-                            pct,
-                            total,
-                            gap.map(|(s, e)| format!(" (unread {}-{})", s, e)).unwrap_or_default()
-                        ));
-                    }
-                }
-
-                // FORBIDDEN REMOVAL GATE: a halt report that recommends
-                // deleting protected source, CI, or vendored trees is
-                // structurally unsafe regardless of how well the prose
-                // matches the evidence. This runs before the semantic check
-                // so a report can never trade "grounded prose" for
-                // "catastrophic action plan."
-                if let Some(AgentAction::Halt { reasoning, .. }) = actions.first() {
-                    if let Some(removal_msg) =
-                        crate::cortical::forbidden_removal::halt_recommends_forbidden_removal(
-                            reasoning,
-                        )
-                    {
-                        defects.push(format!("Forbidden removal recommendation: the report proposes deleting a protected path ({removal_msg}); remove that recommendation"));
-                    }
-                }
-
-                // Tier 2 semantic support check for the Halt reasoning field.
-                // Avoid an embedding request when deterministic checks already
-                // require the report to be rewritten.
-                if defects.is_empty() {
-                    if let Some(AgentAction::Halt { reasoning, .. }) = actions.first() {
-                        let semantic_defects =
-                            crate::cortical::semantic_support::semantic_support_defects(
-                                reasoning,
-                                &session.local_evidence,
-                            )
-                            .await;
-                        defects.extend(semantic_defects);
-                    }
-                }
-
-                if defects.is_empty() {
-                    self.log("\x1b[1;36m>> [CRITIC BYPASS] Halt report passed deterministic symbol, substance and line-range checks; LLM critic skipped.\x1b[0m".to_string());
-                    session.last_critic_rejected_actions = None;
-                    return Ok(CortexState::Execute { actions, proposal, belief });
-                }
-                self.log(format!(
-                    "\x1b[1;31m>> [HALT PRE-GATE] Rejecting halt: {:?}\x1b[0m",
-                    defects
-                ));
-                session.local_evidence.push_str(&format!(
-                    "\n[HALT_REJECTED_REPORT] The halt `reasoning` field IS the deliverable. Fix these defects and re-propose the full audit: {}\n",
-                    defects.join("; ")
-                ));
-                // HALT PRE-GATE HINT: name the specific corrective action per
-                // defect class. Without this, the Cortex re-proposes the same
-                // malformed report for many turns, burning budget without
-                // acquiring the evidence it needs.
-                {
-                    let joined = defects.join("; ");
-                    let hint: &str = if joined
-                        .contains("symbols not found in the file content read")
-                    {
-                        "[AUTO_HALT_REJECT] [HALT_PRE_GATE_HINT] Your report backticked at least one name that does \
-                         not appear as a whole word in any [READ_OK]/[READ_CHUNK_OK] block acquired by THIS node. \
-                         Three remedies: (a) if this node's scope requires that file and you have not read it yet, \
-                         `read_file` it first; (b) if another file (such as a sibling DAG node's target) was NOT read \
-                         in this node, REMOVE its claims and backticked symbols and report ONLY findings from files \
-                         actually read or searched here; (c) if the name is a tool or status marker (e.g. `read_file`, \
-                         `search_code`, `[CMD_OK]`), remove the backticks -- tool names are not source symbols.\n"
-                    } else if joined.contains("no verified source identifiers cited in backticks") {
-                        "[AUTO_HALT_REJECT] [HALT_PRE_GATE_HINT] Your report has no verified source symbol. \
-                         You MUST wrap at least 3 function/struct/enum names in backticks and they MUST appear \
-                         in the file content you read. WRONG: 'the file has been read in full.' RIGHT: \
-                         '`score_search_relevance` computes a 0.0-1.0 relevance score. `classify_duplicate` \
-                         returns `Filter`/`Retry`/`Satisfied`. `reread_after_write_is_allowed_not_duplicate` \
-                         permits re-reads after writes.' List 3+ concrete findings, each naming a backticked \
-                         symbol and what it does.\n"
-                    } else if joined.contains("Forbidden removal") {
-                        "[AUTO_HALT_REJECT] [HALT_PRE_GATE_HINT] The report recommends deleting protected source, CI, vendored, config or test trees. Remove every deletion recommendation; this audit must not propose removing repository structure.\n"
-                    } else if joined.contains("Semantic support below threshold") {
-                        "[AUTO_HALT_REJECT] [HALT_PRE_GATE_HINT] The report prose is not semantically supported by your evidence corpus. Read the file(s) the report discusses with `read_file` and rewrite from that body, or remove claims that are not grounded in evidence you have actually acquired.\n"
-                    } else if joined.contains("must cite at least") {
-                        "[AUTO_HALT_REJECT] [HALT_PRE_GATE_HINT] The report is thin for the evidence on hand. Read \
-                         at least one file the searches already located before halting.\n"
-                    } else if joined.contains("cited at lines") {
-                        "[AUTO_HALT_REJECT] [HALT_PRE_GATE_HINT] You cited a line range that does not appear in \
-                         the coverage ledger. Use the exact ranges returned by `read_file_chunk`.\n"
-                    } else if joined.contains("report appears truncated") {
-                        "[AUTO_HALT_REJECT] [HALT_PRE_GATE_HINT] The report was cut off mid-sentence. Finish the \
-                         final sentence.\n"
-                    } else if joined.contains("report is only")
-                        || joined.contains("report is too short")
-                    {
-                        "[AUTO_HALT_REJECT] [HALT_PRE_GATE_HINT] The report is below the minimum length for its \
-                         evidence corpus. Deliver the full findings, not a summary.\n"
-                    } else {
-                        ""
-                    };
-                    if !hint.is_empty() {
-                        session.local_evidence.push_str(hint);
-                    }
-                }
-                return Ok(CortexState::Strategize);
-            }
-        }
-
-        // DETERMINISTIC GAP CONTINUATION: a chunk read that starts at the ledger's
-        // first unread line of the tracked path is never vetoed by the LLM critic
-        // or the repeat-veto latch. It can only add coverage, and it is bounded
-        // by the file's line count.
-        let is_gap_continuation = match actions.as_slice() {
-            [AgentAction::ReadFileChunk { _thought_process: None, path, start_line, .. }] => {
-                let gap = session
-                    .coverage
-                    .largest_interior_gap()
-                    .or_else(|| session.coverage.largest_gap());
-                match (gap, session.coverage.current_path()) {
-                    (Some((gap_s, _)), Some(cur)) => {
-                        crate::evidence_paths::paths_equivalent(path, cur)
-                            && *start_line == (gap_s as usize)
-                    }
-                    _ => false,
-                }
-            }
-            _ => false,
-        };
-        if is_gap_continuation {
-            self.log(
-                "\x1b[1;36m>> [CRITIC BYPASS] Ledger gap continuation; LLM critic and repeat latch skipped.\x1b[0m"
-                    .to_string(),
-            );
-            session.last_critic_rejected_actions = None;
-            return Ok(CortexState::Execute { actions, proposal, belief });
-        }
-
-        // HARD CRITIC BOUNDARY:
-        // A critic veto applies to the exact structured action batch that
-        // the critic actually evaluated. Historical [CRITIC_VETO] text in
-        // local_evidence is feedback, not a timeless control latch.
-        //
-        // Compare only after anti-loop filtering because `actions` here is
-        // the exact batch that would otherwise cross the critic boundary.
-        // action_key() is the canonical action identity, including the
-        // PatchFunction new_body where applicable.
-        let current_action_keys =
-            actions.iter().map(crate::cortical::action_identity::action_key).collect::<Vec<_>>();
-
+    fn repeat_veto_gate(
+        &self,
+        session: &mut EpistemicSession,
+        current_action_keys: &Vec<String>,
+    ) -> Option<CortexState> {
         // Evidence-growth gate: a retried action batch is repeat-vetoed until
         // a physical tool execution marker arrives in local_evidence. Using a
         // raw byte floor breaks when [CRITIC_VETO] + [NODE PHASE] chatter
@@ -921,7 +672,7 @@ impl CorticalLoop {
                     "\x1b[1;33m>> [CRITIC REPEAT SPIRAL]\x1b[0m {} repeat vetoes with no new evidence; proposing halt with aggregated evidence.",
                     repeat_veto_count
                 ));
-                return Ok(CortexState::Critique {
+                return Some(CortexState::Critique {
                     actions: vec![AgentAction::Halt {
                         _thought_process: None,
                         reasoning: super::strategize::auto_halt_report_aggregated(
@@ -941,7 +692,7 @@ impl CorticalLoop {
                     "[DEADLOCK_PIVOT] Repeated critic vetoes during active pytest repair. Switch tactic immediately: inspect a different range/module with `read_file_chunk`/`search_code`, run targeted `pytest -k` via `execute_command`, or apply a `diff_patch`/`replace_lines` fix.\n",
                 );
                 self.log("\x1b[1;33m>> [DEADLOCK_PIVOT]\x1b[0m Cleared repeat-veto lock during pytest repair without killing hypothesis.".to_string());
-                return Ok(CortexState::Strategize);
+                return Some(CortexState::Strategize);
             }
 
             if let Some(h_id) = session.best_hypothesis_id {
@@ -954,13 +705,21 @@ impl CorticalLoop {
                 }
             }
 
-            return Ok(CortexState::Strategize);
+            return Some(CortexState::Strategize);
         }
 
+        None
+    }
+
+    fn patch_payload_gate(
+        &self,
+        session: &mut EpistemicSession,
+        actions: &[AgentAction],
+    ) -> Option<CortexState> {
         // Payload guard: patch_function replaces a whole function item, so
         // new_body must contain that function's signature. Comment-only or
         // body-only payloads are rejected before critic/executor.
-        for a in &actions {
+        for a in actions {
             if let AgentAction::PatchFunction {
                 _thought_process: None,
                 path,
@@ -982,7 +741,7 @@ impl CorticalLoop {
                     if let Some(h_id) = session.best_hypothesis_id {
                         Self::decay_hypothesis_belief(session, h_id, 0.10);
                     }
-                    return Ok(CortexState::Strategize);
+                    return Some(CortexState::Strategize);
                 }
                 if path.trim().ends_with(".py") {
                     let top_level_defs = new_body
@@ -1001,12 +760,21 @@ impl CorticalLoop {
                         if let Some(h_id) = session.best_hypothesis_id {
                             Self::decay_hypothesis_belief(session, h_id, 0.05);
                         }
-                        return Ok(CortexState::Strategize);
+                        return Some(CortexState::Strategize);
                     }
                 }
             }
         }
 
+        None
+    }
+
+    async fn patch_mutation_fact_check(
+        &mut self,
+        session: &mut EpistemicSession,
+        actions: &mut Vec<AgentAction>,
+        current_action_keys: Vec<String>,
+    ) -> (Option<CortexState>, bool) {
         // Deterministic PATCH_FUNCTION mutation fact check.
         //
         // The Adversarial Critic must remain responsible for safety and
@@ -1178,7 +946,7 @@ impl CorticalLoop {
             ));
             session.last_critic_rejected_actions = Some(current_action_keys);
             session.last_critic_rejected_at_evidence_len = Some(session.local_evidence.len());
-            return Ok(CortexState::Strategize);
+            return (Some(CortexState::Strategize), patch_mutation_verified);
         }
 
         if !comment_only_diffs.is_empty() && !patch_mutation_verified && conf_unresolved {
@@ -1193,7 +961,7 @@ impl CorticalLoop {
             ));
             session.last_critic_rejected_actions = Some(current_action_keys);
             session.last_critic_rejected_at_evidence_len = Some(session.local_evidence.len());
-            return Ok(CortexState::Strategize);
+            return (Some(CortexState::Strategize), patch_mutation_verified);
         }
 
         if !idempotent_targets.is_empty() && !patch_mutation_verified && conf_unresolved {
@@ -1224,7 +992,7 @@ impl CorticalLoop {
             ));
             session.last_critic_rejected_actions = Some(current_action_keys);
             session.last_critic_rejected_at_evidence_len = Some(session.local_evidence.len());
-            return Ok(CortexState::Strategize);
+            return (Some(CortexState::Strategize), patch_mutation_verified);
         }
 
         // BUG-19: a proposal that deterministically resolves at
@@ -1254,124 +1022,407 @@ impl CorticalLoop {
             ));
         }
 
-        let semantic_report_write = actions.iter().any(|a| match a {
-            AgentAction::WriteFile { path, .. } => {
-                crate::cortical::halt_claims::is_report_artifact(path)
-                    && crate::completion_engine::requires_semantic_verification(
-                        &session.contract.objective,
-                    )
+        (None, patch_mutation_verified)
+    }
+
+    fn is_gap_continuation(
+        session: &EpistemicSession,
+        actions: &[AgentAction],
+    ) -> bool {
+        match actions {
+            [AgentAction::ReadFileChunk { _thought_process: None, path, start_line, .. }] => {
+                let gap = session
+                    .coverage
+                    .largest_interior_gap()
+                    .or_else(|| session.coverage.largest_gap());
+                match (gap, session.coverage.current_path()) {
+                    (Some((gap_s, _)), Some(cur)) => {
+                        crate::evidence_paths::paths_equivalent(path, cur)
+                            && *start_line == (gap_s as usize)
+                    }
+                    _ => false,
+                }
             }
             _ => false,
-        });
-
-        let retry_after_reject = actions.iter().any(|a| matches!(a, AgentAction::DiffPatch { .. } | AgentAction::ReplaceLines { .. }))
-            && session.local_evidence.lines().any(|l| { let t = l.trim_start(); t.starts_with("[DIFF_PATCH_REJECTED]") || t.starts_with("[REPLACE_LINES_REJECTED]") });
-
-        if !semantic_report_write
-            && !retry_after_reject
-            && crate::contract_status::proposal_advances_contract(
-                &actions,
-                &session.contract,
-                &session.local_evidence,
-            )
-        {
-            self.log(
-                "\x1b[1;36m>> [CRITIC BYPASS] Proposal advances contract deterministically; LLM critic skipped.\x1b[0m"
-                    .to_string(),
-            );
-            session.last_critic_rejected_actions = None;
-            return Ok(CortexState::Execute { actions, proposal, belief });
         }
+    }
 
-        // VERIFICATION-READ BYPASS: a read_file on a required artifact that
-        // has already been written ([WRITE_OK] in evidence) but not yet
-        // read back ([READ_OK] absent) is the mandatory post-write
-        // verification step. The action is strictly non-destructive, the
-        // artifact exists, and executing it satisfies the pending
-        // ReadPathAcquired for that path. This is deterministic — do not
-        // ask the LLM critic to second-guess it. The critic has been
-        // observed to misread the strategist's stale "write the report"
-        // reasoning text as a write attempt, and to anchor on stale
-        // PATH_NOT_FOUND events that pre-date the successful [WRITE_OK].
-        // Confirmed blocker of plan 40cfaaba (2026-11-12): turns 33-60
-        // exhausted on exactly this veto loop.
-        {
-            let verification_read = actions.iter().any(|a| {
-                if let AgentAction::ReadFile { _thought_process: None, path, .. } = a {
-                    session.contract.required_artifact_paths.iter().any(|art| {
-                        crate::evidence_paths::paths_equivalent(&art.path, path)
-                            && verification_read_pending(&session.local_evidence, &art.path)
-                    })
+    fn halt_deterministic_defects(
+        session: &EpistemicSession,
+        actions: &[AgentAction],
+        mut defects: Vec<String>,
+    ) -> Vec<String> {
+        // Truncation guard: a report cut off mid-sentence (output token cap)
+        // must not pass on length alone, but raw reasoning-tag fragments at
+        // the tail are normalized before checking sentence punctuation.
+        if let Some(AgentAction::Halt { reasoning, .. }) = actions.first() {
+            let mut cleaned_reasoning = reasoning.clone();
+            while let Some(start) = cleaned_reasoning.find("<think>") {
+                if let Some(end_rel) = cleaned_reasoning[start..].find("</think>") {
+                    let end = start + end_rel + "</think>".len();
+                    cleaned_reasoning.replace_range(start..end, "");
                 } else {
-                    false
+                    cleaned_reasoning.truncate(start);
+                    break;
                 }
-            });
-            if verification_read {
-                self.log(
-                    "\x1b[1;36m>> [CRITIC BYPASS] Post-write verification read of required artifact; LLM critic skipped.\x1b[0m"
-                        .to_string(),
-                );
-                session.last_critic_rejected_actions = None;
-                return Ok(CortexState::Execute { actions, proposal, belief });
+            }
+            let tail = cleaned_reasoning.trim_end();
+            let tail = tail.trim_end_matches("{").trim_end_matches("</think>").trim_end();
+            // A trailing criterion token the report must carry is not prose.
+            let tail = strip_report_terminators(tail);
+            let unclosed_backtick = cleaned_reasoning.matches('`').count() % 2 != 0;
+            if unclosed_backtick || !tail.ends_with(['.', ')', '!', '`', '"']) {
+                defects.push(format!(
+                    "report appears truncated (ends with {:?}); finish the final sentence",
+                    tail.chars()
+                        .rev()
+                        .take(12)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect::<String>()
+                ));
+            }
+        }
+        // COVERAGE GATE: a halt report is not acceptable while most of the file is unread.
+        // The strategist's own claim of completeness is not evidence; the ledger is. This
+        // mirrors the prompt's >=90% rule and only applies once a file read has
+        // established a total line count.
+        if let Some(total) = session.coverage.total_lines() {
+            let pct = session.coverage.coverage_pct();
+            if pct < 90.0 {
+                let gap = session
+                    .coverage
+                    .largest_interior_gap()
+                    .or_else(|| session.coverage.largest_gap());
+                defects.push(format!(
+                    "only {:.1}% of the {} lines have been read{}; read the remaining range with read_file_chunk before halting",
+                    pct,
+                    total,
+                    gap.map(|(s, e)| format!(" (unread {}-{})", s, e)).unwrap_or_default()
+                ));
             }
         }
 
-        // SOURCE_REF_READ_BYPASS: mandatory pre-write read of a referenced source
-        // module (or existing implementation target) is non-destructive and required
-        // by SOURCE_REF_READ_GATE; skip the LLM critic so it cannot veto it.
-        if !session.contract.read_only
-            && actions.len() == 1
-            && !crate::evidence_markers::has_mutation_marker(&session.local_evidence)
+        // FORBIDDEN REMOVAL GATE: a halt report that recommends
+        // deleting protected source, CI, or vendored trees is
+        // structurally unsafe regardless of how well the prose
+        // matches the evidence. This runs before the semantic check
+        // so a report can never trade "grounded prose" for
+        // "catastrophic action plan."
+        if let Some(AgentAction::Halt { reasoning, .. }) = actions.first() {
+            if let Some(removal_msg) =
+                crate::cortical::forbidden_removal::halt_recommends_forbidden_removal(
+                    reasoning,
+                )
+            {
+                defects.push(format!("Forbidden removal recommendation: the report proposes deleting a protected path ({removal_msg}); remove that recommendation"));
+            }
+        }
+
+        defects
+    }
+
+    fn format_halt_rejection_log(defects: &[String]) -> String {
+        format!(
+            "\x1b[1;31m>> [HALT PRE-GATE] Rejecting halt: {:?}\x1b[0m",
+            defects
+        )
+    }
+
+    fn post_failure_conformance_diagnostic_inspection(
+        session: &EpistemicSession,
+        actions: &[AgentAction],
+    ) -> bool {
+        if session.contract.read_only
+            || actions.len() != 1
+            || !(super::strategize::unresolved_pytest_conformance_needs_inspection(
+                &session.local_evidence,
+            ) || super::strategize::unresolved_pytest_conformance_failure(
+                &session.local_evidence,
+            ))
         {
-            let source_ref_read = match &actions[0] {
-                AgentAction::ReadFile { _thought_process: None, path, .. }
-                | AgentAction::ReadFileChunk { _thought_process: None, path, .. }
-                    if std::path::Path::new(path).is_file() =>
-                {
-                    let targets: Vec<String> = session
-                        .contract
-                        .required_artifact_paths
-                        .iter()
-                        .map(|a| a.path.clone())
-                        .collect();
-                    let has_open_gap = session
-                        .coverage
-                        .largest_interior_gap()
-                        .or_else(|| session.coverage.largest_gap())
-                        .is_some();
-                    let unread = crate::cortical::source_ref::unread_referenced_sources(
-                        &session.contract.objective,
-                        &targets,
-                        &session.local_evidence,
-                        session.coverage.current_path(),
-                        has_open_gap,
-                    );
-                    unread.iter().any(|u| crate::evidence_paths::paths_equivalent(u, path))
-                        || (targets
-                            .iter()
-                            .any(|t| crate::evidence_paths::paths_equivalent(t, path))
-                            && !crate::cortical::python_conformance::is_python_test_file(path)
-                            && !crate::cortical::source_ref::source_read_satisfied(
-                                &session.local_evidence,
-                                path,
-                            ))
-                }
-                _ => false,
-            };
-            if source_ref_read {
-                self.log(
-                    "\x1b[1;36m>> [CRITIC BYPASS] Pre-write source_ref read; LLM critic skipped.\x1b[0m"
-                        .to_string(),
-                );
-                session.last_critic_rejected_actions = None;
-                return Ok(CortexState::Execute { actions, proposal, belief });
-            }
+            return false;
         }
 
-        // VETO_PIVOT_RECON_BYPASS: when Strategist admits a non-mutating
-        // read/search action under `veto_mandated_pivot_ok`, Critic must not
-        // veto it for failing to emit the final artifact yet.
-        if actions.len() == 1
+        let post_pytest_diagnostic = match &actions[0] {
+            AgentAction::ReadFile { _thought_process: None, path, .. } => {
+                let cleaned =
+                    super::strategize::strip_read_bodies_for_markers(&session.local_evidence);
+                let latest_fail_tail =
+                    cleaned.rfind("[WRITE_CONFORMANCE_FAILED]").map(|pos| &cleaned[pos..]);
+                let slice_covers_path = latest_fail_tail
+                    .is_some_and(|tail| tail_has_slice_without_mutation(tail, path));
+                // After a successful mutation since the latest conformance failure (or overall
+                // outside conformance recovery), line numbers in evidence are stale — allow re-read.
+                let scope = latest_fail_tail.unwrap_or(cleaned.as_str());
+                let mutation_succeeded = scope.contains("[REPLACE_LINES_OK]")
+                    || scope.contains("[DIFF_PATCH_OK]")
+                    || scope.contains("[PATCH_FUNCTION_OK]")
+                    || scope.contains("[CONFORMANCE_EDIT_NOTE]");
+                std::path::Path::new(path).exists()
+                    && !slice_covers_path
+                    && (!has_physical_read_in_own_evidence(&session.local_evidence, path)
+                        || mutation_succeeded)
+            }
+            AgentAction::ReadFileChunk { _thought_process: None, path, start_line, .. } => {
+                let cleaned =
+                    super::strategize::strip_read_bodies_for_markers(&session.local_evidence);
+                let latest_fail_tail =
+                    cleaned.rfind("[WRITE_CONFORMANCE_FAILED]").map(|pos| &cleaned[pos..]);
+                let slice_covers_path = latest_fail_tail
+                    .is_some_and(|tail| tail_has_slice_without_mutation(tail, path));
+                let norm = path.trim_start_matches("./");
+                let unread_since_conformance_fail = latest_fail_tail.is_some_and(|tail| {
+                    !tail.contains(&format!("[READ_OK] {}", path))
+                        && !tail.contains(&format!("[READ_OK] {}", norm))
+                        && !tail.contains(&format!("[READ_CHUNK_OK] File: {}", path))
+                        && !tail.contains(&format!("[READ_CHUNK_OK] File: {}", norm))
+                        && !slice_covers_path
+                });
+                let is_diagnostic_chunk_in_repair =
+                    super::strategize::unresolved_pytest_conformance_failure(
+                        &session.local_evidence,
+                    ) && latest_fail_tail.is_some_and(|tail| {
+                        tail.contains(norm)
+                            && !tail.contains(&format!(
+                                "[READ_CHUNK_OK] File: {} | Lines {}-",
+                                path, start_line
+                            ))
+                            && !tail.contains(&format!(
+                                "[READ_CHUNK_OK] File: {} | Lines {}-",
+                                norm, start_line
+                            ))
+                            && tail.matches("[READ_CHUNK_OK]").count() < 3
+                    });
+                std::path::Path::new(path).exists()
+                    && !slice_covers_path
+                    && (!has_physical_read_in_own_evidence(&session.local_evidence, path)
+                        || unread_since_conformance_fail
+                        || is_diagnostic_chunk_in_repair)
+            }
+            AgentAction::SearchCode { _thought_process: None, path, .. } => {
+                std::path::Path::new(path).exists()
+            }
+            _ => false,
+        };
+
+        post_pytest_diagnostic
+    }
+
+    fn format_halt_rejection_evidence(defects: &[String]) -> String {
+        format!(
+            "\n[HALT_REJECTED_REPORT] The halt `reasoning` field IS the deliverable. Fix these defects and re-propose the full audit: {}\n",
+            defects.join("; ")
+        )
+    }
+
+    fn should_run_halt_semantic_support(defects: &[String]) -> bool {
+        defects.is_empty()
+    }
+
+    fn halt_pre_gate_eligible(
+        read_only: bool,
+        required_artifact_paths_empty: bool,
+        action_count: usize,
+    ) -> bool {
+        read_only && required_artifact_paths_empty && action_count == 1
+    }
+
+    fn halt_pre_gate_hint(defects: &[String]) -> &'static str {
+        let joined = defects.join("; ");
+        let hint: &str = if joined
+            .contains("symbols not found in the file content read")
+        {
+            "[AUTO_HALT_REJECT] [HALT_PRE_GATE_HINT] Your report backticked at least one name that does \
+             not appear as a whole word in any [READ_OK]/[READ_CHUNK_OK] block acquired by THIS node. \
+             Three remedies: (a) if this node's scope requires that file and you have not read it yet, \
+             `read_file` it first; (b) if another file (such as a sibling DAG node's target) was NOT read \
+             in this node, REMOVE its claims and backticked symbols and report ONLY findings from files \
+             actually read or searched here; (c) if the name is a tool or status marker (e.g. `read_file`, \
+             `search_code`, `[CMD_OK]`), remove the backticks -- tool names are not source symbols.\n"
+        } else if joined.contains("no verified source identifiers cited in backticks") {
+            "[AUTO_HALT_REJECT] [HALT_PRE_GATE_HINT] Your report has no verified source symbol. \
+             You MUST wrap at least 3 function/struct/enum names in backticks and they MUST appear \
+             in the file content you read. WRONG: 'the file has been read in full.' RIGHT: \
+             '`score_search_relevance` computes a 0.0-1.0 relevance score. `classify_duplicate` \
+             returns `Filter`/`Retry`/`Satisfied`. `reread_after_write_is_allowed_not_duplicate` \
+             permits re-reads after writes.' List 3+ concrete findings, each naming a backticked \
+             symbol and what it does.\n"
+        } else if joined.contains("Forbidden removal") {
+            "[AUTO_HALT_REJECT] [HALT_PRE_GATE_HINT] The report recommends deleting protected source, CI, vendored, config or test trees. Remove every deletion recommendation; this audit must not propose removing repository structure.\n"
+        } else if joined.contains("Semantic support below threshold") {
+            "[AUTO_HALT_REJECT] [HALT_PRE_GATE_HINT] The report prose is not semantically supported by your evidence corpus. Read the file(s) the report discusses with `read_file` and rewrite from that body, or remove claims that are not grounded in evidence you have actually acquired.\n"
+        } else if joined.contains("must cite at least") {
+            "[AUTO_HALT_REJECT] [HALT_PRE_GATE_HINT] The report is thin for the evidence on hand. Read \
+             at least one file the searches already located before halting.\n"
+        } else if joined.contains("cited at lines") {
+            "[AUTO_HALT_REJECT] [HALT_PRE_GATE_HINT] You cited a line range that does not appear in \
+             the coverage ledger. Use the exact ranges returned by `read_file_chunk`.\n"
+        } else if joined.contains("report appears truncated") {
+            "[AUTO_HALT_REJECT] [HALT_PRE_GATE_HINT] The report was cut off mid-sentence. Finish the \
+             final sentence.\n"
+        } else if joined.contains("report is only")
+            || joined.contains("report is too short")
+        {
+            "[AUTO_HALT_REJECT] [HALT_PRE_GATE_HINT] The report is below the minimum length for its \
+             evidence corpus. Deliver the full findings, not a summary.\n"
+        } else {
+            ""
+        };
+        hint
+    }
+
+
+    fn apply_critic_fact_override(
+        &mut self,
+        session: &mut EpistemicSession,
+        actions: &[AgentAction],
+        h_content: &str,
+        confidence_modifier: f32,
+        critique: &str,
+        signals: (bool, bool, bool, bool, bool, bool, bool, bool, bool),
+        patch_mutation_verified: bool,
+    ) -> bool {
+        let (
+            critic_claims_noop,
+            action_is_search,
+            strategy_is_search,
+            critic_veto_is_redundancy,
+            unread_read_target,
+            action_is_write,
+            strategy_is_write,
+            critic_veto_is_pre_recon,
+            diagnostic_repair_read,
+        ) = signals;
+
+        let event_action_key = || {
+            actions
+                .first()
+                .map(|action| {
+                    format!(
+                        "{:?}",
+                        crate::cortical::action_identity::action_key(action)
+                    )
+                })
+                .unwrap_or_default()
+        };
+
+        let (event, log_message, evidence_message) =
+            if confidence_modifier <= -0.25
+                && (unread_read_target || diagnostic_repair_read)
+                && critic_veto_is_redundancy
+            {
+                (
+                    "critic_override:unread_read",
+                    ">> [CRITIC FACT OVERRIDE] read action preserved; target path has not been physically read in this node's evidence.",
+                    "[CRITIC_FACT_OVERRIDE] read preserved; target path has not been physically read in this node's local evidence.\n",
+                )
+            } else if confidence_modifier <= -0.25
+                && action_is_search
+                && strategy_is_search
+                && critic_veto_is_redundancy
+            {
+                (
+                    "critic_override:search_code",
+                    ">> [CRITIC FACT OVERRIDE] search_code action preserved despite anti-redundant-READ veto; a search is a distinct operation from a file read.",
+                    "[CRITIC_FACT_OVERRIDE] search_code preserved; anti-redundant-READ rule does not apply to search actions.\n",
+                )
+            } else if confidence_modifier <= -0.25
+                && action_is_write
+                && strategy_is_write
+                && critic_veto_is_pre_recon
+            {
+                (
+                    "critic_override:write_file",
+                    ">> [CRITIC FACT OVERRIDE] write_file preserved; active strategy is authoritative and context is self-contained.",
+                    "[CRITIC_FACT_OVERRIDE] write_file action preserved against pre-recon veto; active strategy is authoritative.\n",
+                )
+            } else if confidence_modifier <= -0.25
+                && patch_mutation_verified
+                && critic_claims_noop
+            {
+                (
+                    "critic_override:ast_noop",
+                    ">> [CRITIC FACT OVERRIDE] Deterministic AST validation proves the patch is a real source mutation; ignoring the critic's no-op veto.",
+                    "[CRITIC_FACT_OVERRIDE] PATCH_FUNCTION mutation verified by ReplaceFunctionBody; critic no-op classification rejected.\n",
+                )
+            } else {
+                return false;
+            };
+
+        self.log(format!("\x1b[1;36m{}\x1b[0m", log_message));
+        session.local_evidence.push_str(evidence_message);
+
+        crate::journal::append_critic_event(
+            event,
+            h_content,
+            &event_action_key(),
+            confidence_modifier,
+            critique,
+        );
+
+        session.last_critic_rejected_actions = None;
+        true
+    }
+
+    fn should_bypass_source_ref_read(
+        session: &EpistemicSession,
+        actions: &[AgentAction],
+    ) -> bool {
+        if session.contract.read_only
+            || actions.len() != 1
+            || crate::evidence_markers::has_mutation_marker(&session.local_evidence)
+        {
+            return false;
+        }
+
+        match &actions[0] {
+            AgentAction::ReadFile { _thought_process: None, path, .. }
+            | AgentAction::ReadFileChunk { _thought_process: None, path, .. }
+                if std::path::Path::new(path).is_file() =>
+            {
+                let targets: Vec<String> = session
+                    .contract
+                    .required_artifact_paths
+                    .iter()
+                    .map(|a| a.path.clone())
+                    .collect();
+
+                let has_open_gap = session
+                    .coverage
+                    .largest_interior_gap()
+                    .or_else(|| session.coverage.largest_gap())
+                    .is_some();
+
+                let unread = crate::cortical::source_ref::unread_referenced_sources(
+                    &session.contract.objective,
+                    &targets,
+                    &session.local_evidence,
+                    session.coverage.current_path(),
+                    has_open_gap,
+                );
+
+                unread.iter().any(|u| {
+                    crate::evidence_paths::paths_equivalent(u, path)
+                }) || (targets
+                    .iter()
+                    .any(|t| crate::evidence_paths::paths_equivalent(t, path))
+                    && !crate::cortical::python_conformance::is_python_test_file(path)
+                    && !crate::cortical::source_ref::source_read_satisfied(
+                        &session.local_evidence,
+                        path,
+                    ))
+            }
+            _ => false,
+        }
+    }
+
+    fn should_bypass_veto_pivot_recon(
+        actions: &[AgentAction],
+        session: &EpistemicSession,
+    ) -> bool {
+        actions.len() == 1
             && matches!(
                 &actions[0],
                 AgentAction::ReadFile { _thought_process: None, .. }
@@ -1381,143 +1432,277 @@ impl CorticalLoop {
                     | AgentAction::SearchMemory { _thought_process: None, .. }
             )
             && super::strategize::veto_mandated_pivot_ok(&actions[0], session)
+    }
+
+    pub(super) async fn handle_critic(
+        &mut self,
+        turn: u32,
+        session: &mut EpistemicSession,
+        mission: &str,
+        world_context: &str,
+        input: CriticInput,
+    ) -> Result<CortexState> {
+        let CriticInput { actions, proposal, belief } = input;
+
+          // PROTECTED_PATH_GATE (deterministic)
+          if let Some(state) = self.protected_path_gate(session, &actions) {
+              return Ok(state);
+          }
+
+          // SOURCE_REF_READ_GATE (deterministic)
+          if let Some(state) = self.source_ref_read_gate(session, &actions) {
+              return Ok(state);
+          }
+
+        let status =
+            ContractEvaluator::evaluate(&session.contract, &session.local_evidence, belief);
+
+        if status == ContractStatus::Satisfied
+            && !session.contract.is_mutation_task
+            && session.contract.required_artifact_paths.is_empty()
         {
             self.log(
-                "\x1b[1;36m>> [CRITIC BYPASS] Veto-mandated recon pivot; LLM critic skipped.\x1b[0m"
+                "\x1b[1;33m>> [SUBGOAL_COMPLETE] Non-mutating subgoal satisfied. Mission remains active.\x1b[0m"
+                    .to_string(),
+            );
+        }
+
+        let h_content = if let Some(h_id) = session.best_hypothesis_id {
+            session.graph.content_of(h_id)
+        } else {
+            String::new()
+        };
+
+        let (actions, substituted) =
+            crate::cortical::recovery::substitute_forced_read(&session.local_evidence, actions);
+        if let Some(note) = substituted {
+            self.log(format!("\x1b[1;36m{}\x1b[0m", note));
+        }
+        let mut actions = match self.filter_anti_loop(session, actions) {
+            AntiLoopOutcome::Proceed(acts) => acts,
+            AntiLoopOutcome::NeedsStrategize => return Ok(CortexState::Strategize),
+            AntiLoopOutcome::StuckNodeFailed { belief, .. } => {
+                return Ok(CortexState::Fail { belief });
+            }
+        };
+
+        // NEXUS_FIX_LEDGER_BYPASS: next unread chunk is deterministic pagination; skip the critic.
+        // Applies to both read_only and mutation contracts: a chunk read at the coverage
+        // gap start is deterministic pagination in either case. Without this, mutation
+        // missions call the critic 3-4x per file just to say "yes, read the next chunk".
+        if actions.len() == 1 {
+            if let Some((gap_start, _)) =
+                session.coverage.largest_interior_gap().or_else(|| session.coverage.largest_gap())
+            {
+                let is_next_chunk = matches!(
+                    &actions[0],
+                    AgentAction::ReadFileChunk { _thought_process: None, start_line, .. }
+                        if (*start_line as u64) == (gap_start as u64)
+                );
+                // conformance_guard: in repair mode, skip anti-redundant-read veto so
+                // the strategist can re-read source to understand APIs
+                let stripped_ev =
+                    crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence);
+                if stripped_ev.contains("CORTEX SURGICAL REPAIR")
+                    || stripped_ev.contains("Pytest conformance failed")
+                {
+                    // In surgical repair mode, allow re-reading source files
+                    // to understand APIs for test fixes
+                } else if stripped_ev.contains("[WRITE_CONFORMANCE_FAILED]") {
+                    self.log("\x1b[1;33m>> [CRITIC FORCED] Previous write failed conformance; LLM critic review required.\x1b[0m".to_string());
+                    // fall through to LLM critic
+                } else if is_next_chunk {
+                    self.log(
+                        "\x1b[1;36m>> [CRITIC BYPASS] Ledger-authoritative pagination; critic skipped.\x1b[0m"
+                            .to_string(),
+                    );
+                    session.last_critic_rejected_actions = None;
+                    return Ok(CortexState::Execute { actions, proposal, belief });
+                }
+            }
+        }
+
+        // REPORT_GROUNDING_GATE (deterministic)
+        if let Some(state) =
+            self.report_grounding_gate(session, &actions, mission)
+        {
+            return Ok(state);
+        }
+
+        // REPORT_CONTENT_CONSISTENCY_GATE (extracted)
+        if let Some(state) = self.report_content_consistency_gate(session, &actions) {
+            return Ok(state);
+        }
+
+        // FORBIDDEN REMOVAL GATE (deterministic extraction)
+        if let Some(state) = self.forbidden_removal_gate(session, &actions) {
+            return Ok(state);
+        }
+
+        // PATH GROUNDING GATE (deterministic extraction)
+        if let Some(state) = self.path_grounding_gate(session, &actions) {
+            return Ok(state);
+        }
+
+        // SEMANTIC SUPPORT GATE (extracted async helper)
+        if let Some(state) = self.semantic_support_gate(session, &actions).await {
+            return Ok(state);
+        }
+
+        // REQUIRED-COMMAND BYPASS: the exact command the directive requires is
+        // mission-authoritative. Once every other condition is met (e.g. the patch
+        // landed) the LLM critic has nothing left to judge, and it has been observed
+        // vetoing this command on a stale reading of the evidence. The repeat-veto
+        // latch then makes the identical (correct) proposal unrecoverable.
+        if actions.len() == 1
+            && is_required_verification_command(
+                &session.contract.conditions,
+                &session.local_evidence,
+                &actions[0],
+            )
+        {
+            self.log(
+                "\x1b[1;36m>> [CRITIC BYPASS] Contract-required command with all other conditions met; LLM critic skipped.\x1b[0m"
                     .to_string(),
             );
             session.last_critic_rejected_actions = None;
             return Ok(CortexState::Execute { actions, proposal, belief });
         }
 
-        // POST-FAILURE SOURCE/TEST REPAIR BYPASS: once a non-report source or
-        // test file was written/patched and a subsequent verification run or
-        // write conformance check failed, blocking follow-up edits via the LLM
-        // critic deadlocks the repair cycle (the critic routinely confuses the
-        // new repair proposal with the older failing file in evidence).
-        // Anti-loop and AST/patch guards already ran above; execute so
-        // verification can re-run against the updated file.
-        if !session.contract.read_only && !actions.is_empty() {
-            let post_failure_repair = actions.iter().all(|a| match a {
-                AgentAction::WriteFile { _thought_process: None, path, .. }
-                | AgentAction::ReplaceLines { _thought_process: None, path, .. }
-                | AgentAction::PatchFunction { _thought_process: None, path, .. }
-                | AgentAction::DiffPatch { _thought_process: None, path, .. } => {
-                    !crate::cortical::halt_claims::is_report_artifact(path)
-                        && post_failure_code_repair_pending(&session.local_evidence, path)
-                }
-                _ => false,
-            });
-            if post_failure_repair {
-                self.log(
-                    "\x1b[1;36m>> [CRITIC BYPASS] Post-failure source/test repair; LLM critic skipped.\x1b[0m"
-                        .to_string(),
-                );
-                session.last_critic_rejected_actions = None;
-                return Ok(CortexState::Execute { actions, proposal, belief });
-            }
-        }
-
-        // POST-FAILURE CONFORMANCE DIAGNOSTIC INSPECTION BYPASS:
-        // When a write conformance check (e.g. pytest) failed and the strategist
-        // inspects an unread defining module or searches code before repairing
-        // the deliverable, allow the non-destructive inspection deterministically
-        // instead of letting the LLM critic veto it into a repeat-veto loop.
-        if !session.contract.read_only
-            && actions.len() == 1
-            && (super::strategize::unresolved_pytest_conformance_needs_inspection(
-                &session.local_evidence,
-            ) || super::strategize::unresolved_pytest_conformance_failure(
-                &session.local_evidence,
-            ))
-        {
-            fn tail_has_slice_without_mutation(tail: &str, path: &str) -> bool {
-                let norm = path.trim_start_matches("./");
-                let needle = format!("[CONFORMANCE_FILE_SLICE] {}", norm);
-                let alt_needle = format!("[CONFORMANCE_FILE_SLICE] ./{}", norm);
-                tail.rfind(&needle).or_else(|| tail.rfind(&alt_needle)).is_some_and(|spos| {
-                    let after_slice = &tail[spos..];
-                    !after_slice.contains("[REPLACE_LINES_OK]")
-                        && !after_slice.contains("[DIFF_PATCH_OK]")
-                        && !after_slice.contains("[PATCH_FUNCTION_OK]")
-                })
-            }
-
-            let post_pytest_diagnostic = match &actions[0] {
-                AgentAction::ReadFile { _thought_process: None, path, .. } => {
-                    let cleaned =
-                        super::strategize::strip_read_bodies_for_markers(&session.local_evidence);
-                    let latest_fail_tail =
-                        cleaned.rfind("[WRITE_CONFORMANCE_FAILED]").map(|pos| &cleaned[pos..]);
-                    let slice_covers_path = latest_fail_tail
-                        .is_some_and(|tail| tail_has_slice_without_mutation(tail, path));
-                    // After a successful mutation since the latest conformance failure (or overall
-                    // outside conformance recovery), line numbers in evidence are stale — allow re-read.
-                    let scope = latest_fail_tail.unwrap_or(cleaned.as_str());
-                    let mutation_succeeded = scope.contains("[REPLACE_LINES_OK]")
-                        || scope.contains("[DIFF_PATCH_OK]")
-                        || scope.contains("[PATCH_FUNCTION_OK]")
-                        || scope.contains("[CONFORMANCE_EDIT_NOTE]");
-                    std::path::Path::new(path).exists()
-                        && !slice_covers_path
-                        && (!has_physical_read_in_own_evidence(&session.local_evidence, path)
-                            || mutation_succeeded)
-                }
-                AgentAction::ReadFileChunk { _thought_process: None, path, start_line, .. } => {
-                    let cleaned =
-                        super::strategize::strip_read_bodies_for_markers(&session.local_evidence);
-                    let latest_fail_tail =
-                        cleaned.rfind("[WRITE_CONFORMANCE_FAILED]").map(|pos| &cleaned[pos..]);
-                    let slice_covers_path = latest_fail_tail
-                        .is_some_and(|tail| tail_has_slice_without_mutation(tail, path));
-                    let norm = path.trim_start_matches("./");
-                    let unread_since_conformance_fail = latest_fail_tail.is_some_and(|tail| {
-                        !tail.contains(&format!("[READ_OK] {}", path))
-                            && !tail.contains(&format!("[READ_OK] {}", norm))
-                            && !tail.contains(&format!("[READ_CHUNK_OK] File: {}", path))
-                            && !tail.contains(&format!("[READ_CHUNK_OK] File: {}", norm))
-                            && !slice_covers_path
-                    });
-                    let is_diagnostic_chunk_in_repair =
-                        super::strategize::unresolved_pytest_conformance_failure(
-                            &session.local_evidence,
-                        ) && latest_fail_tail.is_some_and(|tail| {
-                            tail.contains(norm)
-                                && !tail.contains(&format!(
-                                    "[READ_CHUNK_OK] File: {} | Lines {}-",
-                                    path, start_line
-                                ))
-                                && !tail.contains(&format!(
-                                    "[READ_CHUNK_OK] File: {} | Lines {}-",
-                                    norm, start_line
-                                ))
-                                && tail.matches("[READ_CHUNK_OK]").count() < 3
-                        });
-                    std::path::Path::new(path).exists()
-                        && !slice_covers_path
-                        && (!has_physical_read_in_own_evidence(&session.local_evidence, path)
-                            || unread_since_conformance_fail
-                            || is_diagnostic_chunk_in_repair)
-                }
-                AgentAction::SearchCode { _thought_process: None, path, .. } => {
-                    std::path::Path::new(path).exists()
+        if !session.contract.read_only && actions.len() == 1 {
+            let unread_local_file = match actions.first() {
+                Some(AgentAction::ReadFile { path, .. })
+                | Some(AgentAction::ReadFileChunk { path, .. }) => {
+                    let p = path.trim();
+                    std::path::Path::new(p).is_file()
+                        && !has_physical_read_in_own_evidence(&session.local_evidence, p)
                 }
                 _ => false,
             };
-            if post_pytest_diagnostic {
+            if unread_local_file {
                 self.log(
-                    "\x1b[1;36m>> [CRITIC BYPASS] Post-failure conformance diagnostic inspection; LLM critic skipped.\x1b[0m"
-                        .to_string(),
+                    concat!(
+                        "\x1b[1;36m>> [CRITIC BYPASS] Unread local",
+                        " diagnostic read; critic skipped.\x1b[0m",
+                    )
+                    .to_string(),
                 );
                 session.last_critic_rejected_actions = None;
                 return Ok(CortexState::Execute { actions, proposal, belief });
             }
         }
-        if is_write_phase_citation_lookup(session, &actions) {
+
+        if actions.len() == 1 && matches!(actions.first(), Some(AgentAction::Halt { .. })) {
+            let tg = crate::cortical::terminal_gate::TerminalGate::evaluate(session, 1.0);
+            if let Some(msg) = tg.should_bypass_halt_critic(session) {
+                self.log(msg.to_string());
+                session.last_critic_rejected_actions = None;
+                return Ok(CortexState::Execute { actions, proposal, belief });
+            }
+        }
+
+        // HALT PRE-GATE (read-only audits): the LLM critic is not authoritative on
+        // halt reports (it has approved garbage and vetoed good reports from stale
+        // evidence text). Symbols, substance and cited line ranges are checked
+        // against the physical read ledger instead.
+        let halt_check = match actions.first() {
+            Some(AgentAction::Halt { reasoning, .. }) => {
+                Some(crate::cortical::halt_claims::halt_defects_for_objective(
+                    reasoning, &session.local_evidence, &session.contract.objective
+                ))
+            }
+            _ => None,
+        };
+        if Self::halt_pre_gate_eligible(
+            session.contract.read_only,
+            session.contract.required_artifact_paths.is_empty(),
+            actions.len(),
+        ) {
+            if let Some(defects) = halt_check {
+                let mut defects = Self::halt_deterministic_defects(
+                    session, &actions, defects,
+                );
+                // Tier 2 semantic support check for the Halt reasoning field.
+                // Avoid an embedding request when deterministic checks already
+                // require the report to be rewritten.
+                if Self::should_run_halt_semantic_support(&defects) {
+                    if let Some(AgentAction::Halt { reasoning, .. }) = actions.first() {
+                        let semantic_defects =
+                            crate::cortical::semantic_support::semantic_support_defects(
+                                reasoning,
+                                &session.local_evidence,
+                            )
+                            .await;
+                        defects.extend(semantic_defects);
+                    }
+                }
+
+                if defects.is_empty() {
+                    self.log("\x1b[1;36m>> [CRITIC BYPASS] Halt report passed deterministic symbol, substance and line-range checks; LLM critic skipped.\x1b[0m".to_string());
+                    session.last_critic_rejected_actions = None;
+                    return Ok(CortexState::Execute { actions, proposal, belief });
+                }
+                self.log(Self::format_halt_rejection_log(&defects));
+                session.local_evidence.push_str(
+                    &Self::format_halt_rejection_evidence(&defects)
+                );
+                // HALT PRE-GATE HINT: name the specific corrective action per
+                // defect class. Without this, the Cortex re-proposes the same
+                // malformed report for many turns, burning budget without
+                // acquiring the evidence it needs.
+                {
+                    let hint = Self::halt_pre_gate_hint(&defects);
+                    if !hint.is_empty() {
+                        session.local_evidence.push_str(hint);
+                    }
+                }
+                return Ok(CortexState::Strategize);
+            }
+        }
+
+        // DETERMINISTIC GAP CONTINUATION: a chunk read that starts at the ledger's
+        // first unread line of the tracked path is never vetoed by the LLM critic
+        // or the repeat-veto latch. It can only add coverage, and it is bounded
+        // by the file's line count.
+        let is_gap_continuation = Self::is_gap_continuation(session, &actions);
+        if is_gap_continuation {
             self.log(
-                "\x1b[1;36m>> [CRITIC BYPASS] Write-phase citation lookup; LLM critic skipped.\x1b[0m"
+                "\x1b[1;36m>> [CRITIC BYPASS] Ledger gap continuation; LLM critic and repeat latch skipped.\x1b[0m"
                     .to_string(),
             );
+            session.last_critic_rejected_actions = None;
+            return Ok(CortexState::Execute { actions, proposal, belief });
+        }
+
+        // HARD CRITIC BOUNDARY:
+        // A critic veto applies to the exact structured action batch that
+        // the critic actually evaluated. Historical [CRITIC_VETO] text in
+        // local_evidence is feedback, not a timeless control latch.
+        //
+        // Compare only after anti-loop filtering because `actions` here is
+        // the exact batch that would otherwise cross the critic boundary.
+        // action_key() is the canonical action identity, including the
+        // PatchFunction new_body where applicable.
+        let current_action_keys =
+            actions.iter().map(crate::cortical::action_identity::action_key).collect::<Vec<_>>();
+
+        if let Some(state) = self.repeat_veto_gate(session, &current_action_keys) {
+            return Ok(state);
+        }
+
+        if let Some(state) = self.patch_payload_gate(session, &actions) {
+            return Ok(state);
+        }
+
+        let (mutation_veto, patch_mutation_verified) = self
+            .patch_mutation_fact_check(session, &mut actions, current_action_keys)
+            .await;
+        if let Some(state) = mutation_veto {
+            return Ok(state);
+        }
+
+        if let Some(message) = critic_bypass::deterministic_bypass(session, &actions) {
+            self.log(message.to_string());
             session.last_critic_rejected_actions = None;
             return Ok(CortexState::Execute { actions, proposal, belief });
         }
@@ -1525,156 +1710,7 @@ impl CorticalLoop {
         self.log("\x1b[31m>> [RED TEAM] Criticizing proposal...\x1b[0m".to_string());
         session.budget.record_call();
 
-        // NEXUS_FIX_LEDGER_NOTE: deterministic read ledger as authoritative fact for the critic
-        let condensed_evidence = condense_critic_evidence(&session.local_evidence);
-        let critic_evidence = match session
-            .coverage
-            .largest_interior_gap()
-            .or_else(|| session.coverage.largest_gap())
-        {
-            Some((gap_s, gap_e)) => format!(
-                "{}\n\n[COVERAGE LEDGER - AUTHORITATIVE] Deterministic read ledger: unread range {}-{} of {} (coverage {:.1}%). A read_file_chunk starting at line {} is the correct next step and MUST NOT be vetoed as skipping lines.",
-                condensed_evidence,
-                gap_s,
-                gap_e,
-                session.coverage.total_lines().unwrap_or(0),
-                session.coverage.coverage_pct(),
-                gap_s
-            ),
-            None => match session.coverage.total_lines() {
-                Some(total) => format!(
-                    "[COVERAGE LEDGER - AUTHORITATIVE] 100% of {} lines have been read; no unread range exists. Do NOT veto for unread lines.\n{}\n[COVERAGE LEDGER - AUTHORITATIVE] 100% of {} lines read.",
-                    total, condensed_evidence, total
-                ),
-                None => condensed_evidence.clone(),
-            },
-        };
-        // NEXUS_FIX_PATH_FACTS: filesystem ground truth for read-path vetoes
-        let path_facts: String = actions
-            .iter()
-            .filter_map(|a| match a {
-                AgentAction::ReadFile { _thought_process: None, path, .. }
-                | AgentAction::ReadFileChunk { _thought_process: None, path, .. } => Some(format!(
-                    "\n[FILESYSTEM FACT - AUTHORITATIVE] `{}` {} in the workspace.{}",
-                    path,
-                    if std::path::Path::new(path).is_dir() {
-                        "EXISTS as a DIRECTORY (read_file on a directory is VALID: it returns a sorted listing of its entries; do NOT veto it for not being a file)"
-                    } else if std::path::Path::new(path).exists() {
-                        "EXISTS"
-                    } else {
-                        "does NOT exist"
-                    },
-                    if !has_physical_read_in_own_evidence(&session.local_evidence, path) {
-                        " This path has NOT been physically read in this node's evidence yet; do NOT veto under [ANTI-REDUNDANT-READ]."
-                    } else {
-                        ""
-                    }
-                )),
-                _ => None,
-            })
-            .collect();
-        let critic_evidence = format!("{}{}", critic_evidence, path_facts);
-        let conformance_fact = if super::strategize::unresolved_pytest_conformance_failure(
-            &session.local_evidence,
-        ) {
-            "\n[CONFORMANCE FACT - AUTHORITATIVE] Any prior [WRITE_OK] is INVALIDATED by an unresolved [WRITE_CONFORMANCE_FAILED] (pytest failed). The deliverable is NOT complete. Do NOT claim the mission is accomplished per [WRITE_OK], and do NOT veto diagnostic read_file_chunk/search_code calls needed to locate failing test lines or inspect imported modules under [ANTI-REDUNDANT-READ]."
-        } else {
-            ""
-        };
-        let diff_fact: String = actions
-            .iter()
-            .filter_map(|a| match a {
-                AgentAction::WriteFile { path, content, .. }
-                    if crate::cortical::halt_claims::is_report_artifact(path)
-                        && content.to_ascii_lowercase().contains("```diff")
-                        && super::write_gate::deliverable_contract_defects(
-                            &session.contract.objective,
-                            content,
-                        )
-                        .is_empty() =>
-                {
-                    Some(format!(
-                        concat!(
-                            "\n[DIFF FORMAT FACT - AUTHORITATIVE] ",
-                            "Deterministic write_gate ALREADY parsed ",
-                            "the fenced ```diff block in `{}` and ",
-                            "verified valid `---`/`+++` headers, `@@` ",
-                            "hunk markers, and matching line counts ",
-                            "(JSON escapes newlines as `\\n`). Do NOT ",
-                            "veto for missing diff headers or `@@` ",
-                            "markers.\n"
-                        ),
-                        path
-                    ))
-                }
-                _ => None,
-            })
-            .collect();
-        let critic_evidence = format!(
-            "{}{}{}{}",
-            critic_evidence,
-            contract_facts(&session.contract.conditions, &session.local_evidence),
-            conformance_fact,
-            diff_fact
-        );
-        // For write_file proposals, the proposal supersedes any prior version
-        // of the same path still visible in local_evidence. Without this note,
-        // the LLM critic compares the new content against the stale content
-        // captured by an earlier [READ_OK] / earlier write and vetoes the
-        // correction as a mismatch. The note is emitted unconditionally for
-        // write_file actions; when no prior version exists the phrase "any
-        // previous content" is vacuously satisfied and the note is harmless.
-        let supersession_note: String = actions
-            .iter()
-            .filter_map(|a| {
-                let (kind, path) = match a {
-                    AgentAction::WriteFile { path, .. } => ("write_file", path),
-                    AgentAction::ReplaceLines { path, .. } => ("replace_lines", path),
-                    AgentAction::PatchFunction { path, .. } => ("patch_function", path),
-                    AgentAction::DiffPatch { path, .. } => ("diff_patch", path),
-                    _ => return None,
-                };
-                Some(format!(
-                    "\n[CRITIC PROPOSAL AUTHORITY - {}] The proposed {} \
-                     REPLACES/UPDATES any previous content of this path visible in \
-                     evidence — it is a NEW edit NOT yet applied to disk. Judge the \
-                     PROPOSAL CONTENT against SOURCE-CODE evidence (READ_OK, CMD_OK, \
-                     SEARCH_CODE_OK). Do NOT reject it using prior [HALT_REJECTED], [PRIOR_CONFORMANCE_FAILED], [WRITE_CONFORMANCE_FAILED], [WRITE_TRUNCATION], or [CRITIC_VETO] claims that quoted an older draft.\n",
-                    path, kind
-                ))
-            })
-            .collect();
-        let critic_evidence = format!("{}{}", critic_evidence, supersession_note);
-        let citation_note = concat!(
-            "\n[CRITIC ACTION IDENTITY] The PROPOSED ACTION is the JSON object below. Judge its `type` field. The `reasoning` field is narrative — it may describe a prior action, a next action, or current rationale; do NOT infer type from reasoning. A `read_file` whose reasoning starts \"Write the report…\" is a read_file, not a write_file.\n",
-            "\n[CRITIC CITATION DISCIPLINE] ",
-            "Assert line numbers or symbol spans ONLY when those exact numbers ",
-            "are visible in one of: (a) a READ_OK / READ_CHUNK_OK body in evidence; ",
-            "(b) a SEARCH_CODE_OK / SEARCH_CHECKED_OK match list naming the file and line; ",
-            "or (c) a [CMD_OK] stdout block from a `grep -n` or `rg -n` command that names the file and line. ",
-            "READ_OK and READ_CHUNK_OK bodies carry a line-range header but do NOT number ",
-            "individual body lines, so a `grep -n` block in [CMD_OK] IS the authoritative ",
-            "source for source-file line numbers and its output IS valid pairing evidence. ",
-            "Do NOT reject a citation whose line number appears in a [CMD_OK] `grep -n` block; ",
-            "that is the only way to obtain a line number from an unnumbered READ_OK body. ",
-            "If a span is not visible in any of those sources, say unverified. Do NOT invent lines N-M ",
-            "and do NOT hand the strategist a full replacement report filled with ",
-            "guessed line ranges. Demand re-derivation from the traced source body.\n",
-        );
-        let typed_ledger = if session.typed_evidence.is_empty() {
-            String::new()
-        } else {
-            let lines: Vec<String> = session
-                .typed_evidence
-                .iter()
-                .rev()
-                .take(12)
-                .rev()
-                .map(|r| r.render_ledger_line())
-                .collect();
-            format!("\n[TYPED EVIDENCE LEDGER]\n{}\n", lines.join("\n"))
-        };
-        let critic_evidence = format!("{}{}{}", critic_evidence, citation_note, typed_ledger);
+        let critic_evidence = build_critic_evidence(session, &actions);
         match EpistemicEngine::criticize_proposal(
             &self.client,
             &self.api_key,
@@ -1735,189 +1771,42 @@ impl CorticalLoop {
                     ));
                     return Ok(CortexState::Strategize);
                 }
-                let critic_claims_noop = critic_text.contains("no-op")
-                    || critic_text.contains("no op")
-                    || critic_text.contains("noop")
-                    || critic_text.contains("identical")
-                    || critic_text.contains("unchanged")
-                    || critic_text.contains("same implementation");
-
-                // A search_code action is not a read_file action, even if
-                // the same file was previously read. The critic's
-                // anti-redundant-READ rule is written for read_file and
-                // must not be applied to a search: a mandatory
-                // SEARCH_CODE_OK criterion requires a physical
-                // search_code execution, and the file being already
-                // read does not satisfy that criterion. Confirmed root
-                // cause of the audit mission's turn-14 abort, where the
-                // critic hallucinated a search_code proposal as a
-                // read_file and vetoed it as redundant.
-                let action_is_search = matches!(
-                    actions.first(),
-                    Some(AgentAction::SearchCode { _thought_process: None, .. })
+                let (
+                    critic_claims_noop,
+                    action_is_search,
+                    strategy_is_search,
+                    critic_veto_is_redundancy,
+                    unread_read_target,
+                    action_is_write,
+                    strategy_is_write,
+                    critic_veto_is_pre_recon,
+                    diagnostic_repair_read,
+                ) = critic_override_signals(
+                    session,
+                    &actions,
+                    &h_content,
+                    &critic_text,
                 );
-                let strategy_is_search = h_content.starts_with("search_code:");
-                let critic_veto_is_redundancy = critic_text.contains("redundant")
-                    || critic_text.contains("anti-redundant")
-                    || critic_text.contains("already read")
-                    || critic_text.contains("already been read")
-                    || critic_text.contains("already contains")
-                    || critic_text.contains("already exists")
-                    || critic_text.contains("already available")
-                    || critic_text.contains("unnecessary")
-                    || critic_text.contains("won't advance")
-                    || critic_text.contains("wrong action")
-                    || critic_text.contains("not reading")
-                    || critic_text.contains("re-reading")
-                    || critic_text.contains("proceed immediately to writing")
-                    || critic_text.contains("proceed immediately to patching");
 
-                let unread_read_target = match actions.first() {
-                    Some(
-                        AgentAction::ReadFile { _thought_process: None, path, .. }
-                        | AgentAction::ReadFileChunk { _thought_process: None, path, .. },
-                    ) => !has_physical_read_in_own_evidence(&session.local_evidence, path),
-                    Some(AgentAction::ExecuteCommand {
-                        _thought_process: None, command, ..
-                    }) => readonly_cat_target(command).is_some_and(|cat_path| {
-                        !has_physical_read_in_own_evidence(&session.local_evidence, &cat_path)
-                    }),
-                    _ => false,
-                };
-
-                let action_is_write = matches!(
-                    actions.first(),
-                    Some(AgentAction::WriteFile { _thought_process: None, .. })
-                );
-                let strategy_is_write = h_content.starts_with("write_file:");
-                let critic_veto_is_pre_recon = is_pre_recon_override(&critic_text);
-
-                let diagnostic_repair_read =
-                    super::strategize::unresolved_pytest_conformance_failure(
-                        &session.local_evidence,
-                    ) && match actions.first() {
-                        Some(AgentAction::ReadFileChunk {
-                            _thought_process: None,
-                            path,
-                            start_line,
-                            ..
-                        }) => {
-                            let cleaned = super::strategize::strip_read_bodies_for_markers(
-                                &session.local_evidence,
-                            );
-                            cleaned.rfind("[WRITE_CONFORMANCE_FAILED]").is_none_or(|pos| {
-                                let tail = &cleaned[pos..];
-                                !tail.contains(&format!(
-                                    "[READ_CHUNK_OK] File: {} | Lines {}-",
-                                    path, start_line
-                                ))
-                            })
-                        }
-                        Some(AgentAction::SearchCode { _thought_process: None, .. }) => true,
-                        _ => false,
-                    };
-
-                if critic.confidence_modifier <= -0.25
-                    && (unread_read_target || diagnostic_repair_read)
-                    && critic_veto_is_redundancy
-                {
-                    self.log(
-                        "\x1b[1;36m>> [CRITIC FACT OVERRIDE] read action preserved; target path has not been physically read in this node's evidence.\x1b[0m"
-                            .to_string(),
-                    );
-                    session.local_evidence.push_str(
-                        "[CRITIC_FACT_OVERRIDE] read preserved; target path has not been physically read in this node's local evidence.\n",
-                    );
-                    crate::journal::append_critic_event(
-                        "critic_override:unread_read",
-                        &h_content.to_string(),
-                        &actions
-                            .first()
-                            .map(|a| {
-                                format!("{:?}", crate::cortical::action_identity::action_key(a))
-                            })
-                            .unwrap_or_default(),
-                        critic.confidence_modifier,
-                        &critic.critique,
-                    );
-                    session.last_critic_rejected_actions = None;
-                    Ok(CortexState::Execute { actions, proposal, belief })
-                } else if critic.confidence_modifier <= -0.25
-                    && action_is_search
-                    && strategy_is_search
-                    && critic_veto_is_redundancy
-                {
-                    self.log(
-                        "\x1b[1;36m>> [CRITIC FACT OVERRIDE] search_code action preserved despite anti-redundant-READ veto; a search is a distinct operation from a file read.\x1b[0m"
-                            .to_string(),
-                    );
-                    session.local_evidence.push_str(
-                        "[CRITIC_FACT_OVERRIDE] search_code preserved; anti-redundant-READ rule does not apply to search actions.\n",
-                    );
-                    crate::journal::append_critic_event(
-                        "critic_override:search_code",
-                        &h_content.to_string(),
-                        &actions
-                            .first()
-                            .map(|a| {
-                                format!("{:?}", crate::cortical::action_identity::action_key(a))
-                            })
-                            .unwrap_or_default(),
-                        critic.confidence_modifier,
-                        &critic.critique,
-                    );
-                    session.last_critic_rejected_actions = None;
-                    Ok(CortexState::Execute { actions, proposal, belief })
-                } else if critic.confidence_modifier <= -0.25
-                    && action_is_write
-                    && strategy_is_write
-                    && critic_veto_is_pre_recon
-                {
-                    self.log(
-                        "\x1b[1;36m>> [CRITIC FACT OVERRIDE] write_file preserved; active strategy is authoritative and context is self-contained.\x1b[0m"
-                            .to_string(),
-                    );
-                    session.local_evidence.push_str(
-                        "[CRITIC_FACT_OVERRIDE] write_file action preserved against pre-recon veto; active strategy is authoritative.\n",
-                    );
-                    crate::journal::append_critic_event(
-                        "critic_override:write_file",
-                        &h_content.to_string(),
-                        &actions
-                            .first()
-                            .map(|a| {
-                                format!("{:?}", crate::cortical::action_identity::action_key(a))
-                            })
-                            .unwrap_or_default(),
-                        critic.confidence_modifier,
-                        &critic.critique,
-                    );
-                    session.last_critic_rejected_actions = None;
-                    Ok(CortexState::Execute { actions, proposal, belief })
-                } else if critic.confidence_modifier <= -0.25
-                    && patch_mutation_verified
-                    && critic_claims_noop
-                {
-                    self.log(
-                        "\x1b[1;36m>> [CRITIC FACT OVERRIDE] Deterministic AST validation proves the patch is a real source mutation; ignoring the critic's no-op veto.\x1b[0m"
-                            .to_string(),
-                    );
-                    session.local_evidence.push_str(
-                        "[CRITIC_FACT_OVERRIDE] PATCH_FUNCTION mutation verified by ReplaceFunctionBody; critic no-op classification rejected.\n",
-                    );
-                    crate::journal::append_critic_event(
-                        "critic_override:ast_noop",
-                        &h_content.to_string(),
-                        &actions
-                            .first()
-                            .map(|a| {
-                                format!("{:?}", crate::cortical::action_identity::action_key(a))
-                            })
-                            .unwrap_or_default(),
-                        critic.confidence_modifier,
-                        &critic.critique,
-                    );
-                    session.last_critic_rejected_actions = None;
+                if self.apply_critic_fact_override(
+                    session,
+                    &actions,
+                    &h_content,
+                    critic.confidence_modifier,
+                    &critic.critique,
+                    (
+                        critic_claims_noop,
+                        action_is_search,
+                        strategy_is_search,
+                        critic_veto_is_redundancy,
+                        unread_read_target,
+                        action_is_write,
+                        strategy_is_write,
+                        critic_veto_is_pre_recon,
+                        diagnostic_repair_read,
+                    ),
+                    patch_mutation_verified,
+                ) {
                     Ok(CortexState::Execute { actions, proposal, belief })
                 } else if (critic.approved
                     && critic.confidence_modifier > -0.25
@@ -1988,6 +1877,163 @@ impl CorticalLoop {
             }
         }
     }
+}
+
+fn build_critic_evidence(
+    session: &EpistemicSession,
+    actions: &[AgentAction],
+) -> String {
+    // NEXUS_FIX_LEDGER_NOTE: deterministic read ledger as authoritative fact for the critic
+    let condensed_evidence = condense_critic_evidence(&session.local_evidence);
+    let critic_evidence = match session
+        .coverage
+        .largest_interior_gap()
+        .or_else(|| session.coverage.largest_gap())
+    {
+        Some((gap_s, gap_e)) => format!(
+            "{}\n\n[COVERAGE LEDGER - AUTHORITATIVE] Deterministic read ledger: unread range {}-{} of {} (coverage {:.1}%). A read_file_chunk starting at line {} is the correct next step and MUST NOT be vetoed as skipping lines.",
+            condensed_evidence,
+            gap_s,
+            gap_e,
+            session.coverage.total_lines().unwrap_or(0),
+            session.coverage.coverage_pct(),
+            gap_s
+        ),
+        None => match session.coverage.total_lines() {
+            Some(total) => format!(
+                "[COVERAGE LEDGER - AUTHORITATIVE] 100% of {} lines have been read; no unread range exists. Do NOT veto for unread lines.\n{}\n[COVERAGE LEDGER - AUTHORITATIVE] 100% of {} lines read.",
+                total, condensed_evidence, total
+            ),
+            None => condensed_evidence.clone(),
+        },
+    };
+    // NEXUS_FIX_PATH_FACTS: filesystem ground truth for read-path vetoes
+    let path_facts: String = actions
+        .iter()
+        .filter_map(|a| match a {
+            AgentAction::ReadFile { _thought_process: None, path, .. }
+            | AgentAction::ReadFileChunk { _thought_process: None, path, .. } => Some(format!(
+                "\n[FILESYSTEM FACT - AUTHORITATIVE] `{}` {} in the workspace.{}",
+                path,
+                if std::path::Path::new(path).is_dir() {
+                    "EXISTS as a DIRECTORY (read_file on a directory is VALID: it returns a sorted listing of its entries; do NOT veto it for not being a file)"
+                } else if std::path::Path::new(path).exists() {
+                    "EXISTS"
+                } else {
+                    "does NOT exist"
+                },
+                if !has_physical_read_in_own_evidence(&session.local_evidence, path) {
+                    " This path has NOT been physically read in this node's evidence yet; do NOT veto under [ANTI-REDUNDANT-READ]."
+                } else {
+                    ""
+                }
+            )),
+            _ => None,
+        })
+        .collect();
+    let critic_evidence = format!("{}{}", critic_evidence, path_facts);
+    let conformance_fact = if super::strategize::unresolved_pytest_conformance_failure(
+        &session.local_evidence,
+    ) {
+        "\n[CONFORMANCE FACT - AUTHORITATIVE] Any prior [WRITE_OK] is INVALIDATED by an unresolved [WRITE_CONFORMANCE_FAILED] (pytest failed). The deliverable is NOT complete. Do NOT claim the mission is accomplished per [WRITE_OK], and do NOT veto diagnostic read_file_chunk/search_code calls needed to locate failing test lines or inspect imported modules under [ANTI-REDUNDANT-READ]."
+    } else {
+        ""
+    };
+    let diff_fact: String = actions
+        .iter()
+        .filter_map(|a| match a {
+            AgentAction::WriteFile { path, content, .. }
+                if crate::cortical::halt_claims::is_report_artifact(path)
+                    && content.to_ascii_lowercase().contains("```diff")
+                    && super::write_gate::deliverable_contract_defects(
+                        &session.contract.objective,
+                        content,
+                    )
+                    .is_empty() =>
+            {
+                Some(format!(
+                    concat!(
+                        "\n[DIFF FORMAT FACT - AUTHORITATIVE] ",
+                        "Deterministic write_gate ALREADY parsed ",
+                        "the fenced ```diff block in `{}` and ",
+                        "verified valid `---`/`+++` headers, `@@` ",
+                        "hunk markers, and matching line counts ",
+                        "(JSON escapes newlines as `\\n`). Do NOT ",
+                        "veto for missing diff headers or `@@` ",
+                        "markers.\n"
+                    ),
+                    path
+                ))
+            }
+            _ => None,
+        })
+        .collect();
+    let critic_evidence = format!(
+        "{}{}{}{}",
+        critic_evidence,
+        contract_facts(&session.contract.conditions, &session.local_evidence),
+        conformance_fact,
+        diff_fact
+    );
+    // For write_file proposals, the proposal supersedes any prior version
+    // of the same path still visible in local_evidence. Without this note,
+    // the LLM critic compares the new content against the stale content
+    // captured by an earlier [READ_OK] / earlier write and vetoes the
+    // correction as a mismatch. The note is emitted unconditionally for
+    // write_file actions; when no prior version exists the phrase "any
+    // previous content" is vacuously satisfied and the note is harmless.
+    let supersession_note: String = actions
+        .iter()
+        .filter_map(|a| {
+            let (kind, path) = match a {
+                AgentAction::WriteFile { path, .. } => ("write_file", path),
+                AgentAction::ReplaceLines { path, .. } => ("replace_lines", path),
+                AgentAction::PatchFunction { path, .. } => ("patch_function", path),
+                AgentAction::DiffPatch { path, .. } => ("diff_patch", path),
+                _ => return None,
+            };
+            Some(format!(
+                "\n[CRITIC PROPOSAL AUTHORITY - {}] The proposed {} \
+                 REPLACES/UPDATES any previous content of this path visible in \
+                 evidence — it is a NEW edit NOT yet applied to disk. Judge the \
+                 PROPOSAL CONTENT against SOURCE-CODE evidence (READ_OK, CMD_OK, \
+                 SEARCH_CODE_OK). Do NOT reject it using prior [HALT_REJECTED], [PRIOR_CONFORMANCE_FAILED], [WRITE_CONFORMANCE_FAILED], [WRITE_TRUNCATION], or [CRITIC_VETO] claims that quoted an older draft.\n",
+                path, kind
+            ))
+        })
+        .collect();
+    let critic_evidence = format!("{}{}", critic_evidence, supersession_note);
+    let citation_note = concat!(
+        "\n[CRITIC ACTION IDENTITY] The PROPOSED ACTION is the JSON object below. Judge its `type` field. The `reasoning` field is narrative — it may describe a prior action, a next action, or current rationale; do NOT infer type from reasoning. A `read_file` whose reasoning starts \"Write the report…\" is a read_file, not a write_file.\n",
+        "\n[CRITIC CITATION DISCIPLINE] ",
+        "Assert line numbers or symbol spans ONLY when those exact numbers ",
+        "are visible in one of: (a) a READ_OK / READ_CHUNK_OK body in evidence; ",
+        "(b) a SEARCH_CODE_OK / SEARCH_CHECKED_OK match list naming the file and line; ",
+        "or (c) a [CMD_OK] stdout block from a `grep -n` or `rg -n` command that names the file and line. ",
+        "READ_OK and READ_CHUNK_OK bodies carry a line-range header but do NOT number ",
+        "individual body lines, so a `grep -n` block in [CMD_OK] IS the authoritative ",
+        "source for source-file line numbers and its output IS valid pairing evidence. ",
+        "Do NOT reject a citation whose line number appears in a [CMD_OK] `grep -n` block; ",
+        "that is the only way to obtain a line number from an unnumbered READ_OK body. ",
+        "If a span is not visible in any of those sources, say unverified. Do NOT invent lines N-M ",
+        "and do NOT hand the strategist a full replacement report filled with ",
+        "guessed line ranges. Demand re-derivation from the traced source body.\n",
+    );
+    let typed_ledger = if session.typed_evidence.is_empty() {
+        String::new()
+    } else {
+        let lines: Vec<String> = session
+            .typed_evidence
+            .iter()
+            .rev()
+            .take(12)
+            .rev()
+            .map(|r| r.render_ledger_line())
+            .collect();
+        format!("\n[TYPED EVIDENCE LEDGER]\n{}\n", lines.join("\n"))
+    };
+    let critic_evidence = format!("{}{}{}", critic_evidence, citation_note, typed_ledger);
+    critic_evidence
 }
 
 // Text a patch_function `new_body` must contain for the file's language: the
@@ -3085,4 +3131,105 @@ mod critic_hardening_tests {
         assert!(out.contains("older rejection notice elided"));
         assert!(out.contains("[CRITIC_VETO] newest veto"));
     }
+}
+
+
+fn critic_override_signals(
+    session: &EpistemicSession,
+    actions: &[AgentAction],
+    h_content: &str,
+    critic_text: &str,
+) -> (bool, bool, bool, bool, bool, bool, bool, bool, bool) {
+        let critic_claims_noop = critic_text.contains("no-op")
+            || critic_text.contains("no op")
+            || critic_text.contains("noop")
+            || critic_text.contains("identical")
+            || critic_text.contains("unchanged")
+            || critic_text.contains("same implementation");
+
+        // A search_code action is not a read_file action, even if
+        // the same file was previously read. The critic's
+        // anti-redundant-READ rule is written for read_file and
+        // must not be applied to a search: a mandatory
+        // SEARCH_CODE_OK criterion requires a physical
+        // search_code execution, and the file being already
+        // read does not satisfy that criterion. Confirmed root
+        // cause of the audit mission's turn-14 abort, where the
+        // critic hallucinated a search_code proposal as a
+        // read_file and vetoed it as redundant.
+        let action_is_search = matches!(
+            actions.first(),
+            Some(AgentAction::SearchCode { _thought_process: None, .. })
+        );
+        let strategy_is_search = h_content.starts_with("search_code:");
+        let critic_veto_is_redundancy = critic_text.contains("redundant")
+            || critic_text.contains("anti-redundant")
+            || critic_text.contains("already read")
+            || critic_text.contains("already been read")
+            || critic_text.contains("already contains")
+            || critic_text.contains("already exists")
+            || critic_text.contains("already available")
+            || critic_text.contains("unnecessary")
+            || critic_text.contains("won't advance")
+            || critic_text.contains("wrong action")
+            || critic_text.contains("not reading")
+            || critic_text.contains("re-reading")
+            || critic_text.contains("proceed immediately to writing")
+            || critic_text.contains("proceed immediately to patching");
+
+        let unread_read_target = match actions.first() {
+            Some(
+                AgentAction::ReadFile { _thought_process: None, path, .. }
+                | AgentAction::ReadFileChunk { _thought_process: None, path, .. },
+            ) => !has_physical_read_in_own_evidence(&session.local_evidence, path),
+            Some(AgentAction::ExecuteCommand {
+                _thought_process: None, command, ..
+            }) => readonly_cat_target(command).is_some_and(|cat_path| {
+                !has_physical_read_in_own_evidence(&session.local_evidence, &cat_path)
+            }),
+            _ => false,
+        };
+
+        let action_is_write = matches!(
+            actions.first(),
+            Some(AgentAction::WriteFile { _thought_process: None, .. })
+        );
+        let strategy_is_write = h_content.starts_with("write_file:");
+        let critic_veto_is_pre_recon = is_pre_recon_override(&critic_text);
+
+        let diagnostic_repair_read =
+            super::strategize::unresolved_pytest_conformance_failure(
+                &session.local_evidence,
+            ) && match actions.first() {
+                Some(AgentAction::ReadFileChunk {
+                    _thought_process: None,
+                    path,
+                    start_line,
+                    ..
+                }) => {
+                    let cleaned = super::strategize::strip_read_bodies_for_markers(
+                        &session.local_evidence,
+                    );
+                    cleaned.rfind("[WRITE_CONFORMANCE_FAILED]").is_none_or(|pos| {
+                        let tail = &cleaned[pos..];
+                        !tail.contains(&format!(
+                            "[READ_CHUNK_OK] File: {} | Lines {}-",
+                            path, start_line
+                        ))
+                    })
+                }
+                Some(AgentAction::SearchCode { _thought_process: None, .. }) => true,
+                _ => false,
+            };
+    (
+        critic_claims_noop,
+        action_is_search,
+        strategy_is_search,
+        critic_veto_is_redundancy,
+        unread_read_target,
+        action_is_write,
+        strategy_is_write,
+        critic_veto_is_pre_recon,
+        diagnostic_repair_read,
+    )
 }

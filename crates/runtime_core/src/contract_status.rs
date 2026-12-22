@@ -189,7 +189,7 @@ fn action_would_satisfy(
         // when the contract is `CommandExecutionVerified` — do not
         // duplicate that logic here.
         (A::ExecuteCommand { command, .. }, C::CommandMarkerAcquired) => !is_noop_command(command),
-        (A::ExecuteCommand { .. }, C::ExpectedFailureEvidenced) => true,
+        (A::ExecuteCommand { command, .. }, C::ExpectedFailureEvidenced) => !is_noop_command(command),
 
         // An ExecuteCommand also satisfies typed command conditions. Without
         // this arm, proposal_advances_contract never recognizes a command as
@@ -197,8 +197,10 @@ fn action_would_satisfy(
         // vetoes the very action that would satisfy the condition (Mission 03
         // deadlock: node contract was WritePathAcquired-only; even after
         // adding CommandExecutionVerified, the gate had no arm for it).
-        (A::ExecuteCommand { .. }, C::CommandExecutionVerified { .. })
-        | (A::ExecuteCommand { .. }, C::MathematicalExecutionVerified { .. }) => true,
+        (A::ExecuteCommand { .. }, C::CommandExecutionVerified { command: want }) => {
+            want != UNBINDABLE_EFFECTFUL_COMMAND
+        }
+        (A::ExecuteCommand { .. }, C::MathematicalExecutionVerified { .. }) => true,
 
         _ => false,
     }
@@ -463,5 +465,44 @@ mod r1_contract_advance_tests {
             function_name: None,
         };
         assert!(action_would_satisfy(&patch, &pc));
+    }
+}
+
+
+#[cfg(test)]
+mod placeholder_gate_tests {
+    use super::*;
+    use crate::agent_protocol::AgentAction;
+    use crate::completion_engine::CompletionCondition;
+
+    fn cmd(c: &str) -> AgentAction {
+        AgentAction::ExecuteCommand {
+            command: c.to_string(),
+            _thought_process: None,
+            reasoning: String::new(),
+            confidence: 0.9,
+        }
+    }
+
+    #[test]
+    fn placeholder_contract_is_advanced_by_nothing() {
+        let c = CompletionCondition::CommandExecutionVerified {
+            command: UNBINDABLE_EFFECTFUL_COMMAND.to_string(),
+        };
+        assert!(!action_would_satisfy(&cmd("kubectl config view"), &c));
+        assert!(!action_would_satisfy(&cmd("echo done"), &c));
+    }
+
+    #[test]
+    fn real_required_command_still_advances() {
+        let c = CompletionCondition::CommandExecutionVerified { command: "cargo test".into() };
+        assert!(action_would_satisfy(&cmd("cargo test"), &c));
+    }
+
+    #[test]
+    fn expected_failure_rejects_noop_commands() {
+        let c = CompletionCondition::ExpectedFailureEvidenced;
+        assert!(!action_would_satisfy(&cmd("echo failed"), &c));
+        assert!(action_would_satisfy(&cmd("rustc broken.rs"), &c));
     }
 }
