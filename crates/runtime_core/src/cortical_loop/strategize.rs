@@ -488,515 +488,39 @@ impl CorticalLoop {
         };
         let pending_verify_cmd =
             unmet_verification_command(&session.contract, &session.local_evidence);
-        let mut active_strategy = if let Some(ref reread_path) = stuck_forced_reread_target {
-            let s = format!("read_file:{}", reread_path);
-            self.log(format!(
-                "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m Honoring [STUCK_FORCED_REREAD]; forcing `{}`.",
-                s
-            ));
-            s
-        } else if command_only_objective && !unwritten_targets.is_empty() {
-            self.log(
-                "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m Objective restricts execution to execute_command; forcing `execute_command`."
-                    .to_string(),
-            );
-            "execute_command".to_string()
-        } else if write_phase_ready && pytest_inspect_pending {
-            let target_existing_multiline = unwritten_targets.first().is_some_and(|target| {
-                !target.ends_with(".md")
-                    && !target.ends_with(".txt")
-                    && std::path::Path::new(target.as_str()).is_file()
-                    && std::fs::read_to_string(target.as_str())
-                        .map(|c| c.lines().filter(|l| !l.trim().is_empty()).count() >= 10)
-                        .unwrap_or(false)
-            });
-            if target_existing_multiline
-                && (!requires_structured_deliverable_early
-                    || unwritten_targets.first().is_some_and(|t| t.ends_with(".py")))
-            {
-                let target = &unwritten_targets[0];
-                let cleaned_ev = strip_read_bodies_for_markers(&session.local_evidence);
-                let slice_attached =
-                    cleaned_ev.rfind("[WRITE_CONFORMANCE_FAILED]").is_some_and(|pos| {
-                        session.local_evidence[pos..]
-                            .contains(&format!("[CONFORMANCE_FILE_SLICE] {}", target))
-                    });
-                let latest_fail_needs_unread_inspect =
-                    cleaned_ev.rfind("[WRITE_CONFORMANCE_FAILED]").is_some_and(|pos| {
-                        let tail = &cleaned_ev[pos..];
-                        !recon_ready_for_write
-                            || tail.contains("ModuleNotFoundError:")
-                            || tail.contains("No module named ")
-                    });
-                let prefer_batch = has_multi_name_or_import_fault(&cleaned_ev)
-                    || has_shared_pytest_failure_reason(&cleaned_ev);
-                let s = if ast_test_repair_enabled()
-                    && !prefer_batch
-                    && slice_attached
-                    && !cleaned_ev.contains(&format!("[AST_UNADDRESSABLE_PIVOTED]:{}", target))
-                {
-                    if let Some(failing_fn) =
-                        next_failing_python_repair_symbol(&session.local_evidence, Some(target))
-                    {
-                        format!("patch_function:{}:{}", target, failing_fn)
-                    } else if !read_loop_vetoed_since_edit && latest_fail_needs_unread_inspect {
-                        format!("surgical_edit_or_inspect:{}", target)
-                    } else {
-                        format!("surgical_edit:{}", target)
-                    }
-                } else if slice_attached && !latest_fail_needs_unread_inspect {
-                    format!("surgical_edit:{}", target)
-                } else {
-                    format!("surgical_edit_or_inspect:{}", target)
-                };
-                self.log(format!(
-                    "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m Pytest conformance failed on existing file; locking strategy to `{}`.",
-                    s
-                ));
-                s
-            } else {
-                self.log(
-                    "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m Pytest conformance failed; allowing inspection (`read_file`/`search_code`) before editing deliverable."
-                        .to_string(),
-                );
-                "inspect imported source modules (via read_file/search_code) to diagnose pytest failure, then fix deliverable".to_string()
-            }
-        } else if write_phase_ready {
-            let target = &unwritten_targets[0];
-            let cleaned_ev = strip_read_bodies_for_markers(&session.local_evidence);
-            let existing_on_disk = std::path::Path::new(target.as_str()).is_file();
-            let existing_multiline = existing_on_disk
-                && !target.ends_with(".md")
-                && !target.ends_with(".txt")
-                && std::fs::read_to_string(target.as_str())
-                    .map(|c| c.lines().filter(|l| !l.trim().is_empty()).count() >= 10)
-                    .unwrap_or(false);
-            let prior_attempt = cleaned_ev.contains("[WRITE_CONFORMANCE_FAILED]")
-                || artifact_vetoed_after_last_write(&session.local_evidence);
-            self.log(format!(
-                "[LOCK DEBUG] on_disk={} multiline={} prior={} structured_early={}",
-                existing_on_disk,
-                existing_multiline,
-                prior_attempt,
-                requires_structured_deliverable_early
-            ));
-            let strategy = if existing_multiline
-                && prior_attempt
-                && (!requires_structured_deliverable_early || target.ends_with(".py"))
-            {
-                let slice_attached =
-                    cleaned_ev.rfind("[WRITE_CONFORMANCE_FAILED]").is_some_and(|pos| {
-                        session.local_evidence[pos..]
-                            .contains(&format!("[CONFORMANCE_FILE_SLICE] {}", target))
-                    });
-                if pytest_failure_unresolved && !read_loop_vetoed_since_edit && !slice_attached {
-                    format!("surgical_edit_or_inspect:{}", target)
-                } else if ast_test_repair_enabled()
-                    && !has_multi_name_or_import_fault(&cleaned_ev)
-                    && !has_shared_pytest_failure_reason(&cleaned_ev)
-                    && pytest_failure_unresolved
-                    && slice_attached
-                    && !cleaned_ev.contains(&format!("[AST_UNADDRESSABLE_PIVOTED]:{}", target))
-                {
-                    if let Some(failing_fn) =
-                        next_failing_python_repair_symbol(&session.local_evidence, Some(target))
-                    {
-                        format!("patch_function:{}:{}", target, failing_fn)
-                    } else {
-                        format!("surgical_edit:{}", target)
-                    }
-                } else {
-                    format!("surgical_edit:{}", target)
-                }
-            } else if existing_on_disk
-                && prior_attempt
-                && (!requires_structured_deliverable_early || target.ends_with(".py"))
-            {
-                format!("edit_or_write:{}", target)
-            } else {
-                format!("write_file:{}", target)
-            };
-
-            self.log(format!(
-                "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m Reconnaissance verified; forcing native deliverable strategy `{}`.",
-                strategy
-            ));
-
-            strategy
-        } else if !unread_source_refs.is_empty() && (recon_ready_for_write || !has_recon_conditions)
-        {
-            let ref_path = &unread_source_refs[0];
-            let s = format!("read_file:{}", ref_path);
-            self.log(format!(
-                "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m Unread referenced source `{}`; forcing `{}` before write.",
-                ref_path, s
-            ));
-            s
-        } else if pytest_failure_unresolved
-            && unread_source_refs.is_empty()
-            && !requires_structured_deliverable_early
-            && session
-                .contract
-                .required_artifact_paths
-                .first()
-                .is_some_and(|a| a.path.ends_with(".py") && std::path::Path::new(&a.path).is_file())
-        {
-            let target = &session.contract.required_artifact_paths[0].path;
-            let cleaned_ev = strip_read_bodies_for_markers(&session.local_evidence);
-            let slice_attached =
-                cleaned_ev.rfind("[WRITE_CONFORMANCE_FAILED]").is_some_and(|pos| {
-                    session.local_evidence[pos..]
-                        .contains(&format!("[CONFORMANCE_FILE_SLICE] {}", target))
-                });
-            let prefer_batch = has_multi_name_or_import_fault(&cleaned_ev)
-                || has_shared_pytest_failure_reason(&cleaned_ev);
-            let s = if ast_test_repair_enabled()
-                && !prefer_batch
-                && slice_attached
-                && !cleaned_ev.contains(&format!("[AST_UNADDRESSABLE_PIVOTED]:{}", target))
-            {
-                if let Some(failing_fn) =
-                    next_failing_python_repair_symbol(&session.local_evidence, Some(target))
-                {
-                    format!("patch_function:{}:{}", target, failing_fn)
-                } else {
-                    format!("surgical_edit:{}", target)
-                }
-            } else if slice_attached {
-                format!("surgical_edit:{}", target)
-            } else {
-                format!("surgical_edit_or_inspect:{}", target)
-            };
-            self.log(format!(
-                "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m Unresolved pytest conformance failure on `{}`; forcing `{}`.",
-                target, s
-            ));
-            s
-        } else if auto_verify_path.is_some() && unwritten_targets.is_empty() && mutation_satisfied {
-            let p = auto_verify_path.clone().unwrap_or_default();
-            self.log(format!(
-                "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m Artifact written; forcing verification read `read_file:{}` before halt.",
-                p
-            ));
-            let since_write_start = last_artifact_mutation_offset(&session.local_evidence, &p);
-            if !session.local_evidence[since_write_start..]
-                .contains(&format!("[VERIFY_READ_PENDING] {}", p))
-            {
-                session.local_evidence.push_str(&format!(
-                    "\n[VERIFY_READ_PENDING] {}\n[NODE PHASE] The artifact was written. Read it back now so its claims can be paired with READ_OK evidence; halt only after that.\n",
-                    p
-                ));
-            }
-            format!("read_file:{}", p)
-        } else if session.contract.is_mutation_task
-            && !session.contract.required_artifact_paths.is_empty()
-            && unwritten_targets.is_empty()
-            && mutation_satisfied
-            && artifact_vetoed_after_last_write(&session.local_evidence)
-            && citation_veto_pending(&session.local_evidence)
-            && !grep_evidence_present(&session.local_evidence)
-            && session.local_evidence.matches("[CITATION PREFLIGHT]").count() < 2
-            && session.contract.required_artifact_paths.first().is_some_and(|a| {
-                a.path.ends_with(".md") || a.path.ends_with(".txt")
-            })
-            && session.contract.conditions.iter().any(|c| match c {
-                crate::completion_engine::CompletionCondition::ReadPathAcquired { path } => {
-                    path.ends_with(".rs") || std::path::Path::new(path).is_dir()
-                }
-                _ => false,
-            })
-        {
-            // CITATION PRE-FLIGHT: the report was vetoed for unverified
-            // line citations, and no grep -n evidence exists yet. Rather
-            // than letting the strategist draft another bad write with
-            // different-but-still-unverified line numbers, force one
-            // grep -n across all read targets. The next turn's strategist
-            // sees CMD_OK grep output and its citations become verifiable.
-            let targets: Vec<String> = session
-                .contract
-                .conditions
-                .iter()
-                .filter_map(|c| match c {
-                    crate::completion_engine::CompletionCondition::ReadPathAcquired { path } => {
-                        Some(path.clone())
-                    }
-                    _ => None,
-                })
-                .collect();
-            let has_dir =
-                targets.is_empty() || targets.iter().any(|t| std::path::Path::new(t).is_dir());
-            let cmd = if targets.is_empty() {
-                "grep -rn --include=\"*.rs\" \"^fn \\|^pub fn \\|^pub(crate) fn \" crates/runtime_core/src"
-                    .to_string()
-            } else if has_dir {
-                format!(
-                    "grep -rn --include=\"*.rs\" \"^fn \\|^pub fn \\|^pub(crate) fn \" {}",
-                    targets.join(" ")
-                )
-            } else {
-                format!("grep -n \"^fn \\|^pub fn \\|^pub(crate) fn \" {}", targets.join(" "))
-            };
-            session.local_evidence.push_str(&format!(
-                "\n[CITATION PREFLIGHT] The prior write was vetoed for unverified line citations and no grep -n evidence exists. Run this exact command to obtain authoritative function line numbers before the next write:\n`{}`\n",
-                cmd
-            ));
-            self.log(format!(
-                "\x1b[1;35m>> [CORTEX CITATION PRE-FLIGHT]\x1b[0m Prior write vetoed for unverified citations; forcing `{}`.",
-                cmd
-            ));
-            format!("execute_command:{}", cmd)
-        } else if unwritten_targets.is_empty()
-            && mutation_satisfied
-            && !pytest_inspect_pending
-            && !pytest_failure_unresolved
-            && crate::evidence_ledger::critic_vetoed_non_halt_after_progress(
-                &session.local_evidence,
-            ) == Some(true)
-        {
-            self.log(concat!(
-                "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m ",
-                "Critic requested command run; forcing `execute_command`."
-            ).to_string());
-            "execute_command".to_string()
-        } else if (session.contract.is_mutation_task
-            || !session.contract.required_artifact_paths.is_empty())
-            && unwritten_targets.is_empty()
-            && mutation_satisfied
-            && !session.contract.required_artifact_paths.is_empty()
-            && critic_veto_demands_halt(&session.local_evidence)
-            && !crate::evidence_ledger::EvidenceLedger::from_evidence(&session.local_evidence)
-                .facts(None)
-                .mission_verify_failed_after_last_write
-            && crate::completion_engine::SubgoalCompletionEngine::reconnaissance_complete(
-                &session.contract,
-                &session.local_evidence,
-                1.0,
-            )
-        {
-            self.log(
-                "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m Critic demanded halt after anti-redundant-read veto; forcing `halt`."
-                    .to_string(),
-            );
-            session.local_evidence.push_str(
-                "\n[NODE PHASE] All required reads and writes are already evidenced. The required next action is `halt` with a complete summary of THIS node's findings.\n",
-            );
-            "halt".to_string()
-        } else if (session.contract.is_mutation_task
-            || !session.contract.required_artifact_paths.is_empty())
-            && unwritten_targets.is_empty()
-            && mutation_satisfied
-            && !session.contract.required_artifact_paths.is_empty()
-            && (crate::evidence_ledger::EvidenceLedger::from_evidence(&session.local_evidence)
-                .facts(None)
-                .mission_verify_failed_after_last_write
-                || (artifact_vetoed_after_last_write(&session.local_evidence)
-                    && !critic_veto_demands_halt(&session.local_evidence)))
-            && {
-                let target = session
-                    .contract
-                    .required_artifact_paths
-                    .first()
-                    .map(|a| a.path.as_str())
-                    .unwrap_or("");
-                !rejection_requests_more_evidence(&session.local_evidence)
-                    && !crate::cortical::source_ref::is_code_or_test_path(target)
-                    && artifact_rewrite_available(&session.local_evidence, target)
-            }
-        {
-            // CRITIC ARTIFACT-VETO RECOVERY -- when the Adversarial Critic
-            // rejected a just-written artifact, the halt phase is otherwise
-            // unescapable: the phase transition keeps re-forcing `halt`
-            // (because `[CRITIC_VETO]` is not `[HALT_REJECTED_REPORT]`),
-            // the strategist keeps proposing halt, and the critic keeps
-            // rejecting it. This branch forces a correction write instead.
-            let target = session
-                .contract
-                .required_artifact_paths
-                .first()
-                .map(|a| a.path.to_string())
-                .unwrap_or_default();
-            self.log(format!(
-                "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m Critic rejected artifact; forcing correction `write_file:{}`.",
-                target
-            ));
-            let (reject_kind, reject_text) = strip_read_bodies_for_markers(&session.local_evidence)
-                .lines()
-                .rev()
-                .map(str::trim_start)
-                .find(|l| l.starts_with("[CRITIC_VETO]") || l.starts_with("[HALT_REJECTED"))
-                .map(|l| {
-                    let kind = if l.starts_with("[CRITIC_VETO]") {
-                        "rejected by the Adversarial Critic"
-                    } else {
-                        "not accepted by deterministic completion verification"
-                    };
-                    (kind, l.chars().take(6000).collect::<String>())
-                })
-                .unwrap_or(("rejected", String::new()));
-            let since_last_ok = strip_read_bodies_for_markers(&session.local_evidence);
-            let last_ok =
-                ["[WRITE_OK]", "[READ_OK]", "[READ_CHUNK_OK]", "[CMD_OK]", "[SEARCH_CODE_OK]"]
-                    .iter()
-                    .filter_map(|m| since_last_ok.rfind(m))
-                    .max()
-                    .unwrap_or(0);
-            let tail_since_ok = &since_last_ok[last_ok..];
-            if !tail_since_ok.contains("[NODE PHASE] The artifact") {
-                session.local_evidence.push_str(&format!(
-                    "\n[NODE PHASE] The artifact `{}` was {}. Reason: {}\nWrite a substantially revised, complete report in `{}` using the newly gathered evidence (do NOT re-emit the previous draft); re-read after rewriting and do NOT propose halt until it is accepted.\n",
-                    target, reject_kind, reject_text, target
-                ));
-            } else if tail_since_ok.contains("[LOOP_VETO]")
-                && !tail_since_ok.contains("[WRITE_REWRITE_REQUIRED]")
-            {
-                session.local_evidence.push_str(&format!(
-                    "\n[WRITE_REWRITE_REQUIRED] Your previous `write_file` content for `{}` was identical to an earlier draft and blocked by anti-loop. Synthesize a completely new, detailed report from the [READ_CHUNK_OK]/[READ_OK]/[CMD_OK] evidence now.\n",
-                    target
-                ));
-            }
-            format!("write_file:{}", target)
-        } else if (session.contract.is_mutation_task
-            || !session.contract.required_artifact_paths.is_empty())
-            && unwritten_targets.is_empty()
-            && mutation_satisfied
-            && !pytest_inspect_pending
-            && !pytest_failure_unresolved
-            && pending_verify_cmd.is_some()
-        {
-            let clean_ev = strip_read_bodies_for_markers(&session.local_evidence);
-            let last_mut = last_mutation_offset(&clean_ev);
-            let cmd_failed_since_mut = has_actionable_cmd_failure(&clean_ev[last_mut..]);
-            if cmd_failed_since_mut {
-                post_write_cmd_repair_strategy(&session.contract, &clean_ev, last_mut, &h_content)
-            } else {
-                let cmd = pending_verify_cmd.clone().unwrap_or_default();
-                let strategy = if cmd.is_empty() {
-                    "execute_command".to_string()
-                } else {
-                    format!("execute_command:{}", cmd)
-                };
-                self.log(format!(
-                    "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m Artifact write/conformance complete; forcing verification command `{}`.",
-                    strategy
-                ));
-                let marker = if cmd.is_empty() {
-                    "[VERIFY_CMD_PHASE]".to_string()
-                } else {
-                    format!("[VERIFY_CMD_PHASE] {}", cmd)
-                };
-                if !session.local_evidence.contains(&marker) {
-                    let note = if cmd.is_empty() {
-                        "execute the actual shell command from the objective (never emit command='execute_command')"
-                    } else {
-                        "execute this verification command"
-                    };
-                    session.local_evidence.push_str(&format!(
-                        "\n{} (Deliverable conforms; {} via `execute_command` before halting.)\n",
-                        marker, note
-                    ));
-                }
-                strategy
-            }
-        } else if (session.contract.is_mutation_task
-            || !session.contract.required_artifact_paths.is_empty())
-            && unwritten_targets.is_empty()
-            && !pytest_inspect_pending
-            && !pytest_failure_unresolved
-            && mutation_satisfied
-            && (!halt_rejected_since_last_write(&session.local_evidence)
-                || critic_vetoed_halt_reasoning_only(&session.local_evidence))
-            && crate::evidence_ledger::critic_vetoed_non_halt_after_progress(
-                &session.local_evidence,
-            )
-            .is_none()
-            && write_halt_conditions_satisfied(
-                &session.contract, &session.local_evidence,
-            )
-        {
-            // MUTATION COMPLETE -- mutation-phase analog of the read-halt
-            // branch below. A write-only contract (e.g. `WritePathAcquired`
-            // with no reads or searches) has no recon conditions, so
-            // `reconnaissance_complete` cannot fire the read-halt branch.
-            // Without this branch, the loop rewrites the same artifact every
-            // turn until the cognitive-turn budget exhausts.
-            let strategy = "halt".to_string();
-            self.log(
-                "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m Mutation complete; forcing `halt` strategy for synthesis."
-                    .to_string(),
-            );
-            session.local_evidence.push_str(
-                "\n[NODE PHASE] Your node's mutation criteria are satisfied. The required next action is `halt`, and the halt text must summarize THIS node's findings only. Do NOT reference any other node's deliverable.\n"
-            );
-            strategy
-        } else if session.coverage.coverage_pct() >= 99.9
-            && (!session.contract.is_mutation_task || mutation_satisfied)
-            && ((session.contract.read_only && unwritten_targets.is_empty())
-                || (unwritten_targets.is_empty()
-                    && (!session.contract.is_mutation_task
-                        || !session.contract.required_artifact_paths.is_empty())))
-            // Full coverage of ONE file does not mean the mission's reconnaissance is
-            // done: outstanding path-bound reads/searches must be satisfied first, or
-            // the strategist is forced to halt with nothing to report (and the report
-            // gate then rejects it forever). Belief is probed at 1.0: no action can
-            // advance MinBeliefScore.
-            && crate::completion_engine::SubgoalCompletionEngine::reconnaissance_complete(
-                &session.contract,
-                &session.local_evidence,
-                1.0,
-            )
-            // After a rejected report, suppress halt-forcing for at most 2 turns
-            // to let the strategist gather new evidence. After 2+ rejections with
-            // NO new evidence (nothing left to read), re-force halt anyway -- the
-            // strategist has no other productive action and will loop on duplicate
-            // read_file proposals forever. The corrective hints in the rejection
-            // text guide the model to reformat its findings.
-            && !(halt_rejected_since_last_evidence(&session.local_evidence)
-                && halt_rejection_count(&session.local_evidence) < 2)
-            && !(!session.contract.required_artifact_paths.is_empty()
-                && (!session
-                    .contract
-                    .required_artifact_paths
-                    .iter()
-                    .all(|a| std::path::Path::new(&a.path).is_file())
-                    || rejection_without_later_write(&session.local_evidence)))
-            && !rejection_requests_more_evidence(&session.local_evidence)
-            && session
-                .coverage
-                .largest_interior_gap()
-                .or_else(|| session.coverage.largest_gap())
-                .is_none()
-        {
-            let strategy = "halt".to_string();
-            self.log(
-                "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m Reconnaissance complete; forcing `halt` strategy for synthesis."
-                    .to_string(),
-            );
-            session.local_evidence.push_str(
-                "\n[NODE PHASE] Your node's read/inspect criteria are satisfied. The required next action is `halt`, and the halt text must summarize THIS node's findings only. Do NOT reference any other node's deliverable; do not say 'the next step is to write X'.\n"
-            );
-            strategy
-        } else if status == ContractStatus::Satisfied
-            && unwritten_targets.is_empty()
-            && session.coverage.coverage_pct() >= 99.9
-            && session
-                .coverage
-                .largest_interior_gap()
-                .or_else(|| session.coverage.largest_gap())
-                .is_none()
-            && crate::completion_engine::SubgoalCompletionEngine::reconnaissance_complete(
-                &session.contract,
-                &session.local_evidence,
-                1.0,
-            )
-            && should_reforce_halt_after_rejection(
-                &session.local_evidence,
-                session.contract.read_only,
-            )
-        {
-            "halt".to_string()
-        } else {
-            h_content.clone()
-        };
+        let decision = super::phase_transition::decide_phase_strategy(
+            &super::phase_transition::PhaseContext {
+                contract: &session.contract,
+                evidence: &session.local_evidence,
+                h_content: &h_content,
+                status: status.clone(),
+                coverage_complete: session.coverage.coverage_pct() >= 99.9,
+                has_interior_gap: session.coverage.largest_interior_gap().is_some(),
+                has_gap: session.coverage.largest_gap().is_some(),
+                unwritten_targets: &unwritten_targets,
+                recon_ready_for_write,
+                has_recon_conditions,
+                pytest_inspect_pending,
+                pytest_failure_unresolved,
+                requires_structured_deliverable_early,
+                unread_source_refs: &unread_source_refs,
+                command_only_objective,
+                write_phase_ready,
+                auto_verify_path: &auto_verify_path,
+                read_loop_vetoed_since_edit,
+                stuck_forced_reread_target: &stuck_forced_reread_target,
+                mutation_satisfied,
+                pending_verify_cmd: &pending_verify_cmd,
+            },
+            &super::phase_transition::RealFsProbe,
+        );
+        for msg in decision.logs {
+            self.log(msg);
+        }
+        for note in decision.evidence_notes {
+            session.local_evidence.push_str(&note);
+        }
+        let mut active_strategy = decision.active_strategy;
 
         if !session.contract.read_only && stuck_forced_reread_target.is_none() {
             let (read_prefix, raw_ref_opt) =
@@ -4277,7 +3801,7 @@ mod fallback_decision_tests {
 /// True if the latest halt rejection / critic veto has no `[WRITE_OK]` after it.
 /// Operates on evidence with read-file bodies stripped, so file contents that
 /// quote marker literals cannot fake a rejection or a write.
-fn rejection_without_later_write(evidence: &str) -> bool {
+pub(super) fn rejection_without_later_write(evidence: &str) -> bool {
     let st = strip_read_bodies_for_markers(evidence);
     match st.rfind("[HALT_REJECTED").max(st.rfind("[CRITIC_VETO]")) {
         Some(pos) => !st[pos..].contains("[WRITE_OK]"),
@@ -4369,7 +3893,7 @@ fn unmet_verification_command(
         .then(String::new)
 }
 
-fn last_mutation_offset(clean_ev: &str) -> usize {
+pub(super) fn last_mutation_offset(clean_ev: &str) -> usize {
     ["[WRITE_OK]", "[WRITE_NOOP]", "[DIFF_PATCH_OK]", "[REPLACE_LINES_OK]", "[PATCH_FUNCTION_OK]"]
         .iter()
         .filter_map(|m| clean_ev.rfind(m))
@@ -4377,7 +3901,7 @@ fn last_mutation_offset(clean_ev: &str) -> usize {
         .unwrap_or(0)
 }
 
-fn post_write_cmd_repair_strategy(
+pub(super) fn post_write_cmd_repair_strategy(
     contract: &crate::completion_engine::SubgoalContract,
     clean_ev: &str,
     last_mut: usize,
@@ -4455,7 +3979,7 @@ fn is_cmd_fail_deliverable_repair(
     })
 }
 
-fn last_artifact_mutation_offset(evidence: &str, path: &str) -> usize {
+pub(super) fn last_artifact_mutation_offset(evidence: &str, path: &str) -> usize {
     let mut best = 0usize;
     let mut pos = 0usize;
     for line in evidence.split_inclusive('\n') {
@@ -4472,7 +3996,7 @@ fn last_artifact_mutation_offset(evidence: &str, path: &str) -> usize {
     best
 }
 
-fn has_actionable_cmd_failure(tail: &str) -> bool {
+pub(super) fn has_actionable_cmd_failure(tail: &str) -> bool {
     let pos = tail
         .rfind("[CMD_ERR]")
         .into_iter()
@@ -4487,7 +4011,7 @@ fn has_actionable_cmd_failure(tail: &str) -> bool {
         || block.contains("ACTION_GATE_SECURITY_VIOLATION"))
 }
 
-fn write_halt_conditions_satisfied(
+pub(super) fn write_halt_conditions_satisfied(
     contract: &crate::completion_engine::SubgoalContract,
     evidence: &str,
 ) -> bool {

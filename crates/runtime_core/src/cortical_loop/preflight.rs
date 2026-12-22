@@ -1178,13 +1178,13 @@ mod citation_preflight_tests {
     fn citation_preflight_branch_is_in_source() {
         // Source-presence guard: prevents a future refactor from silently
         // removing the branch and re-introducing the write-draft loop.
-        let source = include_str!("strategize.rs");
+        let source = include_str!("phase_transition.rs");
         assert!(
             source.contains("CITATION PREFLIGHT"),
             "the citation pre-flight evidence marker must be present in source"
         );
         assert!(
-            source.contains("citation_veto_pending(&session.local_evidence)"),
+            source.contains("citation_veto_pending(ctx.evidence)"),
             "the citation pre-flight branch must call citation_veto_pending"
         );
         // Branch D in the else-if chain is the live citation preflight.
