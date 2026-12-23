@@ -189,6 +189,11 @@ impl SubgoalCompletionEngine {
     pub fn infer_contract(node_id: &str, objective: &str) -> SubgoalContract {
         let mut contract = Self::infer_contract_raw(node_id, objective);
         let scopes = MissionScopes::parse(objective);
+        for c in contract.conditions.iter_mut() {
+            if let CompletionCondition::CommandExecutionVerified { command } = c {
+                *command = crate::cmd_match::wrap_for_exit_report(scopes.objective, command);
+            }
+        }
         // Merge prose deliverables strictly from this node's own objective
         // (for standalone prompts, `scopes.objective` IS the prompt; for
         // DAG-decomposed nodes, `scopes.root_directive` describes the whole

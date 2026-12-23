@@ -383,3 +383,26 @@ mod literal_newline_tests {
         assert_eq!(cmd_hash("printf '%s\\n' 'A' && pwd"), cmd_hash("printf '%s\n' 'A' && pwd"));
     }
 }
+
+/// For "report the exit code" missions the result is the answer: print it and
+/// exit 0 if the command ran. 126/127 (never ran) still fail.
+pub(crate) fn wrap_for_exit_report(objective: &str, cmd: &str) -> String {
+    let asks = objective.to_ascii_lowercase().contains("report the exit code");
+    if !asks || cmd.contains("$?") || cmd.contains("<<") || cmd.contains('\n') {
+        return cmd.to_string();
+    }
+    format!("{cmd}; c=$?; echo exit=$c; test $c -ne 126 -a $c -ne 127")
+}
+
+#[cfg(test)]
+mod exit_report_tests {
+    use super::wrap_for_exit_report as wrap;
+
+    #[test]
+    fn wraps_only_when_asked() {
+        assert_eq!(wrap("Run x", "python3 t.py"), "python3 t.py");
+        let w = wrap("Run x and report the exit code.", "python3 t.py");
+        assert!(w.starts_with("python3 t.py; c=$?; echo exit=$c"));
+        assert_eq!(wrap("report the exit code", &w), w);
+    }
+}
