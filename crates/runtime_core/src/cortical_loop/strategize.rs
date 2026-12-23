@@ -31,6 +31,8 @@ mod strategize_write_gates;
 
 #[path = "strategize_halt.rs"]
 mod strategize_halt;
+#[path = "strategize_coverage.rs"]
+mod strategize_coverage;
 
 impl CorticalLoop {
     pub(super) async fn handle_strategize(
@@ -994,47 +996,14 @@ impl CorticalLoop {
         let coverage_gap =
             session.coverage.largest_interior_gap().or_else(|| session.coverage.largest_gap());
 
-        // COVERAGE GAP ESCAPE: when a gap exists and the strategy is locked
-        // to surgical_edit, temporarily allow a read_file_chunk of the gap
-        // range so the strategist can close the recon gap before continuing
-        // repair. Only fires if the gap hasn't been addressed.
-        if !pytest_inspect_pending && !pytest_failure_unresolved {
-            if let Some((gap_s, gap_e)) = coverage_gap {
-                let gap_target =
-                    session.coverage.current_path().map(|p| p.to_string()).unwrap_or_default();
-                let is_write_deliverable = session
-                    .contract
-                    .required_artifact_paths
-                    .iter()
-                    .any(|a| crate::evidence_paths::paths_equivalent(&a.path, &gap_target));
-                if active_strategy.starts_with("surgical_edit")
-                    && !gap_target.is_empty()
-                    && !is_write_deliverable
-                {
-                    let already_got_gap = session.local_evidence.contains(&format!(
-                        "[READ_CHUNK_OK] File: {} | Lines {}-",
-                        gap_target, gap_s
-                    ));
-                    if !already_got_gap {
-                        active_strategy = format!("read_file_chunk:{}", gap_target);
-                        self.log(format!(
-                            "\x1b[1;33m>> [COVERAGE GAP ESCAPE]\x1b[0m Gap {}-{} of {}; overriding surgical lock to read gap range first.",
-                            gap_s, gap_e, gap_target
-                        ));
-                    }
-                }
-            }
-        }
-
-        // A pinned `read_file:<path>` strategy narrows the strategist's native tool set to
-        // read_file only, so a COVERAGE MANDATE that demands read_file_chunk cannot be
-        // followed. While a gap is outstanding, pin the chunked read instead.
-        if coverage_gap.is_some()
-            && active_strategy.starts_with("read_file:")
-            && stuck_forced_reread_target.is_none()
-        {
-            active_strategy = active_strategy.replacen("read_file:", "read_file_chunk:", 1);
-        }
+        self.apply_coverage_overrides(
+            session,
+            &mut active_strategy,
+            coverage_gap,
+            pytest_inspect_pending,
+            pytest_failure_unresolved,
+            stuck_forced_reread_target.is_some(),
+        );
 
         let enhanced_mission = build_enhanced_mission(
             mission,
