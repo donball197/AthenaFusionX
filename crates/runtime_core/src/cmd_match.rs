@@ -56,11 +56,96 @@ fn strip_directive_suffix(mut s: &str) -> &str {
     }
 }
 
+fn strip_trailing_redirect(s: &str) -> &str {
+    let b = s.as_bytes();
+    let (mut toks, mut i) = (Vec::new(), 0);
+    while i < b.len() {
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= b.len() {
+            break;
+        }
+        let st = i;
+        let q0 = b[i] == b'\'' || b[i] == b'"';
+        let (mut sq, mut dq) = (false, false);
+        while i < b.len() {
+            let c = b[i];
+            if sq {
+                if c == b'\'' {
+                    sq = false;
+                }
+                i += 1;
+            } else if dq {
+                if c == b'\\' && i + 1 < b.len() {
+                    i += 2;
+                } else {
+                    if c == b'"' {
+                        dq = false;
+                    }
+                    i += 1;
+                }
+            } else if c.is_ascii_whitespace() {
+                break;
+            } else if c == b'\\' && i + 1 < b.len() {
+                i += 2;
+            } else if c == b'\'' {
+                sq = true;
+                i += 1;
+            } else if c == b'"' {
+                dq = true;
+                i += 1;
+            } else {
+                i += 1;
+            }
+        }
+        toks.push((st, i, q0));
+    }
+    if toks.len() < 2 {
+        return s;
+    }
+    let ops = [">>", "1>>", "2>>", "&>>", ">", "1>", "2>", "&>"];
+    let &(ls, le, lq) = toks.last().unwrap();
+    if !lq {
+        let lt = &s[ls..le];
+        if ops.iter().any(|op| {
+            lt.strip_prefix(op).is_some_and(|r| {
+                !r.is_empty() && !r.starts_with('&') && !r.starts_with('>')
+            })
+        }) {
+            let pfx = s[..ls].trim_end();
+            if !pfx.is_empty() {
+                return pfx;
+            }
+        }
+    }
+    if toks.len() >= 3 {
+        let &(os, oe, oq) = &toks[toks.len() - 2];
+        let &(ts, te, _) = toks.last().unwrap();
+        if !oq {
+            let ot = &s[os..oe];
+            let tt = &s[ts..te];
+            if ops.contains(&ot) && !tt.is_empty() && !tt.starts_with('&') {
+                let pfx = s[..os].trim_end();
+                if !pfx.is_empty() {
+                    return pfx;
+                }
+            }
+        }
+    }
+    s
+}
+
 fn strip_trailing_display_pipe(mut s: &str) -> &str {
     loop {
+        let before = s;
         s = strip_directive_suffix(s);
+        s = strip_trailing_redirect(s);
         let Some((lhs, rhs)) = s.rsplit_once('|') else {
-            return s;
+            if s.len() == before.len() {
+                return s;
+            }
+            continue;
         };
         let mut parts = rhs.split_whitespace();
         let is_pager = match parts.next() {
@@ -79,6 +164,8 @@ fn strip_trailing_display_pipe(mut s: &str) -> &str {
         };
         if is_pager {
             s = lhs.trim_end();
+        } else if s.len() != before.len() {
+            continue;
         } else {
             return s;
         }
@@ -203,7 +290,9 @@ fn segment_match_line(line: &str, want_norm: &str) -> bool {
         if s.is_empty() {
             continue;
         }
-        if normalize_cmd(s) == want_norm {
+        let norm = normalize_cmd(s);
+        let stripped = normalize_cmd(strip_trailing_display_pipe(s));
+        if norm == want_norm || stripped == want_norm {
             return true;
         }
     }
@@ -404,5 +493,52 @@ mod exit_report_tests {
         let w = wrap("Run x and report the exit code.", "python3 t.py");
         assert!(w.starts_with("python3 t.py; c=$?; echo exit=$c"));
         assert_eq!(wrap("report the exit code", &w), w);
+    }
+}
+
+#[cfg(test)]
+mod redirect_match_tests {
+    use super::command_condition_met;
+
+    #[test]
+    fn trailing_stdout_redirect_satisfies_bare_command() {
+        let req = "python3 tmp/stress/a8/count.py";
+        let ev = concat!(
+            "[CMD_OK] Command: python3 tmp/stress/a8/count.py ",
+            "> tmp/stress/a8/result.txt\n",
+            "Status: exit status: 0\n",
+        );
+        assert!(command_condition_met(req, ev));
+    }
+
+    #[test]
+    fn different_redirect_target_does_not_bypass_explicit_contract() {
+        let req = "echo hi > a.txt";
+        let ev = concat!(
+            "[CMD_OK] Command: echo hi > b.txt\n",
+            "Status: exit status: 0\n",
+        );
+        assert!(!command_condition_met(req, ev));
+    }
+
+    #[test]
+    fn quoted_gt_is_not_stripped() {
+        let req = "python3 -c";
+        let ev = concat!(
+            "[CMD_OK] Command: python3 -c 'print(1 > 0)'\n",
+            "Status: exit status: 0\n",
+        );
+        assert!(!command_condition_met(req, ev));
+    }
+
+    #[test]
+    fn compound_segment_with_redirect_matches() {
+        let req = "python3 tmp/stress/a8/count.py";
+        let ev = concat!(
+            "[CMD_OK] Command: cd tmp && ",
+            "python3 tmp/stress/a8/count.py > result.txt\n",
+            "Status: exit status: 0\n",
+        );
+        assert!(command_condition_met(req, ev));
     }
 }
