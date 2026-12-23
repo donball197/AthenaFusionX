@@ -40,23 +40,23 @@ impl EvidenceClass {
             }
             return EvidenceClass::MutationFailure;
         }
-        if t.starts_with("[COMPILE_OK]") || t.contains("\n[COMPILE_OK]") {
+        if t.starts_with(crate::evidence_markers::tag::COMPILE_OK) || t.contains("\n[COMPILE_OK]") {
             return EvidenceClass::CompileOk;
         }
-        if t.starts_with("[WRITE_OK]")
-            || t.starts_with("[DIFF_PATCH_OK]")
-            || t.starts_with("[PATCH_FUNCTION_OK]")
-            || t.starts_with("[REPLACE_LINES_OK]")
+        if t.starts_with(crate::evidence_markers::tag::WRITE_OK)
+            || t.starts_with(crate::evidence_markers::tag::DIFF_PATCH_OK)
+            || t.starts_with(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
+            || t.starts_with(crate::evidence_markers::tag::REPLACE_LINES_OK)
         {
             return EvidenceClass::MutationSuccess;
         }
-        if t.starts_with("[TEST_OK]") {
+        if t.starts_with(crate::evidence_markers::tag::TEST_OK) {
             return EvidenceClass::TestSuccess;
         }
         if t.starts_with("[TEST_FAILED]") {
             return EvidenceClass::TestFailure;
         }
-        if t.starts_with("[HALT]") {
+        if t.starts_with(crate::evidence_markers::tag::HALT) {
             return EvidenceClass::Halt;
         }
         if t.starts_with("[TIMEOUT]") {
@@ -73,12 +73,12 @@ impl EvidenceClass {
             return EvidenceClass::ActionBlocked;
         }
 
-        if t.starts_with("[READ_OK]")
-            || t.starts_with("[READ_CHUNK_OK]")
-            || t.starts_with("[SEARCH_CODE_OK]")
-            || t.starts_with("[CMD_OK]")
-            || t.starts_with("[SEARCH_OK]")
-            || t.starts_with("[SEARCH_MEMORY_OK]")
+        if t.starts_with(crate::evidence_markers::tag::READ_OK)
+            || t.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
+            || t.starts_with(crate::evidence_markers::tag::SEARCH_CODE_OK)
+            || t.starts_with(crate::evidence_markers::tag::CMD_OK)
+            || t.starts_with(crate::evidence_markers::tag::SEARCH_OK)
+            || t.starts_with(crate::evidence_markers::tag::SEARCH_MEMORY_OK)
             || t.starts_with("[CACHE_HIT]")
         {
             return EvidenceClass::ReconSuccess;

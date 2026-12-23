@@ -133,7 +133,7 @@ pub fn command_condition_met(cmd: &str, evidence: &str) -> bool {
     // output before returning true again, so the strategist's pending command
     // actually runs instead of being pre-empted by an identical auto-halt.
     let rejected_after_last_ok =
-        match (evidence.rfind("[HALT_REJECTED]"), evidence.rfind("[CMD_OK]")) {
+        match (evidence.rfind("[HALT_REJECTED]"), evidence.rfind(crate::evidence_markers::tag::CMD_OK)) {
             (Some(r), Some(o)) => r > o,
             (Some(_), None) => true,
             _ => false,

@@ -43,7 +43,7 @@ impl ProbabilisticMemory {
                 .await
             {
                 for m in memories {
-                    if has_marker(&m, "[HIGH_FITNESS_PATTERN]") || has_marker(&m, "[COMPILE_OK]") {
+                    if has_marker(&m, "[HIGH_FITNESS_PATTERN]") || has_marker(&m, crate::evidence_markers::tag::COMPILE_OK) {
                         positive_priors.push(MemoryPrior {
                             directive: m.directive.clone(),
                             pattern_type: "POSITIVE_GENOME".to_string(),

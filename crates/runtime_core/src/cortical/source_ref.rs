@@ -516,7 +516,7 @@ fn read_bodies_for_sources(evidence: &str) -> Vec<(String, String)> {
     let mut cur_body = String::new();
     for line in evidence.lines() {
         let ts = line.trim_start();
-        if let Some(rest) = ts.strip_prefix("[READ_OK]") {
+        if let Some(rest) = ts.strip_prefix(crate::evidence_markers::tag::READ_OK) {
             if let Some(p) = cur_path.take() {
                 blocks.push((p, std::mem::take(&mut cur_body)));
             }
@@ -538,9 +538,9 @@ fn read_bodies_for_sources(evidence: &str) -> Vec<(String, String)> {
         if cur_path.is_some()
             && (ts.starts_with("=== END FILE ===")
                 || ts.starts_with("[CONTENT TRUNCATED")
-                || ts.starts_with("[WRITE_OK]")
-                || ts.starts_with("[WRITE_CONFORMANCE_FAILED]")
-                || ts.starts_with("[CMD_OK]")
+                || ts.starts_with(crate::evidence_markers::tag::WRITE_OK)
+                || ts.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
+                || ts.starts_with(crate::evidence_markers::tag::CMD_OK)
                 || ts.starts_with("[DAG LINEAGE")
                 || ts.starts_with("[NODE PHASE]"))
         {
@@ -741,7 +741,7 @@ pub(crate) fn source_read_satisfied(evidence: &str, expected: &str) -> bool {
     let mut last_mut: Option<usize> = None;
     for (idx, line) in clean.lines().enumerate() {
         let t = line.trim_start();
-        if let Some(rest) = t.strip_prefix("[READ_OK]") {
+        if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::READ_OK) {
             if crate::evidence_paths::paths_equivalent(rest, expected) {
                 last_read = Some(idx);
             }
@@ -760,7 +760,7 @@ pub(crate) fn source_read_satisfied(evidence: &str, expected: &str) -> bool {
             {
                 last_read = Some(idx);
             }
-        } else if let Some(rest) = t.strip_prefix("[WRITE_OK]") {
+        } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::WRITE_OK) {
             let r = rest.trim();
             let p = r
                 .strip_prefix("Successfully synthesized and wrote report to ")
@@ -769,13 +769,13 @@ pub(crate) fn source_read_satisfied(evidence: &str, expected: &str) -> bool {
             if crate::evidence_paths::paths_equivalent(p, expected) {
                 last_mut = Some(idx);
             }
-        } else if let Some(rest) = t.strip_prefix("[DIFF_PATCH_OK]") {
+        } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::DIFF_PATCH_OK) {
             let r = rest.trim();
             let p = r.strip_prefix("Applied changes to ").unwrap_or(r).trim();
             if crate::evidence_paths::paths_equivalent(p, expected) {
                 last_mut = Some(idx);
             }
-        } else if let Some(rest) = t.strip_prefix("[REPLACE_LINES_OK]") {
+        } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::REPLACE_LINES_OK) {
             let r = rest.trim();
             let p = r.rfind(" in ").map_or("", |i| r[i + 4..].trim());
             if !p.is_empty()
@@ -783,7 +783,7 @@ pub(crate) fn source_read_satisfied(evidence: &str, expected: &str) -> bool {
             {
                 last_mut = Some(idx);
             }
-        } else if let Some(rest) = t.strip_prefix("[PATCH_FUNCTION_OK]") {
+        } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::PATCH_FUNCTION_OK) {
             let p = rest.trim().split_once(':').map_or("", |(p, _)| p.trim());
             if !p.is_empty()
                 && crate::evidence_paths::paths_equivalent(p, expected)

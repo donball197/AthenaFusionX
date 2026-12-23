@@ -32,12 +32,12 @@ impl CorticalLoop {
                 let clean_ev = strip_read_bodies_for_markers(&session.local_evidence);
                 let conformance_passed_clean =
                     clean_ev.rfind("[CONFORMANCE_PASSED]").is_some_and(|p| {
-                        clean_ev.rfind("[WRITE_CONFORMANCE_FAILED]").is_none_or(|f| p > f)
+                        clean_ev.rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED).is_none_or(|f| p > f)
                             && [
-                                "[WRITE_OK]",
-                                "[PATCH_FUNCTION_OK]",
-                                "[DIFF_PATCH_OK]",
-                                "[REPLACE_LINES_OK]",
+                                crate::evidence_markers::tag::WRITE_OK,
+                                crate::evidence_markers::tag::PATCH_FUNCTION_OK,
+                                crate::evidence_markers::tag::DIFF_PATCH_OK,
+                                crate::evidence_markers::tag::REPLACE_LINES_OK,
                             ]
                             .iter()
                             .filter_map(|m| clean_ev.rfind(m))
@@ -48,7 +48,7 @@ impl CorticalLoop {
                     && (trimmed.contains("is failing")
                         || trimmed.contains("incorrect assertion")
                         || trimmed.contains("pytest check failed")
-                        || trimmed.contains("[WRITE_CONFORMANCE_FAILED]"));
+                        || trimmed.contains(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED));
                 if conformance_passed_clean && (looks_truncated || claims_stale_failure) {
                     let digest = auto_halt_report_gate_pass(&session.local_evidence);
                     let combined = format!(

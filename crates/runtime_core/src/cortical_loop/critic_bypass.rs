@@ -176,12 +176,12 @@ fn path_patch_reject_streak(evidence: &str, path: &str) -> usize {
             && line_mentions_path(t, path)
         {
             streak += 1;
-        } else if (t.starts_with("[DIFF_PATCH_OK]")
-            || t.starts_with("[REPLACE_LINES_OK]")
-            || t.starts_with("[WRITE_OK]")
-            || t.starts_with("[PATCH_FUNCTION_OK]")
-            || t.starts_with("[READ_OK]")
-            || t.starts_with("[READ_CHUNK_OK]"))
+        } else if (t.starts_with(crate::evidence_markers::tag::DIFF_PATCH_OK)
+            || t.starts_with(crate::evidence_markers::tag::REPLACE_LINES_OK)
+            || t.starts_with(crate::evidence_markers::tag::WRITE_OK)
+            || t.starts_with(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
+            || t.starts_with(crate::evidence_markers::tag::READ_OK)
+            || t.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK))
             && line_mentions_path(t, path)
         {
             streak = 0;

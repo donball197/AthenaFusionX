@@ -6,8 +6,8 @@
 
 use std::collections::BTreeSet;
 
-const CHUNK_MARKER: &str = "[READ_CHUNK_OK]";
-const READ_OK_MARKER: &str = "[READ_OK]";
+const CHUNK_MARKER: &str = crate::evidence_markers::tag::READ_CHUNK_OK;
+const READ_OK_MARKER: &str = crate::evidence_markers::tag::READ_OK;
 const TRUNCATION_MARKER: &str = "[CONTENT TRUNCATED TO SAVE TOKENS.";
 
 #[derive(Debug, Default, Clone)]
@@ -33,7 +33,7 @@ impl CoverageLedger {
         // 1. Find the last path actively read in the evidence
         let mut target_path = None;
         for line in &lines {
-            if line.starts_with("[READ_CHUNK_OK]") {
+            if line.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK) {
                 if let Some(p) = chunk_line_path(line) {
                     target_path = Some(p);
                 }
@@ -53,7 +53,7 @@ impl CoverageLedger {
         let lines: Vec<&str> = evidence.lines().collect();
         let mut seen: Vec<String> = Vec::new();
         for line in &lines {
-            let raw = if line.starts_with("[READ_CHUNK_OK]") {
+            let raw = if line.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK) {
                 chunk_line_path(line)
             } else if line.starts_with("[READ_OK] ") {
                 Some(line.trim_start_matches("[READ_OK] ").trim().to_string())
@@ -81,7 +81,7 @@ impl CoverageLedger {
         // 2. Process all events chronologically, accumulating coverage for the target path
         let mut i = 0;
         while i < lines.len() {
-            if lines[i].starts_with("[READ_CHUNK_OK]") {
+            if lines[i].starts_with(crate::evidence_markers::tag::READ_CHUNK_OK) {
                 if let Some(p) = chunk_line_path(lines[i]) {
                     if normalize_workspace_path(&p) == target_norm {
                         if let Some((s, e, total)) = parse_chunk_line(lines[i]) {
@@ -98,8 +98,8 @@ impl CoverageLedger {
                 let p = lines[i].trim_start_matches("[READ_OK] ").trim();
                 let mut j = i + 1;
                 while j < lines.len()
-                    && !lines[j].starts_with("[READ_CHUNK_OK]")
-                    && !lines[j].starts_with("[READ_OK]")
+                    && !lines[j].starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
+                    && !lines[j].starts_with(crate::evidence_markers::tag::READ_OK)
                 {
                     j += 1;
                 }
@@ -178,25 +178,25 @@ impl CoverageLedger {
 
 fn is_read_block_terminator(line: &str) -> bool {
     const RECORD_PREFIXES: &[&str] = &[
-        "[READ_OK]",
-        "[READ_CHUNK_OK]",
-        "[READ_FUNCTION_OK]",
-        "[WRITE_OK]",
-        "[WRITE_NOOP]",
-        "[CMD_OK]",
-        "[SEARCH_CODE_OK]",
-        "[SEARCH_CHECKED_OK]",
-        "[SEARCH_MEMORY_OK]",
-        "[PATCH_FUNCTION_OK]",
-        "[PATCH_IDEMPOTENT_OK]",
-        "[DIFF_PATCH_OK]",
-        "[REPLACE_LINES_OK]",
+        crate::evidence_markers::tag::READ_OK,
+        crate::evidence_markers::tag::READ_CHUNK_OK,
+        crate::evidence_markers::tag::READ_FUNCTION_OK,
+        crate::evidence_markers::tag::WRITE_OK,
+        crate::evidence_markers::tag::WRITE_NOOP,
+        crate::evidence_markers::tag::CMD_OK,
+        crate::evidence_markers::tag::SEARCH_CODE_OK,
+        crate::evidence_markers::tag::SEARCH_CHECKED_OK,
+        crate::evidence_markers::tag::SEARCH_MEMORY_OK,
+        crate::evidence_markers::tag::PATCH_FUNCTION_OK,
+        crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK,
+        crate::evidence_markers::tag::DIFF_PATCH_OK,
+        crate::evidence_markers::tag::REPLACE_LINES_OK,
         "[ACTION FAILED]",
-        "[HALT]",
+        crate::evidence_markers::tag::HALT,
         "[HALT_REJECTED",
         "[DAG LINEAGE",
         "[PROPOSITION]",
-        "[CRITIC_VETO]",
+        crate::evidence_markers::tag::CRITIC_VETO,
         "[AUTO_VERIFY_READ]",
         "[NODE PHASE]",
     ];

@@ -42,7 +42,7 @@ impl CorticalLoop {
                     && std::fs::read_to_string(path)
                         .map(|c| c.lines().filter(|l| !l.trim().is_empty()).count() >= 10)
                         .unwrap_or(false);
-                if big_existing && cleaned.contains("[WRITE_CONFORMANCE_FAILED]") {
+                if big_existing && cleaned.contains(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED) {
                     if cleaned.matches("[WRITE_REJECTED_EXISTING]").count() >= 4 {
                         return Some(CortexState::Fail { belief: current_belief });
                     }
@@ -81,10 +81,10 @@ impl CorticalLoop {
             if !defects.is_empty() {
                 let cleaned_ev = strip_read_bodies_for_markers(&session.local_evidence);
                 if std::path::Path::new(&cpath).is_file()
-                    && cleaned_ev.contains("[WRITE_CONFORMANCE_FAILED]")
+                    && cleaned_ev.contains(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
                 {
                     let failure: String = cleaned_ev
-                        .rfind("[WRITE_CONFORMANCE_FAILED]")
+                        .rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
                         .map(|i| cleaned_ev[i..].chars().take(16_000).collect())
                         .unwrap_or_default();
                     let current: String = std::fs::read_to_string(&cpath)
@@ -210,7 +210,7 @@ impl CorticalLoop {
                 let stripped = strip_read_bodies_for_markers(&session.local_evidence);
                 let since = stripped
                     .rfind(&format!("[WRITE_OK] {}", path))
-                    .or_else(|| stripped.rfind("[WRITE_OK]"))
+                    .or_else(|| stripped.rfind(crate::evidence_markers::tag::WRITE_OK))
                     .map(|i| i + 1)
                     .unwrap_or(0);
                 let prior = stripped[since..].matches("[WRITE_TRUNCATION]").count();
@@ -360,11 +360,11 @@ impl CorticalLoop {
                     let stripped = strip_read_bodies_for_markers(&session.local_evidence);
                     let since = stripped
                         .rfind(&format!("[WRITE_OK] {}", path))
-                        .or_else(|| stripped.rfind("[WRITE_OK]"))
+                        .or_else(|| stripped.rfind(crate::evidence_markers::tag::WRITE_OK))
                         .map(|i| i + 1)
                         .unwrap_or(0);
                     let prior = stripped[since..].matches("[WRITE_TRUNCATION]").count()
-                        + stripped[since..].matches("[WRITE_CONFORMANCE_FAILED]").count()
+                        + stripped[since..].matches(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED).count()
                         + stripped[since..].matches("[PRIOR_CONFORMANCE_FAILED]").count();
                     if prior < 2 {
                         let mut reasons: Vec<String> = Vec::new();

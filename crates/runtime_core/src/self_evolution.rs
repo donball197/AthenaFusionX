@@ -301,7 +301,7 @@ fn cluster_log_line(line: &str) -> Option<&'static str> {
         Some("CRITIC_VETO")
     } else if line.contains("[WRITE_CONFORMANCE_TERMINAL]") {
         Some("WRITE_CONFORMANCE_TERMINAL")
-    } else if line.contains("[WRITE_CONFORMANCE_FAILED]") {
+    } else if line.contains(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED) {
         Some("WRITE_CONFORMANCE_FAILED")
     } else if line.contains("[ACTION FAILED]") {
         Some("ACTION_FAILED")

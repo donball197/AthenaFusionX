@@ -107,12 +107,12 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
                 let target = &ctx.unwritten_targets[0];
                 let cleaned_ev = strip_read_bodies_for_markers(ctx.evidence);
                 let slice_attached =
-                    cleaned_ev.rfind("[WRITE_CONFORMANCE_FAILED]").is_some_and(|pos| {
+                    cleaned_ev.rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED).is_some_and(|pos| {
                         ctx.evidence[pos..]
                             .contains(&format!("[CONFORMANCE_FILE_SLICE] {}", target))
                     });
                 let latest_fail_needs_unread_inspect =
-                    cleaned_ev.rfind("[WRITE_CONFORMANCE_FAILED]").is_some_and(|pos| {
+                    cleaned_ev.rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED).is_some_and(|pos| {
                         let tail = &cleaned_ev[pos..];
                         !ctx.recon_ready_for_write
                             || tail.contains("ModuleNotFoundError:")
@@ -161,7 +161,7 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
                 && fs.read_to_string(target.as_str())
                     .map(|c| c.lines().filter(|l| !l.trim().is_empty()).count() >= 10)
                     .unwrap_or(false);
-            let prior_attempt = cleaned_ev.contains("[WRITE_CONFORMANCE_FAILED]")
+            let prior_attempt = cleaned_ev.contains(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
                 || artifact_vetoed_after_last_write(ctx.evidence);
             logs.push(format!(
                 "[LOCK DEBUG] on_disk={} multiline={} prior={} structured_early={}",
@@ -175,7 +175,7 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
                 && (!ctx.requires_structured_deliverable_early || target.ends_with(".py"))
             {
                 let slice_attached =
-                    cleaned_ev.rfind("[WRITE_CONFORMANCE_FAILED]").is_some_and(|pos| {
+                    cleaned_ev.rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED).is_some_and(|pos| {
                         ctx.evidence[pos..]
                             .contains(&format!("[CONFORMANCE_FILE_SLICE] {}", target))
                     });
@@ -233,7 +233,7 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
             let target = &ctx.contract.required_artifact_paths[0].path;
             let cleaned_ev = strip_read_bodies_for_markers(ctx.evidence);
             let slice_attached =
-                cleaned_ev.rfind("[WRITE_CONFORMANCE_FAILED]").is_some_and(|pos| {
+                cleaned_ev.rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED).is_some_and(|pos| {
                     ctx.evidence[pos..]
                         .contains(&format!("[CONFORMANCE_FILE_SLICE] {}", target))
                 });
@@ -410,9 +410,9 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
                 .lines()
                 .rev()
                 .map(str::trim_start)
-                .find(|l| l.starts_with("[CRITIC_VETO]") || l.starts_with("[HALT_REJECTED"))
+                .find(|l| l.starts_with(crate::evidence_markers::tag::CRITIC_VETO) || l.starts_with("[HALT_REJECTED"))
                 .map(|l| {
-                    let kind = if l.starts_with("[CRITIC_VETO]") {
+                    let kind = if l.starts_with(crate::evidence_markers::tag::CRITIC_VETO) {
                         "rejected by the Adversarial Critic"
                     } else {
                         "not accepted by deterministic completion verification"
@@ -422,7 +422,7 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
                 .unwrap_or(("rejected", String::new()));
             let since_last_ok = strip_read_bodies_for_markers(ctx.evidence);
             let last_ok =
-                ["[WRITE_OK]", "[READ_OK]", "[READ_CHUNK_OK]", "[CMD_OK]", "[SEARCH_CODE_OK]"]
+                [crate::evidence_markers::tag::WRITE_OK, crate::evidence_markers::tag::READ_OK, crate::evidence_markers::tag::READ_CHUNK_OK, crate::evidence_markers::tag::CMD_OK, crate::evidence_markers::tag::SEARCH_CODE_OK]
                     .iter()
                     .filter_map(|m| since_last_ok.rfind(m))
                     .max()

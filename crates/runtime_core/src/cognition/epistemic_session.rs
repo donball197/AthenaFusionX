@@ -49,7 +49,7 @@ fn distill_to_proposition(raw: &str) -> (String, Option<EpistemicTuple>) {
     let first = lines[0].trim();
 
     // 1. Distill [READ_OK]
-    if first.starts_with("[READ_OK]") || first.starts_with("[READ_CHUNK_OK]") {
+    if first.starts_with(crate::evidence_markers::tag::READ_OK) || first.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK) {
         let path = first.split_whitespace().nth(1).unwrap_or("unknown_file");
         let mut key_symbols = Vec::new();
         for l in lines.iter().skip(1) {
@@ -73,7 +73,7 @@ fn distill_to_proposition(raw: &str) -> (String, Option<EpistemicTuple>) {
     }
 
     // 2. Distill [SEARCH_CODE_OK]
-    if first.starts_with("[SEARCH_CODE_OK]") {
+    if first.starts_with(crate::evidence_markers::tag::SEARCH_CODE_OK) {
         let is_empty = raw.contains("No code matches found");
         let path = raw.split("Path:").nth(1).and_then(|s| s.split('|').next()).unwrap_or("").trim();
         let query = raw
@@ -111,7 +111,7 @@ fn distill_to_proposition(raw: &str) -> (String, Option<EpistemicTuple>) {
     // Memory retrieval is evidence about prior experience, not proof that
     // the current objective is complete. Keep successful recall and empty
     // recall explicitly distinguishable so cognition can use both outcomes.
-    if first.starts_with("[SEARCH_MEMORY_OK]") {
+    if first.starts_with(crate::evidence_markers::tag::SEARCH_MEMORY_OK) {
         let summary = lines
             .iter()
             .skip(1)
@@ -143,7 +143,7 @@ fn distill_to_proposition(raw: &str) -> (String, Option<EpistemicTuple>) {
     }
 
     // 4. Distill [CMD_OK] / [COMPILE_OK]
-    if first.starts_with("[CMD_OK]") || first.starts_with("[COMPILE_OK]") {
+    if first.starts_with(crate::evidence_markers::tag::CMD_OK) || first.starts_with(crate::evidence_markers::tag::COMPILE_OK) {
         let tuple = EpistemicTuple::new("COMMAND", "status", "SUCCESS", first, 1.0);
         return (first.to_string(), Some(tuple));
     }

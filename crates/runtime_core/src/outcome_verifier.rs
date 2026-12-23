@@ -54,7 +54,7 @@ impl OutcomeVerifier {
             let met = match cond {
                 CompletionCondition::ReadMarkerAcquired => own_evidence.lines().any(|l| {
                     let t = l.trim_start();
-                    t.starts_with("[READ_OK]") || t.starts_with("[READ_CHUNK_OK]")
+                    t.starts_with(crate::evidence_markers::tag::READ_OK) || t.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
                 }),
                 CompletionCondition::ReadPathAcquired { path } => {
                     let expected = path.trim();
@@ -64,7 +64,7 @@ impl OutcomeVerifier {
                     typed_sc || crate::evidence_paths::read_path_satisfied(local_evidence, expected)
                 }
                 CompletionCondition::SearchMarkerAcquired => {
-                    own_evidence.lines().any(|l| l.trim_start().starts_with("[SEARCH_CODE_OK]"))
+                    own_evidence.lines().any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::SEARCH_CODE_OK))
                 }
                 CompletionCondition::SearchTermAcquired { term } => {
                     // Term matching lives in evidence_markers::search_term_satisfied --
@@ -76,10 +76,10 @@ impl OutcomeVerifier {
                     crate::evidence_markers::search_checked_satisfied(local_evidence, target)
                 }
                 CompletionCondition::SearchMemoryMarkerAcquired => {
-                    own_evidence.lines().any(|l| l.trim_start().starts_with("[SEARCH_MEMORY_OK]"))
+                    own_evidence.lines().any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::SEARCH_MEMORY_OK))
                 }
                 CompletionCondition::WriteMarkerAcquired => {
-                    own_evidence.lines().any(|l| l.trim_start().starts_with("[WRITE_OK]"))
+                    own_evidence.lines().any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::WRITE_OK))
                 }
                 CompletionCondition::WritePathAcquired { path } => {
                     let expected = path.trim();
@@ -110,15 +110,15 @@ impl OutcomeVerifier {
                         let (mut last_ok, mut last_fail) = (None, None);
                         let mut offset = 0usize;
                         for line in local_evidence.split('\n') {
-                            if line.starts_with("[WRITE_OK]")
-                                || line.starts_with("[WRITE_NOOP]")
-                                || line.starts_with("[DIFF_PATCH_OK]")
-                                || line.starts_with("[REPLACE_LINES_OK]")
-                                || line.starts_with("[PATCH_FUNCTION_OK]")
+                            if line.starts_with(crate::evidence_markers::tag::WRITE_OK)
+                                || line.starts_with(crate::evidence_markers::tag::WRITE_NOOP)
+                                || line.starts_with(crate::evidence_markers::tag::DIFF_PATCH_OK)
+                                || line.starts_with(crate::evidence_markers::tag::REPLACE_LINES_OK)
+                                || line.starts_with(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
                                 || line.starts_with("[CONFORMANCE_PASSED]")
                             {
                                 last_ok = Some(offset);
-                            } else if line.starts_with("[WRITE_CONFORMANCE_FAILED]")
+                            } else if line.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
                                 || line.starts_with(">> [WRITE CONFORMANCE]")
                             {
                                 last_fail = Some(offset);
@@ -186,7 +186,7 @@ impl OutcomeVerifier {
                             local_evidence[i..].find('\n').map(|j| &local_evidence[i + j + 1..])
                         })
                         .unwrap_or(local_evidence);
-                    let reject_after_ok = match (own.rfind("[HALT_REJECTED"), own.rfind("[CMD_OK]"))
+                    let reject_after_ok = match (own.rfind("[HALT_REJECTED"), own.rfind(crate::evidence_markers::tag::CMD_OK))
                     {
                         (Some(r), Some(o)) if r > o => true,
                         (Some(_), None) => true,
@@ -210,7 +210,7 @@ impl OutcomeVerifier {
                     verify_lineage_provenance(local_evidence)
                 }
                 CompletionCondition::HaltDelivered => {
-                    own_evidence.lines().any(|l| l.trim_start().starts_with("[HALT]"))
+                    own_evidence.lines().any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::HALT))
                         && crate::halt_gate::halt_range_gate(&own_evidence).is_none()
                 }
                 CompletionCondition::ReadFunctionMarkerAcquired { path, function_name } => {
@@ -253,7 +253,7 @@ impl OutcomeVerifier {
                     // stayed false for all 60 turns.
                     let mut seen_paths = std::collections::HashSet::new();
                     for l in own_evidence.lines() {
-                        if let Some(path) = l.strip_prefix("[READ_OK]") {
+                        if let Some(path) = l.strip_prefix(crate::evidence_markers::tag::READ_OK) {
                             let path = path.trim();
                             if !path.is_empty() {
                                 seen_paths.insert(path.to_string());
@@ -344,7 +344,7 @@ pub fn conformance_passed_and_current(evidence: &str) -> bool {
         let t = line.trim_start();
         if t.starts_with("[CONFORMANCE_PASSED]") {
             pass_i = Some(i);
-        } else if t.starts_with("[WRITE_CONFORMANCE_FAILED]")
+        } else if t.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
             || t.starts_with(">> [WRITE CONFORMANCE]")
         {
             fail_i = Some(i);

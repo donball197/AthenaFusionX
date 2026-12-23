@@ -20,7 +20,7 @@ pub fn build_enhanced_mission(
             && !target.ends_with(".txt")
             && std::path::Path::new(target.as_str()).is_file()
             && crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
-                .contains("[WRITE_CONFORMANCE_FAILED]")
+                .contains(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
             && std::fs::read_to_string(target.as_str())
                 .map(|c| c.lines().filter(|l| !l.trim().is_empty()).count() >= 10)
                 .unwrap_or(false);
@@ -310,8 +310,8 @@ pub fn conformance_feedback(evidence: &str) -> String {
     }
 
     let mut failures: Vec<String> = Vec::new();
-    if let Some(f_start) = lines.iter().rposition(|l| l.starts_with("[WRITE_CONFORMANCE_FAILED]")) {
-        let first = lines[f_start].strip_prefix("[WRITE_CONFORMANCE_FAILED]").unwrap_or("").trim();
+    if let Some(f_start) = lines.iter().rposition(|l| l.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)) {
+        let first = lines[f_start].strip_prefix(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED).unwrap_or("").trim();
         let mut block = String::new();
         if !first.is_empty() {
             block.push_str(first);
@@ -356,14 +356,14 @@ pub fn conformance_feedback(evidence: &str) -> String {
 
     // NOOP / REPLACE_LINES_REJECTED count only if newer than the last real mutation.
     let last_ok = lines.iter().rposition(|l| {
-        l.starts_with("[WRITE_OK]")
-            || l.starts_with("[REPLACE_LINES_OK]")
-            || l.starts_with("[DIFF_PATCH_OK]")
-            || l.starts_with("[PATCH_FUNCTION_OK]")
+        l.starts_with(crate::evidence_markers::tag::WRITE_OK)
+            || l.starts_with(crate::evidence_markers::tag::REPLACE_LINES_OK)
+            || l.starts_with(crate::evidence_markers::tag::DIFF_PATCH_OK)
+            || l.starts_with(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
     });
     let noop = lines
         .iter()
-        .rposition(|l| l.starts_with("[WRITE_NOOP]"))
+        .rposition(|l| l.starts_with(crate::evidence_markers::tag::WRITE_NOOP))
         .filter(|&i| last_ok.is_none_or(|o| i > o))
         .map(|i| lines[i]);
     let replace_rejected = lines
@@ -394,18 +394,18 @@ pub fn conformance_feedback(evidence: &str) -> String {
         let last_progress = lines
             .iter()
             .rposition(|l| {
-                l.starts_with("[WRITE_OK]")
-                    || l.starts_with("[WRITE_NOOP]")
-                    || l.starts_with("[READ_OK]")
-                    || l.starts_with("[READ_CHUNK_OK]")
-                    || l.starts_with("[CMD_OK]")
-                    || l.starts_with("[SEARCH_CODE_OK]")
-                    || l.starts_with("[SEARCH_MEMORY_OK]")
+                l.starts_with(crate::evidence_markers::tag::WRITE_OK)
+                    || l.starts_with(crate::evidence_markers::tag::WRITE_NOOP)
+                    || l.starts_with(crate::evidence_markers::tag::READ_OK)
+                    || l.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
+                    || l.starts_with(crate::evidence_markers::tag::CMD_OK)
+                    || l.starts_with(crate::evidence_markers::tag::SEARCH_CODE_OK)
+                    || l.starts_with(crate::evidence_markers::tag::SEARCH_MEMORY_OK)
             })
             .map(|i| i + 1)
             .unwrap_or(0);
         for l in lines[last_progress..].iter().rev() {
-            if let Some(rest) = l.strip_prefix("[CRITIC_VETO]") {
+            if let Some(rest) = l.strip_prefix(crate::evidence_markers::tag::CRITIC_VETO) {
                 let r = rest.trim();
                 if r.contains("CONTENT CONSISTENCY GATE:")
                     || r.contains("GROUNDING GATE:")

@@ -71,24 +71,24 @@ pub fn recompute_reliability(raw: &str) -> f32 {
         }
         return 0.0;
     }
-    if trimmed.contains("[WRITE_OK]")
+    if trimmed.contains(crate::evidence_markers::tag::WRITE_OK)
         || has_patch_satisfied_marker(trimmed)
         || cmd_ok_binds_command(trimmed)
-        || trimmed.contains("[READ_OK]")
-        || trimmed.contains("[READ_CHUNK_OK]")
-        || trimmed.contains("[READ_FUNCTION_OK]")
+        || trimmed.contains(crate::evidence_markers::tag::READ_OK)
+        || trimmed.contains(crate::evidence_markers::tag::READ_CHUNK_OK)
+        || trimmed.contains(crate::evidence_markers::tag::READ_FUNCTION_OK)
     {
         return 1.0;
     }
-    if trimmed.contains("[WRITE_NOOP]")
-        || trimmed.contains("[SEARCH_CODE_OK]")
-        || trimmed.contains("[SEARCH_CHECKED_OK]")
-        || trimmed.contains("[SEARCH_MEMORY_OK]")
+    if trimmed.contains(crate::evidence_markers::tag::WRITE_NOOP)
+        || trimmed.contains(crate::evidence_markers::tag::SEARCH_CODE_OK)
+        || trimmed.contains(crate::evidence_markers::tag::SEARCH_CHECKED_OK)
+        || trimmed.contains(crate::evidence_markers::tag::SEARCH_MEMORY_OK)
         || has_recon_marker(trimmed)
     {
         return 0.85;
     }
-    if trimmed.contains("[HALT]") {
+    if trimmed.contains(crate::evidence_markers::tag::HALT) {
         return 0.50;
     }
     0.10
@@ -117,13 +117,13 @@ pub fn from_executed_action(action: &AgentAction, raw_evidence: &str) -> TypedEv
             )
         }
         AgentAction::SearchCode { path, query, .. } => {
-            let ok = raw_evidence.contains("[SEARCH_CODE_OK]")
-                || raw_evidence.contains("[SEARCH_CHECKED_OK]");
+            let ok = raw_evidence.contains(crate::evidence_markers::tag::SEARCH_CODE_OK)
+                || raw_evidence.contains(crate::evidence_markers::tag::SEARCH_CHECKED_OK);
             let target = format!("{}:{}", canonical_target(path), query.trim());
             (TypedEvidenceKind::Search, "search_code", Some(target), ok)
         }
         AgentAction::SearchMemory { query, .. } => {
-            let ok = raw_evidence.contains("[SEARCH_MEMORY_OK]");
+            let ok = raw_evidence.contains(crate::evidence_markers::tag::SEARCH_MEMORY_OK);
             (TypedEvidenceKind::SearchMemory, "search_memory", Some(query.trim().to_string()), ok)
         }
         AgentAction::WriteFile { path, .. } => {
@@ -150,7 +150,7 @@ pub fn from_executed_action(action: &AgentAction, raw_evidence: &str) -> TypedEv
             (TypedEvidenceKind::Command, "command", Some(norm), ok)
         }
         AgentAction::Halt { .. } => {
-            let ok = raw_evidence.contains("[HALT]");
+            let ok = raw_evidence.contains(crate::evidence_markers::tag::HALT);
             (TypedEvidenceKind::Halt, "halt", None, ok)
         }
         _ => (TypedEvidenceKind::Other, "other", None, false),
@@ -198,7 +198,7 @@ pub fn parse_read_evidence_records(evidence: &str) -> Vec<TypedEvidence> {
                 .is_none_or(|m| idx > m)
         };
         let t = line.trim_start();
-        if let Some(rest) = t.strip_prefix("[READ_OK]") {
+        if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::READ_OK) {
             let path = canonical_target(rest.trim());
             if !path.is_empty() && fresh(&path) {
                 out.push(TypedEvidence::new(

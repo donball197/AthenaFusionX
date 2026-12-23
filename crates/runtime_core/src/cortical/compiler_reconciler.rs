@@ -45,7 +45,7 @@ impl CorticalLoop {
         }
         let line_names_path = |line: &str, mp_norm: &str| -> bool {
             let t = line.trim_start();
-            if let Some(rest) = t.strip_prefix("[ATOMIC_PATCH_OK]") {
+            if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::ATOMIC_PATCH_OK) {
                 if let (Some(lb), Some(rb)) = (rest.find('['), rest.rfind(']')) {
                     if lb < rb {
                         return rest[lb + 1..rb]
@@ -56,17 +56,17 @@ impl CorticalLoop {
                 return false;
             }
             let extracted = if let Some(rest) = t
-                .strip_prefix("[WRITE_OK]")
-                .or_else(|| t.strip_prefix("[WRITE_NOOP]"))
-                .or_else(|| t.strip_prefix("[REPLACE_LINES_OK]"))
+                .strip_prefix(crate::evidence_markers::tag::WRITE_OK)
+                .or_else(|| t.strip_prefix(crate::evidence_markers::tag::WRITE_NOOP))
+                .or_else(|| t.strip_prefix(crate::evidence_markers::tag::REPLACE_LINES_OK))
             {
                 rest.split_whitespace().next()
-            } else if let Some(rest) = t.strip_prefix("[DIFF_PATCH_OK]") {
+            } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::DIFF_PATCH_OK) {
                 let r = rest.trim();
                 r.strip_prefix("Applied changes to ").unwrap_or(r).split_whitespace().next()
             } else if let Some(rest) = t
-                .strip_prefix("[PATCH_FUNCTION_OK]")
-                .or_else(|| t.strip_prefix("[PATCH_IDEMPOTENT_OK]"))
+                .strip_prefix(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
+                .or_else(|| t.strip_prefix(crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK))
             {
                 rest.trim().rsplit_once(':').map(|(pp, _)| pp.trim())
             } else {

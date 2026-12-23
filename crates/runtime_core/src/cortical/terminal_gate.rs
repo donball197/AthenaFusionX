@@ -29,18 +29,18 @@ pub fn classify_archetype(c: &SubgoalContract) -> MissionArchetype {
 
 fn mutation_line_matches_path(line: &str, target: &str) -> bool {
     let t = line.trim_start();
-    let cand = if let Some(r) = t.strip_prefix("[WRITE_OK]") {
+    let cand = if let Some(r) = t.strip_prefix(crate::evidence_markers::tag::WRITE_OK) {
         let r = r.trim();
         r.strip_prefix("Successfully synthesized and wrote report to ")
             .unwrap_or(r)
             .trim()
-    } else if let Some(r) = t.strip_prefix("[DIFF_PATCH_OK]") {
+    } else if let Some(r) = t.strip_prefix(crate::evidence_markers::tag::DIFF_PATCH_OK) {
         let r = r.trim();
         r.strip_prefix("Applied changes to ").unwrap_or(r).trim()
-    } else if let Some(r) = t.strip_prefix("[REPLACE_LINES_OK]") {
+    } else if let Some(r) = t.strip_prefix(crate::evidence_markers::tag::REPLACE_LINES_OK) {
         let r = r.trim();
         r.rfind(" in ").map_or("", |i| r[i + 4..].trim())
-    } else if let Some(r) = t.strip_prefix("[PATCH_FUNCTION_OK]") {
+    } else if let Some(r) = t.strip_prefix(crate::evidence_markers::tag::PATCH_FUNCTION_OK) {
         let r = r.trim();
         r.split_once(':').map_or("", |(p, _)| p.trim())
     } else {

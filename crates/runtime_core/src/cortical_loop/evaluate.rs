@@ -11,16 +11,16 @@ fn evaluator_strategy_label(
     unresolved_pytest: bool,
     mutation_path: Option<&str>,
 ) -> String {
-    let is_read = evidence.contains("[READ_CHUNK_OK]") || evidence.contains("[READ_OK]");
-    let is_search = evidence.contains("[SEARCH_CODE_OK]");
+    let is_read = evidence.contains(crate::evidence_markers::tag::READ_CHUNK_OK) || evidence.contains(crate::evidence_markers::tag::READ_OK);
+    let is_search = evidence.contains(crate::evidence_markers::tag::SEARCH_CODE_OK);
     let is_write = !is_read
         && [
-            "[WRITE_OK]",
-            "[WRITE_NOOP]",
-            "[PATCH_FUNCTION_OK]",
-            "[PATCH_IDEMPOTENT_OK]",
-            "[DIFF_PATCH_OK]",
-            "[REPLACE_LINES_OK]",
+            crate::evidence_markers::tag::WRITE_OK,
+            crate::evidence_markers::tag::WRITE_NOOP,
+            crate::evidence_markers::tag::PATCH_FUNCTION_OK,
+            crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK,
+            crate::evidence_markers::tag::DIFF_PATCH_OK,
+            crate::evidence_markers::tag::REPLACE_LINES_OK,
         ]
         .iter()
         .any(|m| evidence.contains(m));
@@ -66,9 +66,9 @@ fn apply_error_fallback(
 ) -> (&'static str, f32) {
     use crate::epistemic_engine::CriticResponse;
     let conformance_failed = current_evidence_has_conformance_failure(evidence);
-    let has_compile = evidence.contains("[COMPILE_OK]") && !conformance_failed;
-    let has_patch = evidence.contains("[PATCH_FUNCTION_OK]") && !conformance_failed;
-    let has_recon = ["[READ_CHUNK_OK]", "[READ_OK]", "[READ_FUNCTION_OK]", "[SEARCH_CODE_OK]"]
+    let has_compile = evidence.contains(crate::evidence_markers::tag::COMPILE_OK) && !conformance_failed;
+    let has_patch = evidence.contains(crate::evidence_markers::tag::PATCH_FUNCTION_OK) && !conformance_failed;
+    let has_recon = [crate::evidence_markers::tag::READ_CHUNK_OK, crate::evidence_markers::tag::READ_OK, crate::evidence_markers::tag::READ_FUNCTION_OK, crate::evidence_markers::tag::SEARCH_CODE_OK]
         .iter()
         .any(|m| evidence.contains(m));
 
@@ -253,7 +253,7 @@ impl CorticalLoop {
                 if is_halt_action
                     && crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
                         .lines()
-                        .any(|line| line.starts_with("[WRITE_CONFORMANCE_FAILED]"))
+                        .any(|line| line.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED))
                 {
                     self.log(
                         "\x1b[1;33m>> [CORTEX] HALT rejected: unresolved deliverable write-conformance failure.\x1b[0m"
@@ -353,7 +353,7 @@ impl CorticalLoop {
                 if (ev_trim.starts_with("[ACTION FAILED]")
                     || ev_trim.starts_with("[REPLACE_LINES_REJECTED]")
                     || ev_trim.starts_with("[DIFF_PATCH_REJECTED]")
-                    || ev_trim.starts_with("[WRITE_NOOP]"))
+                    || ev_trim.starts_with(crate::evidence_markers::tag::WRITE_NOOP))
                     && !evidence.contains("_OK]")
                     && eval.confidence_modifier > 0.0
                 {
@@ -440,7 +440,7 @@ impl CorticalLoop {
                     // A halt that admits an unmet criterion / gate refusal reaches
                     // `after < before` only because HaltDelivered itself became satisfied.
                     // That is not progress; do not floor its (negative) modifier.
-                    let halt_admits_failure = ev_trim.starts_with("[HALT]") && {
+                    let halt_admits_failure = ev_trim.starts_with(crate::evidence_markers::tag::HALT) && {
                         let l = ev_trim.to_ascii_lowercase();
                         [
                             "not met",
@@ -630,7 +630,7 @@ impl CorticalLoop {
                             if !p.is_empty() && !pending.contains(&p) {
                                 pending.push(p);
                             }
-                        } else if let Some(p) = t.strip_prefix("[READ_OK]") {
+                        } else if let Some(p) = t.strip_prefix(crate::evidence_markers::tag::READ_OK) {
                             let p = p.trim();
                             pending.retain(|q| q.as_str() != p);
                         }
@@ -748,7 +748,7 @@ impl CorticalLoop {
                         let mut in_halt = false;
                         for line in session.local_evidence.lines() {
                             let t = line.trim_start();
-                            if t.starts_with("[HALT]") {
+                            if t.starts_with(crate::evidence_markers::tag::HALT) {
                                 in_halt = true;
                                 continue;
                             }
@@ -1141,7 +1141,7 @@ verification: {}. Rewrite the complete artifact before halting.\n",
                         let has_halt = session
                             .local_evidence
                             .lines()
-                            .any(|l| l.trim_start().starts_with("[HALT]"));
+                            .any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::HALT));
                         let cited = crate::halt_gate::cited_ranges(&session.local_evidence);
                         let gate = crate::halt_gate::halt_range_gate(&session.local_evidence);
                         let ledgers: Vec<String> =
@@ -1185,11 +1185,11 @@ verification: {}. Rewrite the complete artifact before halting.\n",
                     if let Some(path) = mutation_path.as_ref().filter(|path| {
                         evidence.lines().any(|l| {
                             let t = l.trim_start();
-                            (t.starts_with("[WRITE_OK]")
-                                || t.starts_with("[DIFF_PATCH_OK]")
-                                || t.starts_with("[PATCH_FUNCTION_OK]")
-                                || t.starts_with("[REPLACE_LINES_OK]")
-                                || t.starts_with("[ATOMIC_PATCH_OK]"))
+                            (t.starts_with(crate::evidence_markers::tag::WRITE_OK)
+                                || t.starts_with(crate::evidence_markers::tag::DIFF_PATCH_OK)
+                                || t.starts_with(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
+                                || t.starts_with(crate::evidence_markers::tag::REPLACE_LINES_OK)
+                                || t.starts_with(crate::evidence_markers::tag::ATOMIC_PATCH_OK))
                                 && t.contains(path.as_str())
                         })
                     }) {
@@ -1314,16 +1314,16 @@ fn evidence_has_line_marker(clean: &str, marker: &str) -> bool {
 
 fn is_read_or_search_only_evidence(evidence: &str) -> bool {
     let t = evidence.trim_start();
-    let is_ro = t.starts_with("[READ_OK]")
-        || t.starts_with("[READ_CHUNK_OK]")
-        || t.starts_with("[READ_FUNCTION_OK]")
-        || t.starts_with("[SEARCH_CODE_OK]");
+    let is_ro = t.starts_with(crate::evidence_markers::tag::READ_OK)
+        || t.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
+        || t.starts_with(crate::evidence_markers::tag::READ_FUNCTION_OK)
+        || t.starts_with(crate::evidence_markers::tag::SEARCH_CODE_OK);
     if !is_ro {
         return false;
     }
     let clean = crate::cortical::util::strip_read_bodies_for_markers(evidence);
-    !evidence_has_line_marker(&clean, "[CMD_OK]")
-        && !evidence_has_line_marker(&clean, "[WRITE_OK]")
+    !evidence_has_line_marker(&clean, crate::evidence_markers::tag::CMD_OK)
+        && !evidence_has_line_marker(&clean, crate::evidence_markers::tag::WRITE_OK)
         && !evidence_has_line_marker(&clean, "[WRITE_ACCEPTED]")
 }
 
@@ -1332,7 +1332,7 @@ fn current_evidence_has_conformance_failure(evidence: &str) -> bool {
         return false;
     }
     let clean = crate::cortical::util::strip_read_bodies_for_markers(evidence);
-    evidence_has_line_marker(&clean, "[WRITE_CONFORMANCE_FAILED]")
+    evidence_has_line_marker(&clean, crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
         || evidence_has_line_marker(&clean, ">> [WRITE CONFORMANCE] [WRITE_CONFORMANCE_FAILED]")
 }
 

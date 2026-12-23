@@ -87,10 +87,10 @@ impl Evidence {
         let provenance = if crate::evidence_markers::has_mutation_marker(&obs.raw)
             || crate::evidence_markers::has_patch_satisfied_marker(&obs.raw)
             || crate::evidence_markers::has_recon_marker(&obs.raw)
-            || obs.raw.contains("[WRITE_NOOP]")
-            || obs.raw.contains("[READ_FUNCTION_OK]")
-            || obs.raw.contains("[SEARCH_CHECKED_OK]")
-            || obs.raw.contains("[SEARCH_MEMORY_OK]")
+            || obs.raw.contains(crate::evidence_markers::tag::WRITE_NOOP)
+            || obs.raw.contains(crate::evidence_markers::tag::READ_FUNCTION_OK)
+            || obs.raw.contains(crate::evidence_markers::tag::SEARCH_CHECKED_OK)
+            || obs.raw.contains(crate::evidence_markers::tag::SEARCH_MEMORY_OK)
         {
             ProvenanceLevel::Observed { byte_count: obs.raw.len() }
         } else {

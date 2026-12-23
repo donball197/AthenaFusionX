@@ -10,7 +10,7 @@ pub(crate) fn math_command_satisfied(evidence: &str) -> bool {
         && evidence.contains("ANY TABLE")
         && evidence.contains("ALL_COMMUTATIVE")
         && evidence.contains("DUALITY_ALL_36")
-        && (evidence.contains("[CMD_OK]") || evidence.contains("Status: exit status: 0"))
+        && (evidence.contains(crate::evidence_markers::tag::CMD_OK) || evidence.contains("Status: exit status: 0"))
 }
 
 fn has_word_unnegated(text: &str, word: &str) -> bool {

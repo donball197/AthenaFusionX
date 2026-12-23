@@ -1,12 +1,12 @@
 //! Evidence support for halt evaluation.
 
 const SUCCESS_MARKERS: &[&str] = &[
-    "[WRITE_OK]",
-    "[CMD_OK]",
-    "[READ_OK]",
-    "[REPLACE_LINES_OK]",
-    "[PATCH_FUNCTION_OK]",
-    "[COMPILE_OK]",
+    crate::evidence_markers::tag::WRITE_OK,
+    crate::evidence_markers::tag::CMD_OK,
+    crate::evidence_markers::tag::READ_OK,
+    crate::evidence_markers::tag::REPLACE_LINES_OK,
+    crate::evidence_markers::tag::PATCH_FUNCTION_OK,
+    crate::evidence_markers::tag::COMPILE_OK,
 ];
 
 /// The most recent `max_lines` distinct lines of `evidence` that start with a

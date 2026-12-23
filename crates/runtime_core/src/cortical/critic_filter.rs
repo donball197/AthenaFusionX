@@ -177,7 +177,7 @@ impl CorticalLoop {
                     .any(|k| k.starts_with("replace_lines:") || k.starts_with("diff_patch:"));
             let in_conformance_repair =
                 crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
-                    .contains("[WRITE_CONFORMANCE_FAILED]");
+                    .contains(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED);
             let decay_amount = if in_conformance_repair {
                 if edit_repeat {
                     0.10
@@ -285,13 +285,13 @@ impl CorticalLoop {
                     .matches("[STUCK_FORCED_REREAD]")
                     .count();
                     if reread_count < 2
-                        && session.local_evidence.contains("[WRITE_CONFORMANCE_FAILED]")
+                        && session.local_evidence.contains(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
                     {
                         let failing_path = session
                             .local_evidence
                             .lines()
                             .rev()
-                            .find(|l| l.starts_with("[WRITE_CONFORMANCE_FAILED]"))
+                            .find(|l| l.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED))
                             .and_then(|l| {
                                 l.find('`').and_then(|i| {
                                     l[i + 1..].find('`').map(|j| l[i + 1..i + 1 + j].to_string())

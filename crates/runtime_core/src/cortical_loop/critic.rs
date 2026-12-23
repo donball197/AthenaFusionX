@@ -14,9 +14,9 @@ fn tail_has_slice_without_mutation(tail: &str, path: &str) -> bool {
         .or_else(|| tail.rfind(&alt_needle))
         .is_some_and(|spos| {
             let after_slice = &tail[spos..];
-            !after_slice.contains("[REPLACE_LINES_OK]")
-                && !after_slice.contains("[DIFF_PATCH_OK]")
-                && !after_slice.contains("[PATCH_FUNCTION_OK]")
+            !after_slice.contains(crate::evidence_markers::tag::REPLACE_LINES_OK)
+                && !after_slice.contains(crate::evidence_markers::tag::DIFF_PATCH_OK)
+                && !after_slice.contains(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
         })
 }
 
@@ -606,19 +606,19 @@ impl CorticalLoop {
             let tail = &session.local_evidence[start..];
             !tail.lines().any(|l| {
                 let t = l.trim_start();
-                t.starts_with("[READ_OK]")
-                    || t.starts_with("[READ_CHUNK_OK]")
-                    || t.starts_with("[READ_FUNCTION_OK]")
-                    || t.starts_with("[SEARCH_CODE_OK]")
-                    || t.starts_with("[SEARCH_MEMORY_OK]")
-                    || t.starts_with("[CMD_OK]")
-                    || t.starts_with("[WRITE_OK]")
-                    || t.starts_with("[WRITE_NOOP]")
-                    || t.starts_with("[PATCH_FUNCTION_OK]")
-                    || t.starts_with("[PATCH_IDEMPOTENT_OK]")
-                    || t.starts_with("[DIFF_PATCH_OK]")
-                    || t.starts_with("[REPLACE_LINES_OK]")
-                    || t.starts_with("[RUN_TESTS_OK]")
+                t.starts_with(crate::evidence_markers::tag::READ_OK)
+                    || t.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
+                    || t.starts_with(crate::evidence_markers::tag::READ_FUNCTION_OK)
+                    || t.starts_with(crate::evidence_markers::tag::SEARCH_CODE_OK)
+                    || t.starts_with(crate::evidence_markers::tag::SEARCH_MEMORY_OK)
+                    || t.starts_with(crate::evidence_markers::tag::CMD_OK)
+                    || t.starts_with(crate::evidence_markers::tag::WRITE_OK)
+                    || t.starts_with(crate::evidence_markers::tag::WRITE_NOOP)
+                    || t.starts_with(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
+                    || t.starts_with(crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK)
+                    || t.starts_with(crate::evidence_markers::tag::DIFF_PATCH_OK)
+                    || t.starts_with(crate::evidence_markers::tag::REPLACE_LINES_OK)
+                    || t.starts_with(crate::evidence_markers::tag::RUN_TESTS_OK)
                     || t.starts_with("[ACTION FAILED]")
             })
         });
@@ -1163,15 +1163,15 @@ impl CorticalLoop {
                 let cleaned =
                     super::strategize::strip_read_bodies_for_markers(&session.local_evidence);
                 let latest_fail_tail =
-                    cleaned.rfind("[WRITE_CONFORMANCE_FAILED]").map(|pos| &cleaned[pos..]);
+                    cleaned.rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED).map(|pos| &cleaned[pos..]);
                 let slice_covers_path = latest_fail_tail
                     .is_some_and(|tail| tail_has_slice_without_mutation(tail, path));
                 // After a successful mutation since the latest conformance failure (or overall
                 // outside conformance recovery), line numbers in evidence are stale — allow re-read.
                 let scope = latest_fail_tail.unwrap_or(cleaned.as_str());
-                let mutation_succeeded = scope.contains("[REPLACE_LINES_OK]")
-                    || scope.contains("[DIFF_PATCH_OK]")
-                    || scope.contains("[PATCH_FUNCTION_OK]")
+                let mutation_succeeded = scope.contains(crate::evidence_markers::tag::REPLACE_LINES_OK)
+                    || scope.contains(crate::evidence_markers::tag::DIFF_PATCH_OK)
+                    || scope.contains(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
                     || scope.contains("[CONFORMANCE_EDIT_NOTE]");
                 std::path::Path::new(path).exists()
                     && !slice_covers_path
@@ -1182,7 +1182,7 @@ impl CorticalLoop {
                 let cleaned =
                     super::strategize::strip_read_bodies_for_markers(&session.local_evidence);
                 let latest_fail_tail =
-                    cleaned.rfind("[WRITE_CONFORMANCE_FAILED]").map(|pos| &cleaned[pos..]);
+                    cleaned.rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED).map(|pos| &cleaned[pos..]);
                 let slice_covers_path = latest_fail_tail
                     .is_some_and(|tail| tail_has_slice_without_mutation(tail, path));
                 let norm = path.trim_start_matches("./");
@@ -1206,7 +1206,7 @@ impl CorticalLoop {
                                 "[READ_CHUNK_OK] File: {} | Lines {}-",
                                 norm, start_line
                             ))
-                            && tail.matches("[READ_CHUNK_OK]").count() < 3
+                            && tail.matches(crate::evidence_markers::tag::READ_CHUNK_OK).count() < 3
                     });
                 std::path::Path::new(path).exists()
                     && !slice_covers_path
@@ -1522,7 +1522,7 @@ impl CorticalLoop {
                 {
                     // In surgical repair mode, allow re-reading source files
                     // to understand APIs for test fixes
-                } else if stripped_ev.contains("[WRITE_CONFORMANCE_FAILED]") {
+                } else if stripped_ev.contains(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED) {
                     self.log("\x1b[1;33m>> [CRITIC FORCED] Previous write failed conformance; LLM critic review required.\x1b[0m".to_string());
                     // fall through to LLM critic
                 } else if is_next_chunk {
@@ -1793,7 +1793,7 @@ impl CorticalLoop {
                         let t = line.trim_start();
                         if t.starts_with("[CRITIC_EMPTY]") {
                             streak += 1;
-                        } else if t.starts_with("[CRITIC_VETO]")
+                        } else if t.starts_with(crate::evidence_markers::tag::CRITIC_VETO)
                             || t.strip_prefix('[')
                                 .and_then(|r| r.split(']').next())
                                 .is_some_and(|m| m.ends_with("_OK"))

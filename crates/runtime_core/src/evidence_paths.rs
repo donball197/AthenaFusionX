@@ -134,7 +134,7 @@ fn cmd_ok_binds_inner(evidence: &str, no_noop: bool) -> bool {
     let lines: Vec<&str> = evidence.lines().collect();
     for (i, line) in lines.iter().enumerate() {
         let t = line.trim_start();
-        let Some(rest) = t.strip_prefix("[CMD_OK]") else {
+        let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::CMD_OK) else {
             continue;
         };
         if no_noop {
@@ -167,22 +167,22 @@ fn cmd_ok_binds_inner(evidence: &str, no_noop: bool) -> bool {
 ///   * [SEARCH_CODE_OK] Path: <path> | ...
 pub fn mutation_marker_path(line: &str) -> Option<&str> {
     let t = line.trim_start();
-    if let Some(r) = t.strip_prefix("[WRITE_OK]") {
+    if let Some(r) = t.strip_prefix(crate::evidence_markers::tag::WRITE_OK) {
         let r = r.trim();
         let p = r.strip_prefix("Successfully synthesized and wrote report to ").unwrap_or(r).trim();
         return (!p.is_empty()).then_some(p);
     }
-    if let Some(r) = t.strip_prefix("[DIFF_PATCH_OK]") {
+    if let Some(r) = t.strip_prefix(crate::evidence_markers::tag::DIFF_PATCH_OK) {
         let r = r.trim();
         let p = r.strip_prefix("Applied changes to ").unwrap_or(r).trim();
         return (!p.is_empty()).then_some(p);
     }
-    if let Some(r) = t.strip_prefix("[REPLACE_LINES_OK]") {
+    if let Some(r) = t.strip_prefix(crate::evidence_markers::tag::REPLACE_LINES_OK) {
         let r = r.trim();
         let p = r.rsplit_once(" in ").map(|(_, a)| a).unwrap_or(r).trim();
         return (!p.is_empty()).then_some(p);
     }
-    if let Some(r) = t.strip_prefix("[PATCH_FUNCTION_OK]") {
+    if let Some(r) = t.strip_prefix(crate::evidence_markers::tag::PATCH_FUNCTION_OK) {
         let r = r.trim();
         let p = if let Some((_, a)) = r.rsplit_once(" in ") {
             a.trim()
@@ -208,7 +208,7 @@ pub fn read_path_satisfied(evidence: &str, expected: &str) -> bool {
         if last_mut.is_some_and(|m| idx <= m) {
             return false;
         }
-        if let Some(rest) = line.strip_prefix("[READ_OK]") {
+        if let Some(rest) = line.strip_prefix(crate::evidence_markers::tag::READ_OK) {
             return paths_equivalent(rest, expected);
         }
         if let Some(rest) = line.strip_prefix("[READ_CHUNK_OK] File: ") {

@@ -19,7 +19,7 @@ pub fn cited_ranges(evidence: &str) -> Vec<(u32, u32)> {
     let mut in_halt = false;
     for line in evidence.lines() {
         let t = line.trim_start();
-        if t.starts_with("[HALT]") {
+        if t.starts_with(crate::evidence_markers::tag::HALT) {
             in_halt = true;
             out.clear();
         } else if t.starts_with('[') {
@@ -128,7 +128,7 @@ fn halt_block_lines(evidence: &str) -> Vec<&str> {
     let mut in_halt = false;
     for line in evidence.lines() {
         let t = line.trim_start();
-        if t.starts_with("[HALT]") {
+        if t.starts_with(crate::evidence_markers::tag::HALT) {
             in_halt = true;
             out.clear();
         } else if t.starts_with('[') {

@@ -121,7 +121,7 @@ impl CorticalLoop {
             let verify_read_locked = is_locked_artifact_verify_read(active_strategy, session);
             let veto_recon_ok = !write_phase_ready
                 && !verify_read_locked
-                && (session.local_evidence.contains("[CRITIC_VETO]")
+                && (session.local_evidence.contains(crate::evidence_markers::tag::CRITIC_VETO)
                     || (session.local_evidence.contains("[HALT_REJECTED_REPORT]")
                         || session.local_evidence.contains("[HALT_REJECTED]")))
                 && match first_action {
@@ -190,9 +190,9 @@ impl CorticalLoop {
             // current strategy has already produced definitive evidence.
             let cross_action_pivot_ok = {
                 let evidence_done = session.local_evidence.contains("PATH_NOT_FOUND")
-                    || session.local_evidence.contains("[READ_OK]")
-                    || session.local_evidence.contains("[READ_CHUNK_OK]")
-                    || session.local_evidence.contains("[CMD_OK]")
+                    || session.local_evidence.contains(crate::evidence_markers::tag::READ_OK)
+                    || session.local_evidence.contains(crate::evidence_markers::tag::READ_CHUNK_OK)
+                    || session.local_evidence.contains(crate::evidence_markers::tag::CMD_OK)
                     || session.local_evidence.contains("[PATH_DOES_NOT_EXIST]");
                 let obj = session.contract.objective.to_lowercase();
                 let proposes_command = matches!(first_action, AgentAction::ExecuteCommand { .. });
@@ -267,7 +267,7 @@ impl CorticalLoop {
             };
             let latest_conf_tail = session
                 .local_evidence
-                .rfind("[WRITE_CONFORMANCE_FAILED]")
+                .rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
                 .map(|pos| &session.local_evidence[pos..])
                 .unwrap_or("");
             let top_level_import_diff_ok = active_strategy.starts_with("patch_function:")

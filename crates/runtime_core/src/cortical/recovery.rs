@@ -201,9 +201,9 @@ impl CorticalLoop {
         // so strict action_matches_strategy does not reject mutation proposals
         // while active_strategy is still read_file.
         {
-            let read_ok_done = session.local_evidence.contains("[READ_OK]")
-                || session.local_evidence.contains("[READ_FUNCTION_OK]")
-                || session.local_evidence.contains("[READ_CHUNK_OK]");
+            let read_ok_done = session.local_evidence.contains(crate::evidence_markers::tag::READ_OK)
+                || session.local_evidence.contains(crate::evidence_markers::tag::READ_FUNCTION_OK)
+                || session.local_evidence.contains(crate::evidence_markers::tag::READ_CHUNK_OK);
             // FOREVER FIX: only real source-patch conditions arm the pivot.
             // Report-only WritePathAcquired must never inject replace_lines.
             let has_source_patch_condition = session.contract.conditions.iter().any(|c| {
@@ -244,10 +244,10 @@ impl CorticalLoop {
             }
             let patch_marker_needed = has_source_patch_condition
                 || (mission_asks_source_mutation && !session.contract.read_only);
-            let already_mutated = session.local_evidence.contains("[PATCH_FUNCTION_OK]")
-                || session.local_evidence.contains("[DIFF_PATCH_OK]")
-                || session.local_evidence.contains("[REPLACE_LINES_OK]")
-                || session.local_evidence.contains("[WRITE_OK]");
+            let already_mutated = session.local_evidence.contains(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
+                || session.local_evidence.contains(crate::evidence_markers::tag::DIFF_PATCH_OK)
+                || session.local_evidence.contains(crate::evidence_markers::tag::REPLACE_LINES_OK)
+                || session.local_evidence.contains(crate::evidence_markers::tag::WRITE_OK);
 
             // MULTI-TARGET PIVOT: `(has_unmet_patch_target || !already_mutated)` goes false forever once
             // ANY mutation lands, so the pivot fires once per node and never
@@ -298,19 +298,19 @@ impl CorticalLoop {
                         break;
                     }
                     let t = line.trim();
-                    if let Some(rest) = t.strip_prefix("[READ_OK]") {
+                    if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::READ_OK) {
                         let p = rest.split_whitespace().next().unwrap_or("").trim();
                         if !p.is_empty() && p.ends_with(".rs") {
                             target_path = Some(p.to_string());
                             break;
                         }
-                    } else if let Some(rest) = t.strip_prefix("[READ_FUNCTION_OK]") {
+                    } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::READ_FUNCTION_OK) {
                         let p = rest.trim().split(':').next().unwrap_or("").trim();
                         if !p.is_empty() && p.ends_with(".rs") {
                             target_path = Some(p.to_string());
                             break;
                         }
-                    } else if let Some(rest) = t.strip_prefix("[READ_CHUNK_OK]") {
+                    } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::READ_CHUNK_OK) {
                         let p = rest.split_whitespace().next().unwrap_or("").trim();
                         if !p.is_empty() && p.ends_with(".rs") {
                             target_path = Some(p.to_string());
@@ -348,7 +348,7 @@ impl CorticalLoop {
                         }
                         if func_from_strategy.is_none() {
                             for line in session.local_evidence.lines().rev() {
-                                if let Some(rest) = line.trim().strip_prefix("[READ_FUNCTION_OK]") {
+                                if let Some(rest) = line.trim().strip_prefix(crate::evidence_markers::tag::READ_FUNCTION_OK) {
                                     let f = rest.trim().split(':').nth(1).unwrap_or("").trim();
                                     if !f.is_empty() {
                                         func_from_strategy = Some(f.to_string());
@@ -655,7 +655,7 @@ impl CorticalLoop {
         }
 
         if !write_phase_ready
-            && session.local_evidence.contains("[SEARCH_CODE_OK]")
+            && session.local_evidence.contains(crate::evidence_markers::tag::SEARCH_CODE_OK)
             && session.local_evidence.contains("MATCHES:")
         {
             let contract_met = crate::completion_engine::SubgoalCompletionEngine::evaluate(

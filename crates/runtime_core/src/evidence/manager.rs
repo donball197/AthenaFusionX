@@ -100,7 +100,7 @@ impl EvidenceManager {
         match kind {
             EvidenceKind::SecurityViolation => BeliefVector::new(-0.15, -0.10, 0.55, -0.85),
             EvidenceKind::CommandSuccess => {
-                if obs.source.contains("read") || obs.raw.contains("[READ_OK]") {
+                if obs.source.contains("read") || obs.raw.contains(crate::evidence_markers::tag::READ_OK) {
                     BeliefVector::new(0.18, 0.42, -0.08, 0.12)
                 } else {
                     BeliefVector::new(0.22, 0.28, -0.05, 0.10)

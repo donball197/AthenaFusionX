@@ -474,10 +474,10 @@ impl CorticalLoop {
                 .iter()
                 .rposition(|l| {
                     let t = l.trim_start();
-                    t.starts_with("[WRITE_CONFORMANCE_FAILED]")
-                        || t.starts_with("[REPLACE_LINES_OK]")
-                        || t.starts_with("[DIFF_PATCH_OK]")
-                        || t.starts_with("[PATCH_FUNCTION_OK]")
+                    t.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
+                        || t.starts_with(crate::evidence_markers::tag::REPLACE_LINES_OK)
+                        || t.starts_with(crate::evidence_markers::tag::DIFF_PATCH_OK)
+                        || t.starts_with(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
                 })
                 .unwrap_or(0);
             let read_vetoes = lines
@@ -612,7 +612,7 @@ impl CorticalLoop {
                                     })
                                     .unwrap_or(false)
                                 && strip_read_bodies_for_markers(&session.local_evidence)
-                                    .contains("[WRITE_CONFORMANCE_FAILED]");
+                                    .contains(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED);
                             if existing_py {
                                 Some(format!("surgical_edit:{}", t))
                             } else {
@@ -676,21 +676,21 @@ impl CorticalLoop {
                     );
                     let slice_marker = format!("[CONFORMANCE_FILE_SLICE] {}", target_path);
                     let last_mutation_pos = [
-                        "[WRITE_OK]",
-                        "[DIFF_PATCH_OK]",
-                        "[REPLACE_LINES_OK]",
-                        "[PATCH_FUNCTION_OK]",
+                        crate::evidence_markers::tag::WRITE_OK,
+                        crate::evidence_markers::tag::DIFF_PATCH_OK,
+                        crate::evidence_markers::tag::REPLACE_LINES_OK,
+                        crate::evidence_markers::tag::PATCH_FUNCTION_OK,
                     ]
                     .iter()
                     .filter_map(|m| session.local_evidence.rfind(m))
                     .max()
                     .unwrap_or(0);
                     let slice_attached =
-                        session.local_evidence.rfind("[WRITE_CONFORMANCE_FAILED]").is_some_and(
+                        session.local_evidence.rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED).is_some_and(
                             |_| session.local_evidence[last_mutation_pos..].contains(&slice_marker),
                         );
                     let latest_fail_needs_unread_inspect =
-                        cleaned_ev.rfind("[WRITE_CONFORMANCE_FAILED]").is_some_and(|pos| {
+                        cleaned_ev.rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED).is_some_and(|pos| {
                             let tail = &cleaned_ev[pos..];
                             !recon_ready_for_write
                                 || tail.contains("ModuleNotFoundError:")
@@ -809,14 +809,14 @@ impl CorticalLoop {
                 .iter()
                 .rposition(|l| {
                     let t = l.trim_start();
-                    t.starts_with("[WRITE_OK]")
-                        || t.starts_with("[REPLACE_LINES_OK]")
-                        || t.starts_with("[DIFF_PATCH_OK]")
-                        || t.starts_with("[PATCH_FUNCTION_OK]")
-                        || t.starts_with("[READ_OK]")
-                        || t.starts_with("[READ_CHUNK_OK]")
-                        || t.starts_with("[SEARCH_CODE_OK]")
-                        || t.starts_with("[CMD_OK]")
+                    t.starts_with(crate::evidence_markers::tag::WRITE_OK)
+                        || t.starts_with(crate::evidence_markers::tag::REPLACE_LINES_OK)
+                        || t.starts_with(crate::evidence_markers::tag::DIFF_PATCH_OK)
+                        || t.starts_with(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
+                        || t.starts_with(crate::evidence_markers::tag::READ_OK)
+                        || t.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
+                        || t.starts_with(crate::evidence_markers::tag::SEARCH_CODE_OK)
+                        || t.starts_with(crate::evidence_markers::tag::CMD_OK)
                         || t.starts_with("[CODER_RECOVERY]")
                 })
                 .unwrap_or(0);
@@ -946,9 +946,9 @@ impl CorticalLoop {
                 )
             })
         {
-            let has_any_read = session.local_evidence.contains("[READ_OK]")
-                || session.local_evidence.contains("[READ_CHUNK_OK]")
-                || session.local_evidence.contains("[READ_FUNCTION_OK]");
+            let has_any_read = session.local_evidence.contains(crate::evidence_markers::tag::READ_OK)
+                || session.local_evidence.contains(crate::evidence_markers::tag::READ_CHUNK_OK)
+                || session.local_evidence.contains(crate::evidence_markers::tag::READ_FUNCTION_OK);
             let obj_lower = session.contract.objective.to_lowercase();
             let asks_to_read = obj_lower
                 .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
@@ -965,7 +965,7 @@ impl CorticalLoop {
                         .map(|c| c.lines().filter(|l| !l.trim().is_empty()).count() >= 10)
                         .unwrap_or(false)
                     && strip_read_bodies_for_markers(&session.local_evidence)
-                        .contains("[WRITE_CONFORMANCE_FAILED]");
+                        .contains(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED);
                 active_strategy = if existing_py {
                     format!("surgical_edit:{}", t)
                 } else {
@@ -1275,7 +1275,7 @@ later line fails; batch `diff_patch` or use `patch_function`."
             let esc_defects: Vec<String> = if deadlock_coder_target.is_some() {
                 let cln = strip_read_bodies_for_markers(&session.local_evidence);
                 let fail: String = cln
-                    .rfind("[WRITE_CONFORMANCE_FAILED]")
+                    .rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
                     .map(|i| cln[i..].chars().take(16_000).collect())
                     .unwrap_or_default();
                 let cur: String = std::fs::read_to_string(dpath)
@@ -1310,12 +1310,12 @@ later line fails; batch `diff_patch` or use `patch_function`."
         let clean_ev_for_halt = strip_read_bodies_for_markers(&session.local_evidence);
         let conformance_passed_for_halt =
             clean_ev_for_halt.rfind("[CONFORMANCE_PASSED]").is_some_and(|p| {
-                clean_ev_for_halt.rfind("[WRITE_CONFORMANCE_FAILED]").is_none_or(|f| p > f)
+                clean_ev_for_halt.rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED).is_none_or(|f| p > f)
                     && [
-                        "[WRITE_OK]",
-                        "[PATCH_FUNCTION_OK]",
-                        "[DIFF_PATCH_OK]",
-                        "[REPLACE_LINES_OK]",
+                        crate::evidence_markers::tag::WRITE_OK,
+                        crate::evidence_markers::tag::PATCH_FUNCTION_OK,
+                        crate::evidence_markers::tag::DIFF_PATCH_OK,
+                        crate::evidence_markers::tag::REPLACE_LINES_OK,
                     ]
                     .iter()
                     .filter_map(|m| clean_ev_for_halt.rfind(m))
@@ -1704,7 +1704,7 @@ later line fails; batch `diff_patch` or use `patch_function`."
             // duplicate that anti-loop then vetoed. Each cycle now runs
             // one more command before re-attempting the halt, so
             // successive reports carry progressively more evidence.
-            && match stripped_rfind_pair(&session.local_evidence, "[HALT_REJECTED", "[CMD_OK]") {
+            && match stripped_rfind_pair(&session.local_evidence, "[HALT_REJECTED", crate::evidence_markers::tag::CMD_OK) {
                 (Some(r), Some(o)) => o > r,
                 (Some(_), None) => false,
                 _ => true,
@@ -1857,7 +1857,7 @@ later line fails; batch `diff_patch` or use `patch_function`."
             }) {
                 let cleaned = strip_read_bodies_for_markers(&session.local_evidence);
                 let failure: String = cleaned
-                    .rfind("[WRITE_CONFORMANCE_FAILED]")
+                    .rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
                     .map(|i| cleaned[i..].chars().take(16_000).collect())
                     .unwrap_or_default();
                 let current: String = std::fs::read_to_string(&target)

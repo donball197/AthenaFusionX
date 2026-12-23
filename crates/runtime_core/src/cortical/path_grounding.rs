@@ -95,17 +95,17 @@ pub fn extract_observed_evidence_corpus(ev: &str) -> String {
     let mut in_obs = false;
     for line in ev.lines() {
         let t = line.trim_start();
-        if t.starts_with("[READ_OK]")
-            || t.starts_with("[READ_CHUNK_OK]")
-            || t.starts_with("[READ_FUNCTION_OK]")
-            || t.starts_with("[CMD_OK]")
-            || t.starts_with("[SEARCH_CODE_OK]")
-            || t.starts_with("[SEARCH_CHECKED_OK]")
+        if t.starts_with(crate::evidence_markers::tag::READ_OK)
+            || t.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
+            || t.starts_with(crate::evidence_markers::tag::READ_FUNCTION_OK)
+            || t.starts_with(crate::evidence_markers::tag::CMD_OK)
+            || t.starts_with(crate::evidence_markers::tag::SEARCH_CODE_OK)
+            || t.starts_with(crate::evidence_markers::tag::SEARCH_CHECKED_OK)
         {
             in_obs = true;
-        } else if t.starts_with("[CRITIC_VETO]")
+        } else if t.starts_with(crate::evidence_markers::tag::CRITIC_VETO)
             || t.starts_with("[CRITIC_REPEAT_VETO]")
-            || t.starts_with("[WRITE_CONFORMANCE_FAILED]")
+            || t.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
             || t.starts_with("[ACTION FAILED]")
             || t.starts_with("[NODE PHASE]")
             || t.starts_with("[DIRECTIVE]")

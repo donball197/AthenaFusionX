@@ -448,16 +448,16 @@ pub fn strip_read_bodies_for_markers(evidence: &str) -> String {
         if in_read_body {
             if t.starts_with("[PROPOSITION]")
                 || t.starts_with("[CONTENT TRUNCATED")
-                || t.starts_with("[READ_OK]")
-                || t.starts_with("[READ_CHUNK_OK]")
-                || t.starts_with("[WRITE_OK]")
-                || t.starts_with("[WRITE_NOOP]")
+                || t.starts_with(crate::evidence_markers::tag::READ_OK)
+                || t.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
+                || t.starts_with(crate::evidence_markers::tag::WRITE_OK)
+                || t.starts_with(crate::evidence_markers::tag::WRITE_NOOP)
                 || t.starts_with("[WRITE_ACCEPTED]")
-                || t.starts_with("[DIFF_PATCH_OK]")
-                || t.starts_with("[REPLACE_LINES_OK]")
-                || t.starts_with("[PATCH_FUNCTION_OK]")
-                || t.starts_with("[CMD_OK]")
-                || t.starts_with("[HALT]")
+                || t.starts_with(crate::evidence_markers::tag::DIFF_PATCH_OK)
+                || t.starts_with(crate::evidence_markers::tag::REPLACE_LINES_OK)
+                || t.starts_with(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
+                || t.starts_with(crate::evidence_markers::tag::CMD_OK)
+                || t.starts_with(crate::evidence_markers::tag::HALT)
                 || t.starts_with("[HALT_REJECTED")
                 || t.starts_with("[DAG LINEAGE")
                 || t.starts_with("[AUTO_VERIFY_READ]")
@@ -1051,15 +1051,15 @@ pub(crate) fn critic_vetoed_non_halt_after_progress(
     let mut last_veto: Option<(usize, &str)> = None;
     for (i, line) in cleaned.lines().enumerate() {
         let t = line.trim_start();
-        if t.starts_with("[WRITE_OK]")
-            || t.starts_with("[DIFF_PATCH_OK]")
-            || t.starts_with("[REPLACE_LINES_OK]")
-            || t.starts_with("[PATCH_FUNCTION_OK]")
-            || t.starts_with("[CMD_OK]")
-            || t.starts_with("[RUN_TESTS_OK]")
+        if t.starts_with(crate::evidence_markers::tag::WRITE_OK)
+            || t.starts_with(crate::evidence_markers::tag::DIFF_PATCH_OK)
+            || t.starts_with(crate::evidence_markers::tag::REPLACE_LINES_OK)
+            || t.starts_with(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
+            || t.starts_with(crate::evidence_markers::tag::CMD_OK)
+            || t.starts_with(crate::evidence_markers::tag::RUN_TESTS_OK)
         {
             last_prog = Some(i);
-        } else if let Some(rest) = t.strip_prefix("[CRITIC_VETO]") {
+        } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::CRITIC_VETO) {
             last_veto = Some((i, rest.trim()));
         }
     }

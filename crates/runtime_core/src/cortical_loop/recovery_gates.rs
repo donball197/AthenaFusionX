@@ -32,19 +32,19 @@ pub(super) fn artifact_denied_by_policy(evidence: &str, path: &str) -> bool {
 
 fn active_critic_veto_text(session: &EpistemicSession) -> Option<String> {
     let stripped = strip_read_bodies_for_markers(&session.local_evidence);
-    let veto_pos = stripped.rfind("[CRITIC_VETO]")?;
+    let veto_pos = stripped.rfind(crate::evidence_markers::tag::CRITIC_VETO)?;
     const PROGRESS_MARKERS: [&str; 11] = [
-        "[READ_OK]",
-        "[READ_CHUNK_OK]",
-        "[SEARCH_CODE_OK]",
-        "[SEARCH_CHECKED_OK]",
-        "[SEARCH_MEMORY_OK]",
-        "[WRITE_OK]",
-        "[WRITE_NOOP]",
-        "[PATCH_FUNCTION_OK]",
-        "[PATCH_IDEMPOTENT_OK]",
-        "[DIFF_PATCH_OK]",
-        "[REPLACE_LINES_OK]",
+        crate::evidence_markers::tag::READ_OK,
+        crate::evidence_markers::tag::READ_CHUNK_OK,
+        crate::evidence_markers::tag::SEARCH_CODE_OK,
+        crate::evidence_markers::tag::SEARCH_CHECKED_OK,
+        crate::evidence_markers::tag::SEARCH_MEMORY_OK,
+        crate::evidence_markers::tag::WRITE_OK,
+        crate::evidence_markers::tag::WRITE_NOOP,
+        crate::evidence_markers::tag::PATCH_FUNCTION_OK,
+        crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK,
+        crate::evidence_markers::tag::DIFF_PATCH_OK,
+        crate::evidence_markers::tag::REPLACE_LINES_OK,
     ];
     let last_progress = PROGRESS_MARKERS.iter().filter_map(|m| stripped.rfind(m)).max();
     if session.last_critic_rejected_actions.is_some() || last_progress.is_none_or(|p| veto_pos > p)

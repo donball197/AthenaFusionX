@@ -346,7 +346,7 @@ impl AthenaSovereignCore {
                 }
 
                 if ev.contains(".rs")
-                    && (ev.contains("[WRITE_OK]") || ev.contains("[PATCH_FUNCTION_OK]"))
+                    && (ev.contains(crate::evidence_markers::tag::WRITE_OK) || ev.contains(crate::evidence_markers::tag::PATCH_FUNCTION_OK))
                 {
                     rust_mutated = true;
                 }

@@ -40,9 +40,9 @@ impl LogicEngine {
         for (path, count) in read_counts {
             if count >= 3 {
                 let file_progress = observations.iter().any(|obs| {
-                    (obs.contains("[WRITE_OK]")
-                        || obs.contains("[DIFF_PATCH_OK]")
-                        || obs.contains("[PATCH_OK]"))
+                    (obs.contains(crate::evidence_markers::tag::WRITE_OK)
+                        || obs.contains(crate::evidence_markers::tag::DIFF_PATCH_OK)
+                        || obs.contains(crate::evidence_markers::tag::PATCH_OK))
                         && obs.contains(&path)
                 });
 

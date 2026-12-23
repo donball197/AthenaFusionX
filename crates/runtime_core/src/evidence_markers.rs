@@ -1405,3 +1405,29 @@ mod absence_proof_tests {
         assert!(!search_checked_satisfied(ev, ".:test_evidence"));
     }
 }
+
+pub mod tag {
+    pub const ATOMIC_PATCH_OK: &str = "[ATOMIC_PATCH_OK]";
+    pub const CMD_OK: &str = "[CMD_OK]";
+    pub const COMPILE_OK: &str = "[COMPILE_OK]";
+    pub const CRITIC_VETO: &str = "[CRITIC_VETO]";
+    pub const DIFF_PATCH_OK: &str = "[DIFF_PATCH_OK]";
+    pub const HALT: &str = "[HALT]";
+    pub const PATCH_FUNCTION_OK: &str = "[PATCH_FUNCTION_OK]";
+    pub const PATCH_IDEMPOTENT_OK: &str = "[PATCH_IDEMPOTENT_OK]";
+    pub const PATCH_OK: &str = "[PATCH_OK]";
+    pub const READ_CHUNK_OK: &str = "[READ_CHUNK_OK]";
+    pub const READ_FUNCTION_OK: &str = "[READ_FUNCTION_OK]";
+    pub const READ_OK: &str = "[READ_OK]";
+    pub const REPLACE_LINES_OK: &str = "[REPLACE_LINES_OK]";
+    pub const RUN_TESTS_OK: &str = "[RUN_TESTS_OK]";
+    pub const SEARCH_CHECKED_OK: &str = "[SEARCH_CHECKED_OK]";
+    pub const SEARCH_CODE_OK: &str = "[SEARCH_CODE_OK]";
+    pub const SEARCH_MEMORY_OK: &str = "[SEARCH_MEMORY_OK]";
+    pub const SEARCH_OK: &str = "[SEARCH_OK]";
+    pub const TEST_OK: &str = "[TEST_OK]";
+    pub const VERIFY_OK: &str = "[VERIFY_OK]";
+    pub const WRITE_CONFORMANCE_FAILED: &str = "[WRITE_CONFORMANCE_FAILED]";
+    pub const WRITE_NOOP: &str = "[WRITE_NOOP]";
+    pub const WRITE_OK: &str = "[WRITE_OK]";
+}

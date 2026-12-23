@@ -18,7 +18,7 @@ impl MemorySideagent {
         let mut clean_lines = Vec::new();
         for line in entry.lines() {
             let l = line.trim();
-            if l.starts_with("[READ_CHUNK_OK]")
+            if l.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
                 || l.contains("No code matches found")
                 || l.starts_with("FULL FILE CONTENT:")
                 || l.contains("exit status: 0") && l.len() < 30

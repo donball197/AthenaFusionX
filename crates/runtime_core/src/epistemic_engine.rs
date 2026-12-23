@@ -776,19 +776,19 @@ impl EpistemicEngine {
         };
         let is_stop = |t: &str| -> bool {
             [
-                "[READ_OK]",
-                "[READ_CHUNK_OK]",
+                crate::evidence_markers::tag::READ_OK,
+                crate::evidence_markers::tag::READ_CHUNK_OK,
                 "[PROPOSITION]",
-                "[WRITE_OK]",
+                crate::evidence_markers::tag::WRITE_OK,
                 "[WRITE_ACCEPTED]",
-                "[CMD_OK]",
-                "[SEARCH_CODE_OK]",
-                "[SEARCH_CHECKED_OK]",
+                crate::evidence_markers::tag::CMD_OK,
+                crate::evidence_markers::tag::SEARCH_CODE_OK,
+                crate::evidence_markers::tag::SEARCH_CHECKED_OK,
                 "[CONTENT TRUNCATED",
                 "[INHERITED_EVIDENCE_BODY_",
                 "[END_INHERITED",
-                "[HALT]",
-                "[CRITIC_VETO]",
+                crate::evidence_markers::tag::HALT,
+                crate::evidence_markers::tag::CRITIC_VETO,
                 "[CONFORMANCE",
                 "ARTIFACT CONTENT (",
                 "[VERIFY_READ",
@@ -809,14 +809,14 @@ impl EpistemicEngine {
 
         for line in evidence.lines() {
             let ts = line.trim_start();
-            if ts.starts_with("[READ_CHUNK_OK]") {
+            if ts.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK) {
                 pending = true;
                 next_line = Some(parse_chunk_start(ts));
                 out.push_str(line);
                 out.push('\n');
                 continue;
             }
-            if ts.starts_with("[READ_OK]") {
+            if ts.starts_with(crate::evidence_markers::tag::READ_OK) {
                 pending = true;
                 next_line = Some(1);
                 out.push_str(line);
@@ -893,7 +893,7 @@ impl EpistemicEngine {
             .lines()
             .filter(|l| {
                 let t = l.trim_start();
-                t.starts_with("[READ_OK]") || t.starts_with("[READ_CHUNK_OK]")
+                t.starts_with(crate::evidence_markers::tag::READ_OK) || t.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
             })
             .map(|l| l.trim())
             .collect::<std::collections::HashSet<_>>()
@@ -903,7 +903,7 @@ impl EpistemicEngine {
 
         let starts_read_region = |line: &str| {
             let t = line.trim_start();
-            t.starts_with("[READ_OK]") || t.starts_with("[READ_CHUNK_OK]")
+            t.starts_with(crate::evidence_markers::tag::READ_OK) || t.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
         };
 
         let starts_grep_cmd = |line: &str| {
@@ -928,21 +928,21 @@ impl EpistemicEngine {
 
         let ends_region = |line: &str| {
             const ENDERS: &[&str] = &[
-                "[READ_OK]",
-                "[READ_CHUNK_OK]",
-                "[WRITE_OK]",
-                "[CMD_OK]",
-                "[SEARCH_CODE_OK]",
-                "[SEARCH_MEMORY_OK]",
-                "[PATCH_FUNCTION_OK]",
-                "[PATCH_IDEMPOTENT_OK]",
-                "[DIFF_PATCH_OK]",
-                "[REPLACE_LINES_OK]",
-                "[RUN_TESTS_OK]",
-                "[COMPILE_OK]",
+                crate::evidence_markers::tag::READ_OK,
+                crate::evidence_markers::tag::READ_CHUNK_OK,
+                crate::evidence_markers::tag::WRITE_OK,
+                crate::evidence_markers::tag::CMD_OK,
+                crate::evidence_markers::tag::SEARCH_CODE_OK,
+                crate::evidence_markers::tag::SEARCH_MEMORY_OK,
+                crate::evidence_markers::tag::PATCH_FUNCTION_OK,
+                crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK,
+                crate::evidence_markers::tag::DIFF_PATCH_OK,
+                crate::evidence_markers::tag::REPLACE_LINES_OK,
+                crate::evidence_markers::tag::RUN_TESTS_OK,
+                crate::evidence_markers::tag::COMPILE_OK,
                 "[PROPOSITION]",
                 "[HALT",
-                "[CRITIC_VETO]",
+                crate::evidence_markers::tag::CRITIC_VETO,
                 "[CRITIC_FACT_OVERRIDE]",
                 "[HALT_REJECTED]",
                 "[PHYSICAL SESSION EVIDENCE]",
@@ -1056,22 +1056,22 @@ impl EpistemicEngine {
         // blank lines / marker-like text inside read content.
         let is_evidence_marker = |t: &str| {
             const MARKERS: &[&str] = &[
-                "[READ_OK]",
-                "[READ_CHUNK_OK]",
-                "[READ_FUNCTION_OK]",
-                "[WRITE_OK]",
-                "[WRITE_NOOP]",
+                crate::evidence_markers::tag::READ_OK,
+                crate::evidence_markers::tag::READ_CHUNK_OK,
+                crate::evidence_markers::tag::READ_FUNCTION_OK,
+                crate::evidence_markers::tag::WRITE_OK,
+                crate::evidence_markers::tag::WRITE_NOOP,
                 "[WRITE_ACCEPTED]",
-                "[CMD_OK]",
-                "[SEARCH_CODE_OK]",
-                "[SEARCH_CHECKED_OK]",
-                "[SEARCH_MEMORY_OK]",
-                "[PATCH_FUNCTION_OK]",
-                "[PATCH_IDEMPOTENT_OK]",
-                "[DIFF_PATCH_OK]",
-                "[REPLACE_LINES_OK]",
-                "[RUN_TESTS_OK]",
-                "[COMPILE_OK]",
+                crate::evidence_markers::tag::CMD_OK,
+                crate::evidence_markers::tag::SEARCH_CODE_OK,
+                crate::evidence_markers::tag::SEARCH_CHECKED_OK,
+                crate::evidence_markers::tag::SEARCH_MEMORY_OK,
+                crate::evidence_markers::tag::PATCH_FUNCTION_OK,
+                crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK,
+                crate::evidence_markers::tag::DIFF_PATCH_OK,
+                crate::evidence_markers::tag::REPLACE_LINES_OK,
+                crate::evidence_markers::tag::RUN_TESTS_OK,
+                crate::evidence_markers::tag::COMPILE_OK,
                 "[PROPOSITION]",
                 "[HALT",
                 "[CRITIC_FACT_OVERRIDE]",
@@ -1100,11 +1100,11 @@ impl EpistemicEngine {
                 continue;
             }
 
-            if t.starts_with("[CRITIC_VETO]")
+            if t.starts_with(crate::evidence_markers::tag::CRITIC_VETO)
                 || t.starts_with("[HALT_REJECTED")
                 || t.starts_with("[HALT_PRE_GATE_HINT]")
                 || t.starts_with("[PRIOR_CONFORMANCE_FAILED]")
-                || t.starts_with("[WRITE_CONFORMANCE_FAILED]")
+                || t.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
                 || t.starts_with("[WRITE_TRUNCATION]")
                 || t.starts_with("[CONFORMANCE_PROGRESS]")
             {
@@ -1441,12 +1441,12 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
                 || strategy.starts_with("synthesize_report:")
             {
                 crate::tools::schema::CognitivePhase::Execution
-            } else if evidence_so_far.contains("[WRITE_OK]")
-                || evidence_so_far.contains("[DIFF_PATCH_OK]")
+            } else if evidence_so_far.contains(crate::evidence_markers::tag::WRITE_OK)
+                || evidence_so_far.contains(crate::evidence_markers::tag::DIFF_PATCH_OK)
             {
                 crate::tools::schema::CognitivePhase::Verification
-            } else if evidence_so_far.contains("[READ_OK]")
-                || evidence_so_far.contains("[SEARCH_CODE_OK]")
+            } else if evidence_so_far.contains(crate::evidence_markers::tag::READ_OK)
+                || evidence_so_far.contains(crate::evidence_markers::tag::SEARCH_CODE_OK)
             {
                 crate::tools::schema::CognitivePhase::Execution
             } else {
@@ -1466,11 +1466,11 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
                 let t = line.trim_start();
                 if in_read_body {
                     if t.starts_with("[PROPOSITION]")
-                        || t.starts_with("[READ_OK]")
-                        || t.starts_with("[READ_CHUNK_OK]")
-                        || t.starts_with("[WRITE_OK]")
-                        || t.starts_with("[CMD_OK]")
-                        || t.starts_with("[SEARCH_CODE_OK]")
+                        || t.starts_with(crate::evidence_markers::tag::READ_OK)
+                        || t.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
+                        || t.starts_with(crate::evidence_markers::tag::WRITE_OK)
+                        || t.starts_with(crate::evidence_markers::tag::CMD_OK)
+                        || t.starts_with(crate::evidence_markers::tag::SEARCH_CODE_OK)
                         || t.starts_with("[CONTENT TRUNCATED")
                     {
                         in_read_body = false;
@@ -1482,11 +1482,11 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
                     in_read_body = true;
                     continue;
                 }
-                if t.starts_with("[READ_OK]")
-                    || t.starts_with("[READ_CHUNK_OK]")
-                    || t.starts_with("[WRITE_OK]")
+                if t.starts_with(crate::evidence_markers::tag::READ_OK)
+                    || t.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
+                    || t.starts_with(crate::evidence_markers::tag::WRITE_OK)
                     || t.starts_with("[CMD_OK] Command:")
-                    || t.starts_with("[SEARCH_CODE_OK]")
+                    || t.starts_with(crate::evidence_markers::tag::SEARCH_CODE_OK)
                 {
                     let item = t.chars().take(160).collect::<String>();
                     if !index_lines.contains(&item) {
@@ -1511,7 +1511,7 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
             if !tail.contains(
                 "=================================== FAILURES ===================================",
             ) {
-                if let Some(pos) = evidence_so_far.rfind("[WRITE_CONFORMANCE_FAILED]") {
+                if let Some(pos) = evidence_so_far.rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED) {
                     let snippet: String = evidence_so_far[pos..].chars().take(16_000).collect();
                     pinned_failures.push_str("[PINNED LATEST CONFORMANCE / PYTEST FAILURE]\n");
                     pinned_failures.push_str(&snippet);
@@ -1603,9 +1603,9 @@ Generate 3 distinct, actionable strategies. OUTPUT ONLY A JSON ARRAY OF STRINGS.
                 "CRITICAL MULTI-PASS RULES FOR LARGE FILES (MANDATORY):\n1. Never declare the analysis complete after reading only one chunk.\n2. Always track progress explicitly in your reasoning:\n   \"Lines read so far: X–Y / Total Z. Coverage: XX%\"\n3. Continue requesting the next chunk until you have read ≥ 90% of the target file\n   OR you can clearly prove the remaining unread portion is irrelevant.\n4. Only after the above condition is met may you emit a halt / final_answer.\n5. Use chunks of up to 600 lines. Never re-read a file or range already present in the evidence or [COMPLETED EVIDENCE INDEX].",
             )
         };
-        let trailing_v = ["[WRITE_OK]", "[READ_OK]", "[CMD_OK]",
-            "[READ_CHUNK_OK]", "[DIFF_PATCH_OK]", "[PATCH_FUNCTION_OK]",
-            "[REPLACE_LINES_OK]", "[SEARCH_CODE_OK]"].iter()
+        let trailing_v = [crate::evidence_markers::tag::WRITE_OK, crate::evidence_markers::tag::READ_OK, crate::evidence_markers::tag::CMD_OK,
+            crate::evidence_markers::tag::READ_CHUNK_OK, crate::evidence_markers::tag::DIFF_PATCH_OK, crate::evidence_markers::tag::PATCH_FUNCTION_OK,
+            crate::evidence_markers::tag::REPLACE_LINES_OK, crate::evidence_markers::tag::SEARCH_CODE_OK].iter()
             .filter_map(|m| evidence_so_far.rfind(m)).max().unwrap_or(0);
         let trailing_v = evidence_so_far[trailing_v..].lines()
             .filter(|l| {
@@ -2169,7 +2169,7 @@ OUTPUT ONLY VALID JSON: {{"approved": <true|false>, "critique": "<concise explan
 
     fn truncate_evidence_for_evaluator(action: &str, evidence: &str) -> String {
         let is_halt = action.trim_start().eq_ignore_ascii_case("halt")
-            || evidence.trim_start().starts_with("[HALT]");
+            || evidence.trim_start().starts_with(crate::evidence_markers::tag::HALT);
         let (max_chars, head_chars, tail_chars) =
             if is_halt { (12_000, 6_000, 6_000) } else { (8_000, 4_000, 4_000) };
         let n = evidence.chars().count();

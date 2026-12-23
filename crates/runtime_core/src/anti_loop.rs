@@ -21,9 +21,9 @@ pub fn score_search_relevance(query: &str, evidence: &str) -> f32 {
         .map(str::trim)
         .filter(|l| {
             !l.is_empty()
-                && !l.starts_with("[SEARCH_CODE_OK]")
-                && !l.starts_with("[SEARCH_MEMORY_OK]")
-                && !l.starts_with("[SEARCH_CHECKED_OK]")
+                && !l.starts_with(crate::evidence_markers::tag::SEARCH_CODE_OK)
+                && !l.starts_with(crate::evidence_markers::tag::SEARCH_MEMORY_OK)
+                && !l.starts_with(crate::evidence_markers::tag::SEARCH_CHECKED_OK)
                 && *l != "MATCHES:"
         })
         .collect();
@@ -112,7 +112,7 @@ pub fn classify_duplicate(
             let conf_fails = evidence
                 .lines()
                 .filter(|l| {
-                    (l.contains("[WRITE_CONFORMANCE_FAILED]")
+                    (l.contains(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
                         || l.contains("[PRIOR_CONFORMANCE_FAILED]"))
                         && l.contains(&conf_key)
                 })
@@ -182,7 +182,7 @@ pub fn classify_duplicate(
     if let AgentAction::SearchCode { path, query, .. } = action {
         let target = format!("{}:{}", path.trim(), query.trim());
         let last_search = evidence.rfind(&format!("[SEARCH_CODE_OK] Path: {}", path.trim()));
-        let last_write = ["[WRITE_OK]", "[PATCH_FUNCTION_OK]", "[DIFF_PATCH_OK]"]
+        let last_write = [crate::evidence_markers::tag::WRITE_OK, crate::evidence_markers::tag::PATCH_FUNCTION_OK, crate::evidence_markers::tag::DIFF_PATCH_OK]
             .iter()
             .filter_map(|m| evidence.rfind(*m))
             .max();

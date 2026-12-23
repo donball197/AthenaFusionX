@@ -196,7 +196,7 @@ fn searched_for(evidence: &str, sym: &str) -> bool {
     let needle = sym.to_ascii_lowercase();
     evidence.lines().any(|l| {
         let t = l.trim_start();
-        if !(t.starts_with("[SEARCH_CODE_OK]") || t.starts_with("[SEARCH_CHECKED_OK]")) {
+        if !(t.starts_with(crate::evidence_markers::tag::SEARCH_CODE_OK) || t.starts_with(crate::evidence_markers::tag::SEARCH_CHECKED_OK)) {
             return false;
         }
         let lower = t.to_ascii_lowercase();

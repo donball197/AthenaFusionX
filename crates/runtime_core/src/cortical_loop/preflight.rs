@@ -45,11 +45,11 @@ pub(super) fn consecutive_parse_faults(evidence: &str) -> usize {
 }
 
 fn is_deliverable_keep_header(ts: &str) -> bool {
-    ts.starts_with("[CMD_OK]")
-        || ts.starts_with("[READ_OK]")
-        || ts.starts_with("[READ_CHUNK_OK]")
-        || ts.starts_with("[SEARCH_CODE_OK]")
-        || ts.starts_with("[SEARCH_CHECKED_OK]")
+    ts.starts_with(crate::evidence_markers::tag::CMD_OK)
+        || ts.starts_with(crate::evidence_markers::tag::READ_OK)
+        || ts.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
+        || ts.starts_with(crate::evidence_markers::tag::SEARCH_CODE_OK)
+        || ts.starts_with(crate::evidence_markers::tag::SEARCH_CHECKED_OK)
         || ts.starts_with("[DAG LINEAGE")
         || ts.starts_with("[CONFORMANCE_FILE_SLICE]")
 }
@@ -88,10 +88,10 @@ pub(super) fn format_deliverable_evidence(raw: &str, max_chars: usize) -> String
             }
             in_keep = true;
             next_line = None;
-            pending_body = ts.starts_with("[READ_OK]") || ts.starts_with("[READ_CHUNK_OK]");
-            if ts.starts_with("[READ_CHUNK_OK]") {
+            pending_body = ts.starts_with(crate::evidence_markers::tag::READ_OK) || ts.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK);
+            if ts.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK) {
                 next_line = Some(parse_chunk_start_line(ts));
-            } else if ts.starts_with("[READ_OK]") {
+            } else if ts.starts_with(crate::evidence_markers::tag::READ_OK) {
                 next_line = Some(1);
             }
             cur.push_str(line);
@@ -242,7 +242,7 @@ pub(super) async fn py_ast_check(code: &str) -> Result<(), String> {
 pub(super) fn should_use_pytest_last_failed(evidence: &str) -> bool {
     let clean = strip_read_bodies_for_markers(evidence);
     let episode = clean.rfind("[CONFORMANCE_PASSED]").map(|i| &clean[i..]).unwrap_or(&clean);
-    let Some(pos) = episode.rfind("[WRITE_CONFORMANCE_FAILED]") else {
+    let Some(pos) = episode.rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED) else {
         return false;
     };
     let tail = &episode[pos..];
@@ -375,7 +375,7 @@ fn collect_failing_python_repair_symbols(
     target_path: Option<&str>,
 ) -> Option<Vec<String>> {
     let clean = strip_read_bodies_for_markers(evidence);
-    let pos = clean.rfind("[WRITE_CONFORMANCE_FAILED]")?;
+    let pos = clean.rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)?;
     let tail = &clean[pos..];
 
     let mut candidates: Vec<String> = Vec::new();
@@ -511,7 +511,7 @@ pub(crate) fn is_deliverable_alias(candidate: &str, target: &str) -> bool {
 
 fn pytest_failure_body(cleaned_ev: &str) -> &str {
     let tail =
-        cleaned_ev.rfind("[WRITE_CONFORMANCE_FAILED]").map(|p| &cleaned_ev[p..]).unwrap_or("");
+        cleaned_ev.rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED).map(|p| &cleaned_ev[p..]).unwrap_or("");
     let end = [
         "[CONFORMANCE_FILE_SLICE]",
         "[CONF_STATE_",

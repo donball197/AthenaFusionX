@@ -628,7 +628,7 @@ impl CorticalLoop {
                             .unwrap_or_default();
                         let mut osc_patched_fns: Vec<String> = Vec::new();
                         for l in latest_evidence.lines() {
-                            if let Some(rest) = l.trim().strip_prefix("[PATCH_FUNCTION_OK]") {
+                            if let Some(rest) = l.trim().strip_prefix(crate::evidence_markers::tag::PATCH_FUNCTION_OK) {
                                 if let Some((pp, fp)) = rest.trim().rsplit_once(':') {
                                     let pp_trim = pp.trim().trim_start_matches("./");
                                     let fn_trim = fp.split_whitespace().next().unwrap_or("").trim();
@@ -643,17 +643,17 @@ impl CorticalLoop {
                         }
                         let marker_matches_path = |line: &str| -> bool {
                             let t = line.trim();
-                            let extracted = if let Some(rest) = t.strip_prefix("[WRITE_OK]") {
+                            let extracted = if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::WRITE_OK) {
                                 rest.split_whitespace().next()
-                            } else if let Some(rest) = t.strip_prefix("[DIFF_PATCH_OK]") {
+                            } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::DIFF_PATCH_OK) {
                                 let r = rest.trim();
                                 r.strip_prefix("Applied changes to ")
                                     .unwrap_or(r)
                                     .split_whitespace()
                                     .next()
-                            } else if let Some(rest) = t.strip_prefix("[REPLACE_LINES_OK]") {
+                            } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::REPLACE_LINES_OK) {
                                 rest.split_whitespace().next()
-                            } else if let Some(rest) = t.strip_prefix("[PATCH_FUNCTION_OK]") {
+                            } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::PATCH_FUNCTION_OK) {
                                 rest.trim().rsplit_once(':').map(|(pp, _)| pp.trim())
                             } else {
                                 None
@@ -722,12 +722,12 @@ impl CorticalLoop {
         // against the file on disk; on failure the write evidence is discarded
         // so the contract stays unsatisfied (and reflection never sees it).
         if !session.contract.read_only
-            && (latest_evidence.contains("[WRITE_OK]")
-                || latest_evidence.contains("[WRITE_NOOP]")
-                || latest_evidence.contains("[DIFF_PATCH_OK]")
-                || latest_evidence.contains("[PATCH_FUNCTION_OK]")
-                || latest_evidence.contains("[PATCH_IDEMPOTENT_OK]")
-                || latest_evidence.contains("[REPLACE_LINES_OK]"))
+            && (latest_evidence.contains(crate::evidence_markers::tag::WRITE_OK)
+                || latest_evidence.contains(crate::evidence_markers::tag::WRITE_NOOP)
+                || latest_evidence.contains(crate::evidence_markers::tag::DIFF_PATCH_OK)
+                || latest_evidence.contains(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
+                || latest_evidence.contains(crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK)
+                || latest_evidence.contains(crate::evidence_markers::tag::REPLACE_LINES_OK))
         {
             let objective = session.contract.objective.clone();
             let mut failures: Vec<String> = Vec::new();
@@ -943,7 +943,7 @@ impl CorticalLoop {
                     let mut idempotent_fns: Vec<String> = Vec::new();
                     for line in latest_evidence.lines() {
                         let t = line.trim();
-                        if let Some(rest) = t.strip_prefix("[PATCH_IDEMPOTENT_OK]") {
+                        if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK) {
                             if let Some((p_part, fn_part)) = rest.trim().rsplit_once(':') {
                                 let p_trim = p_part.trim().trim_start_matches("./");
                                 let fn_trim = fn_part.trim();
@@ -965,12 +965,12 @@ impl CorticalLoop {
                     for line in session.local_evidence.lines() {
                         let matches_path = line.contains(path_part)
                             || (!norm_part.is_empty() && line.contains(norm_part));
-                        let drop = ((line.contains("[WRITE_OK]")
-                            || line.contains("[WRITE_NOOP]")
-                            || line.contains("[DIFF_PATCH_OK]")
-                            || line.contains("[PATCH_FUNCTION_OK]")
-                            || line.contains("[PATCH_IDEMPOTENT_OK]")
-                            || line.contains("[REPLACE_LINES_OK]"))
+                        let drop = ((line.contains(crate::evidence_markers::tag::WRITE_OK)
+                            || line.contains(crate::evidence_markers::tag::WRITE_NOOP)
+                            || line.contains(crate::evidence_markers::tag::DIFF_PATCH_OK)
+                            || line.contains(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
+                            || line.contains(crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK)
+                            || line.contains(crate::evidence_markers::tag::REPLACE_LINES_OK))
                             && matches_path)
                             || line.trim() == format!("[WRITE_ACCEPTED] {}", path_part);
                         if !drop {
@@ -979,16 +979,16 @@ impl CorticalLoop {
                         }
                     }
                     session.local_evidence = kept;
-                    if latest_evidence.contains("[REPLACE_LINES_OK]")
-                        || latest_evidence.contains("[DIFF_PATCH_OK]")
-                        || latest_evidence.contains("[PATCH_FUNCTION_OK]")
+                    if latest_evidence.contains(crate::evidence_markers::tag::REPLACE_LINES_OK)
+                        || latest_evidence.contains(crate::evidence_markers::tag::DIFF_PATCH_OK)
+                        || latest_evidence.contains(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
                     {
-                        let file_wide_edit = latest_evidence.contains("[REPLACE_LINES_OK]")
-                            || latest_evidence.contains("[DIFF_PATCH_OK]");
+                        let file_wide_edit = latest_evidence.contains(crate::evidence_markers::tag::REPLACE_LINES_OK)
+                            || latest_evidence.contains(crate::evidence_markers::tag::DIFF_PATCH_OK);
                         let mut patched_fns: Vec<String> = Vec::new();
                         if !file_wide_edit {
                             for line in latest_evidence.lines() {
-                                if let Some(rest) = line.trim().strip_prefix("[PATCH_FUNCTION_OK]")
+                                if let Some(rest) = line.trim().strip_prefix(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
                                 {
                                     if let Some((p_part, fn_part)) = rest.trim().rsplit_once(':') {
                                         let p_trim = p_part.trim().trim_start_matches("./");
@@ -1091,7 +1091,7 @@ impl CorticalLoop {
                     let now_sites = failing_sites(&message);
                     let mut before_failing = session
                         .local_evidence
-                        .rfind("[WRITE_CONFORMANCE_FAILED]")
+                        .rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
                         .map(|i| failed_ids(&session.local_evidence[i..]))
                         .unwrap_or_default();
                     if before_failing.is_empty() {
@@ -1111,7 +1111,7 @@ impl CorticalLoop {
                     }
                     let before_sites = session
                         .local_evidence
-                        .rfind("[WRITE_CONFORMANCE_FAILED]")
+                        .rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
                         .map(|i| failing_sites(&session.local_evidence[i..]))
                         .unwrap_or_default();
                     let mut collapsed = String::with_capacity(session.local_evidence.len());
@@ -1128,10 +1128,10 @@ impl CorticalLoop {
                             }
                             in_old_progress = false;
                         }
-                        if line.starts_with("[WRITE_CONFORMANCE_FAILED]") {
+                        if line.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED) {
                             in_old_block = true;
                             let summary: String = line
-                                .strip_prefix("[WRITE_CONFORMANCE_FAILED]")
+                                .strip_prefix(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
                                 .unwrap_or(line)
                                 .chars()
                                 .take(200)
@@ -1204,10 +1204,10 @@ impl CorticalLoop {
                                 v.join(", ")
                             }
                         };
-                        let had_mutation = latest_evidence.contains("[WRITE_OK]")
-                            || latest_evidence.contains("[PATCH_FUNCTION_OK]")
-                            || latest_evidence.contains("[DIFF_PATCH_OK]")
-                            || latest_evidence.contains("[REPLACE_LINES_OK]");
+                        let had_mutation = latest_evidence.contains(crate::evidence_markers::tag::WRITE_OK)
+                            || latest_evidence.contains(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
+                            || latest_evidence.contains(crate::evidence_markers::tag::DIFF_PATCH_OK)
+                            || latest_evidence.contains(crate::evidence_markers::tag::REPLACE_LINES_OK);
                         fn same_non_numeric_pattern(a: &str, b: &str) -> bool {
                             let norm = |s: &str| -> String {
                                 let mut out = String::with_capacity(s.len());
@@ -1282,13 +1282,13 @@ impl CorticalLoop {
                 session.local_evidence.push('\n');
                 // LEARNING LOOP: record genuine non-progress stalls under the real strategy
                 if !made_progress {
-                    let strat_label = if latest_evidence.contains("[PATCH_FUNCTION_OK]")
-                        || latest_evidence.contains("[PATCH_IDEMPOTENT_OK]")
+                    let strat_label = if latest_evidence.contains(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
+                        || latest_evidence.contains(crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK)
                     {
                         "patch_function"
-                    } else if latest_evidence.contains("[DIFF_PATCH_OK]") {
+                    } else if latest_evidence.contains(crate::evidence_markers::tag::DIFF_PATCH_OK) {
                         "diff_patch"
-                    } else if latest_evidence.contains("[REPLACE_LINES_OK]") {
+                    } else if latest_evidence.contains(crate::evidence_markers::tag::REPLACE_LINES_OK) {
                         "replace_lines"
                     } else {
                         "write_file"
@@ -1318,7 +1318,7 @@ impl CorticalLoop {
                     .map(|idx| idx + 1)
                     .unwrap_or(0);
                 let is_fail_line = |l: &&str| {
-                    l.starts_with("[WRITE_CONFORMANCE_FAILED]")
+                    l.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
                         || l.starts_with("[PRIOR_CONFORMANCE_FAILED]")
                 };
                 let stalled_conformance_fails =
@@ -1357,7 +1357,7 @@ impl CorticalLoop {
                         }
                         continue;
                     }
-                    if line.starts_with("[WRITE_CONFORMANCE_FAILED]")
+                    if line.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
                         || line.starts_with("[PRIOR_CONFORMANCE_FAILED]")
                         || line.starts_with("[CONFORMANCE_PROGRESS]")
                         || line.starts_with("[PARSE_FAULT]")
@@ -1412,11 +1412,11 @@ impl CorticalLoop {
                 ));
                 let conds: Vec<String> =
                     session.contract.conditions.iter().map(|c| format!("{:?}", c)).collect();
-                let pass_strat = if latest_evidence.contains("[PATCH_FUNCTION_OK]") {
+                let pass_strat = if latest_evidence.contains(crate::evidence_markers::tag::PATCH_FUNCTION_OK) {
                     "patch_function"
-                } else if latest_evidence.contains("[DIFF_PATCH_OK]") {
+                } else if latest_evidence.contains(crate::evidence_markers::tag::DIFF_PATCH_OK) {
                     "diff_patch"
-                } else if latest_evidence.contains("[REPLACE_LINES_OK]") {
+                } else if latest_evidence.contains(crate::evidence_markers::tag::REPLACE_LINES_OK) {
                     "replace_lines"
                 } else {
                     "write_file"
@@ -1437,7 +1437,7 @@ impl CorticalLoop {
         // PHASE 3: Content-consistency check for written report artifacts.
         // Runs even under `read_only = true` (required report writes are exempted
         // from READ-ONLY VIOLATION and must still be symbol-grounded).
-        if latest_evidence.contains("[WRITE_OK]") || latest_evidence.contains("[WRITE_NOOP]") {
+        if latest_evidence.contains(crate::evidence_markers::tag::WRITE_OK) || latest_evidence.contains(crate::evidence_markers::tag::WRITE_NOOP) {
             // Prevents fabricated reports from satisfying WritePathAcquired.
             let allow_obj = !session.contract.conditions.iter().any(|c| {
                 use crate::completion_engine::CompletionCondition as CC;
@@ -1482,7 +1482,7 @@ impl CorticalLoop {
                     self.log(format!("\x1b[1;31m>> [REPORT CONSISTENCY] {}\x1b[0m", msg));
                     let mut kept = String::new();
                     for line in session.local_evidence.lines() {
-                        let drop = ((line.contains("[WRITE_OK]") || line.contains("[WRITE_NOOP]"))
+                        let drop = ((line.contains(crate::evidence_markers::tag::WRITE_OK) || line.contains(crate::evidence_markers::tag::WRITE_NOOP))
                             && line.contains(p.as_str()))
                             || line.trim() == format!("[WRITE_ACCEPTED] {}", p);
                         if !drop {

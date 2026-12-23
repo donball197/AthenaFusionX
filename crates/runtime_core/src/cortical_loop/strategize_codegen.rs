@@ -37,9 +37,9 @@ impl CorticalLoop {
             let mut in_keep_block = false;
             for line in session.local_evidence.lines() {
                 let ts = line.trim_start();
-                if ts.starts_with("[READ_OK]")
-                    || ts.starts_with("[READ_CHUNK_OK]")
-                    || ts.starts_with("[SEARCH_CODE_OK]")
+                if ts.starts_with(crate::evidence_markers::tag::READ_OK)
+                    || ts.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
+                    || ts.starts_with(crate::evidence_markers::tag::SEARCH_CODE_OK)
                     || ts.starts_with("[CONFORMANCE_FILE_SLICE]")
                 {
                     in_keep_block = true;
@@ -493,7 +493,7 @@ impl CorticalLoop {
         let rej_pos = [
             after_write.rfind("[HALT_REJECTED]"),
             after_write.rfind("[HALT_REJECTED_SUMMARY_MISMATCH]"),
-            after_write.rfind("[CRITIC_VETO]"),
+            after_write.rfind(crate::evidence_markers::tag::CRITIC_VETO),
         ]
         .into_iter()
         .flatten()
@@ -516,7 +516,7 @@ impl CorticalLoop {
                     let t = line.trim_start();
                     let b = t.starts_with("[READ_OK] ")
                         || t.starts_with("[READ_CHUNK_OK] ")
-                        || t.starts_with("[WRITE_OK]")
+                        || t.starts_with(crate::evidence_markers::tag::WRITE_OK)
                         || t.starts_with("[WRITE_ACCEPTED]")
                         || t.starts_with("[WRITE_TRUNCATION]")
                         || t.starts_with("[HALT] ")
