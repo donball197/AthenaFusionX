@@ -695,6 +695,19 @@ impl CorticalLoop {
                 return Some(CortexState::Strategize);
             }
 
+            if repeat_veto_count == 2 && !contract_ok && !session.contract.read_only {
+                session.last_critic_rejected_actions = None;
+                session.last_critic_rejected_at_evidence_len = None;
+                session.local_evidence.push_str(
+                    "[DEADLOCK_PIVOT] Repeated critic vetoes stalled progress on an unmet mutation contract. Switch action type or ground your edit payload from `[CURRENT_FILE_STATE]` / `[READ_OK]` (e.g., use `diff_patch`, `replace_lines`, or re-read the target file first).\n",
+                );
+                self.log(
+                    "\x1b[1;33m>> [DEADLOCK_PIVOT]\x1b[0m Cleared repeat-veto lock on unmet mutation contract to break deadlock."
+                        .to_string(),
+                );
+                return Some(CortexState::Strategize);
+            }
+
             if let Some(h_id) = session.best_hypothesis_id {
                 Self::decay_hypothesis_belief(session, h_id, 0.20);
                 if let Some(node) = session.graph.nodes.get(&h_id) {
@@ -1726,6 +1739,22 @@ impl CorticalLoop {
             Err(e) => {
                 self.log(format!("\x1b[33m>> [CRITIC BYPASS] Parser error ({}). Proceeding with execution.\x1b[0m", e));
                 if critic_unavailable_must_re_strategize(&actions) {
+                    session.local_evidence.push_str(&format!(
+                        "\n[CRITIC_UNAVAILABLE] Refused halt/mutation without a critic verdict ({}).\n",
+                        e
+                    ));
+                    let unavail = crate::cortical::util::strip_read_bodies_for_markers(
+                        &session.local_evidence,
+                    )
+                    .matches("[CRITIC_UNAVAILABLE]")
+                    .count();
+                    if unavail >= 3 {
+                        self.log(
+                            "\x1b[1;31m>> [CRITIC UNAVAILABLE] Retry budget exhausted (3 failures); failing node.\x1b[0m"
+                                .to_string(),
+                        );
+                        return Ok(CortexState::Fail { belief });
+                    }
                     self.log(
                         "\x1b[1;31m>> [CRITIC UNAVAILABLE] Refusing \
                          halt/mutation without a critic verdict. \
@@ -1747,11 +1776,50 @@ impl CorticalLoop {
                 // A deterministic source-level mutation fact outranks an
                 // LLM claim that the patch is merely a no-op. Keep every
                 // other critic veto intact.
+                let trimmed_critique = critic.critique.trim();
+                let is_empty_critic = trimmed_critique.is_empty()
+                    || trimmed_critique == "Critic returned empty critique; failing closed.";
+                if is_empty_critic {
+                    session.last_critic_rejected_actions = None;
+                    session.last_critic_rejected_at_evidence_len = None;
+                    session.local_evidence.push_str(
+                        "\n[CRITIC_EMPTY] Critic returned empty response; retrying without repeat-veto lock or belief penalty.\n",
+                    );
+                    let clean = crate::cortical::util::strip_read_bodies_for_markers(
+                        &session.local_evidence,
+                    );
+                    let mut streak = 0usize;
+                    for line in clean.lines().rev() {
+                        let t = line.trim_start();
+                        if t.starts_with("[CRITIC_EMPTY]") {
+                            streak += 1;
+                        } else if t.starts_with("[CRITIC_VETO]")
+                            || t.strip_prefix('[')
+                                .and_then(|r| r.split(']').next())
+                                .is_some_and(|m| m.ends_with("_OK"))
+                        {
+                            break;
+                        }
+                    }
+                    if streak >= 6 {
+                        self.log(
+                            "\x1b[1;31m>> [CRITIC EMPTY] 6 consecutive empty critic responses; failing node.\x1b[0m"
+                                .to_string(),
+                        );
+                        return Ok(CortexState::Fail { belief });
+                    }
+                    self.log(
+                        "\x1b[1;33m>> [CRITIC EMPTY] Empty critique ignored; re-strategizing without belief decay.\x1b[0m"
+                            .to_string(),
+                    );
+                    return Ok(CortexState::Strategize);
+                }
                 let critic_text = critic.critique.to_ascii_lowercase();
                 let action_is_halt = actions.iter().any(|a| matches!(a, AgentAction::Halt { .. }));
                 let critic_unresolved_prose = critic_prose_signals_unverified(&critic_text);
                 if action_is_halt
-                    && (!critic.approved
+                    && (critic.critique.trim().is_empty()
+                        || !critic.approved
                         || critic.confidence_modifier < 0.0
                         || critic_unresolved_prose)
                 {
@@ -1885,7 +1953,43 @@ fn build_critic_evidence(
     actions: &[AgentAction],
 ) -> String {
     // NEXUS_FIX_LEDGER_NOTE: deterministic read ledger as authoritative fact for the critic
-    let condensed_evidence = condense_critic_evidence(&session.local_evidence);
+    let mut condensed_evidence = condense_critic_evidence(&session.local_evidence);
+    let overwrite_targets: Vec<&str> = actions
+        .iter()
+        .filter_map(|a| match a {
+            AgentAction::WriteFile { path, .. } => Some(path.as_str()),
+            _ => None,
+        })
+        .collect();
+    if !overwrite_targets.is_empty() {
+        let lines: Vec<&str> = condensed_evidence.lines().collect();
+        let mut filtered = Vec::with_capacity(lines.len());
+        let mut i = 0usize;
+        while i < lines.len() {
+            let line = lines[i];
+            if let Some(rest) = line.strip_prefix("[READ_OK] ") {
+                let key = rest.trim();
+                if overwrite_targets
+                    .iter()
+                    .any(|t| crate::evidence_paths::paths_equivalent(t, key))
+                {
+                    let mut j = i + 1;
+                    while j < lines.len() && !critic_marker_line(lines[j]) {
+                        j += 1;
+                    }
+                    filtered.push(format!(
+                        "[READ_OK] {} (prior on-disk draft elided: proposed write_file replaces this file)",
+                        key
+                    ));
+                    i = j;
+                    continue;
+                }
+            }
+            filtered.push(line.to_string());
+            i += 1;
+        }
+        condensed_evidence = filtered.join("\n");
+    }
     let critic_evidence = match session
         .coverage
         .largest_interior_gap()
@@ -1997,7 +2101,7 @@ fn build_critic_evidence(
                 "\n[CRITIC PROPOSAL AUTHORITY - {}] The proposed {} \
                  REPLACES/UPDATES any previous content of this path visible in \
                  evidence — it is a NEW edit NOT yet applied to disk. Judge the \
-                 PROPOSAL CONTENT against SOURCE-CODE evidence (READ_OK, CMD_OK, \
+                 PROPOSAL CONTENT against SOURCE-CODE evidence (READ_OK, CMD_OK, CMD_ERR, \
                  SEARCH_CODE_OK). Do NOT reject it using prior [HALT_REJECTED], [PRIOR_CONFORMANCE_FAILED], [WRITE_CONFORMANCE_FAILED], [WRITE_TRUNCATION], or [CRITIC_VETO] claims that quoted an older draft.\n",
                 path, kind
             ))
@@ -2010,11 +2114,11 @@ fn build_critic_evidence(
         "Assert line numbers or symbol spans ONLY when those exact numbers ",
         "are visible in one of: (a) a READ_OK / READ_CHUNK_OK body in evidence; ",
         "(b) a SEARCH_CODE_OK / SEARCH_CHECKED_OK match list naming the file and line; ",
-        "or (c) a [CMD_OK] stdout block from a `grep -n` or `rg -n` command that names the file and line. ",
+        "(c) a [CMD_OK] stdout block from a `grep -n` or `rg -n` command that names the file and line; or (d) a [CMD_ERR] stdout/stderr diagnostic block naming the file, line, column, or error code. ",
         "READ_OK and READ_CHUNK_OK bodies carry a line-range header but do NOT number ",
         "individual body lines, so a `grep -n` block in [CMD_OK] IS the authoritative ",
         "source for source-file line numbers and its output IS valid pairing evidence. ",
-        "Do NOT reject a citation whose line number appears in a [CMD_OK] `grep -n` block; ",
+        "Do NOT reject a citation whose line/column appears in a [CMD_OK] `grep -n` or [CMD_ERR] diagnostic block; ",
         "that is the only way to obtain a line number from an unnumbered READ_OK body. ",
         "If a span is not visible in any of those sources, say unverified. Do NOT invent lines N-M ",
         "and do NOT hand the strategist a full replacement report filled with ",
@@ -3032,6 +3136,32 @@ fn extract_py_fn_for_critic(src: &str, fn_name: &str) -> String {
     lines[start..end].join("\n")
 }
 
+fn preceded_by_negation(prefix: &str) -> bool {
+    let p = prefix.trim_end();
+    [
+        "no",
+        "zero",
+        "0",
+        "without",
+        "without any",
+        "free of",
+        "neither",
+        "nor",
+        "never",
+        "not",
+        "not any",
+    ]
+    .iter()
+    .any(|neg| {
+        p.strip_suffix(neg).is_some_and(|before| {
+            before
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric())
+        })
+    })
+}
+
 pub(crate) fn critic_prose_signals_unverified(critic_text: &str) -> bool {
     let t = critic_text.to_ascii_lowercase();
     [
@@ -3060,7 +3190,10 @@ pub(crate) fn critic_prose_signals_unverified(critic_text: &str) -> bool {
         "haven't verified",
     ]
     .iter()
-    .any(|p| t.contains(p))
+    .any(|p| {
+        t.match_indices(p)
+            .any(|(idx, _)| !preceded_by_negation(&t[..idx]))
+    })
 }
 
 #[cfg(test)]
@@ -3076,6 +3209,12 @@ mod halt_barrier_prose_tests {
         assert!(!critic_prose_signals_unverified(ok));
         assert!(critic_prose_signals_unverified("Symbol foo_bar is unverified against evidence."));
         assert!(critic_prose_signals_unverified("Critic must verify line 42 before halt."));
+        assert!(!critic_prose_signals_unverified(
+            "No unverified claims, citation violations, or incomplete execution steps are present."
+        ));
+        assert!(critic_prose_signals_unverified(
+            "No, symbol foo is unverified."
+        ));
     }
 }
 

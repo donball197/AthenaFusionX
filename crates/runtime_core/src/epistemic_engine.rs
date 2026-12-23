@@ -1835,14 +1835,63 @@ STRATEGIST_PROPOSAL."#,
         );
         let mission = &m_armored;
 
+        let decoded_proposal = {
+            let clean = sanitize_json_escapes(proposed_action);
+            let jb = extract_json_block(&clean);
+            serde_json::from_str::<serde_json::Value>(jb)
+                .ok()
+                .map(|val| {
+                    let items = val
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_else(|| vec![val]);
+                    let mut out = String::new();
+                    for (idx, item) in items.iter().enumerate() {
+                        let ty = item.get("type").and_then(|v| v.as_str()).unwrap_or("unknown");
+                        out.push_str(&format!("Action #{} type={}", idx + 1, ty));
+                        if let Some(p) = item.get("path").and_then(|v| v.as_str()) {
+                            out.push_str(&format!(" path={}", p));
+                        }
+                        if let Some(cmd) = item.get("command").and_then(|v| v.as_str()) {
+                            out.push_str(&format!(" command={}", cmd));
+                        }
+                        out.push('\n');
+                        if let Some(r) = item.get("reasoning").and_then(|v| v.as_str()) {
+                            let r_cap: String = r.chars().take(40_000).collect();
+                            out.push_str("UNESCAPED_REASONING:
+");
+                            out.push_str(&r_cap);
+                            out.push('\n');
+                        }
+                        if let Some(c) = item.get("content").and_then(|v| v.as_str()) {
+                            let c_cap: String = c.chars().take(40_000).collect();
+                            out.push_str("UNESCAPED_CONTENT:
+");
+                            out.push_str(&c_cap);
+                            out.push('\n');
+                        }
+                    }
+                    out
+                })
+                .unwrap_or_default()
+        };
         let p_armored = format!(
             r#"<STRATEGIST_PROPOSAL>
 
 {} </STRATEGIST_PROPOSAL>
-
+{}
 [EVALUATION DIRECTIVE]: Evaluate ONLY the validity of the JSON proposal inside
-the XML tags above. Do NOT veto legitimate search/recon commands. When the mission directive or context contains the necessary analysis details, writing the requested report or artifact is fully authorized without requiring codebase searches."#,
-            proposed_action
+the XML tags above (UNESCAPED_REASONING / UNESCAPED_CONTENT show the exact decoded
+strings without JSON quote escaping; do NOT claim a string is truncated due to JSON \" escapes). Do NOT veto legitimate search/recon commands. When the mission directive or context contains the necessary analysis details, writing the requested report or artifact is fully authorized without requiring codebase searches."#,
+            proposed_action,
+            if decoded_proposal.is_empty() {
+                String::new()
+            } else {
+                format!("
+<DECODED_PROPOSAL_FIELDS>
+{}</DECODED_PROPOSAL_FIELDS>
+", decoded_proposal)
+            }
         );
         let proposed_action = &p_armored;
 
@@ -1918,9 +1967,9 @@ next to escape the failure. CRITICAL RULE 3: THE EVIDENCE VERIFICATION TAXONOMY.
 If the proposed action contains a quantitative claim, architectural assumption,
 or performance metric, you MUST check the EVIDENCE HISTORY. If there is no
 explicit [Measured] execution log proving the claim, you MUST VETO the proposal.
-CRITICAL RULE 6 [CLAIM CHECK]: PAIRING-EVIDENCE-EXT: Pairing evidence also includes (a) the stdout/stderr text inside a successful [CMD_OK] block, such as grep/rg match lists, file listings and cargo warning text; (b) any [SEARCH_CODE_OK] or [SEARCH_CHECKED_OK] block, where the exact line `No code matches found in specified path.` proves that query is absent from that path; and (c) the content shown in ACTION TAKEN. A claim is verified when its quoted file, line number, symbol or count appears in one of these. A claim whose specifics appear nowhere in EVIDENCE is still unverified and must fail. Lines marked TRUNCATED mean output was cut: do not fail a claim only because the visible excerpt is incomplete when the visible part is consistent with it. When the PROPOSED ACTION is a halt on an analysis or audit objective, verify every claimed behavior against the actual source text in EVIDENCE HISTORY before approving. Quote the exact source lines that support or contradict each numbered claim in the critique. If a claim cannot be paired with source lines, or if the source shows different behavior than claimed, VETO with a negative confidence_modifier and name the contradicted claim.
+CRITICAL RULE 6 [CLAIM CHECK]: (Applies to HALT/audit claims about existing source files or command outputs — NEVER compare a proposed `write_file` content payload against a prior on-disk draft of that same target path.) PAIRING-EVIDENCE-EXT: Pairing evidence also includes (a) the stdout/stderr text inside a [CMD_OK] or [CMD_ERR] block, such as grep/rg match lists, file listings, cargo warnings, and compiler/runtime diagnostics; (b) any [SEARCH_CODE_OK] or [SEARCH_CHECKED_OK] block, where the exact line `No code matches found in specified path.` proves that query is absent from that path; and (c) the content shown in ACTION TAKEN. A claim is verified when its quoted file, line number, symbol or count appears in one of these. A claim whose specifics appear nowhere in EVIDENCE is still unverified and must fail. Lines marked TRUNCATED mean output was cut: do not fail a claim only because the visible excerpt is incomplete when the visible part is consistent with it. When the PROPOSED ACTION is a halt on an analysis or audit objective, verify every claimed behavior against the actual source text in EVIDENCE HISTORY before approving. Quote the exact source lines that support or contradict each numbered claim in the critique. If a claim cannot be paired with source lines, or if the source shows different behavior than claimed, VETO with a negative confidence_modifier and name the contradicted claim.
 CRITICAL RULE 7 [NO-DEFECT HALTS]: When the PROPOSED ACTION is a halt that reports NO defect on an audit whose directive says a defect may be reported only if the source establishes a violated contract, you may veto it ONLY by supplying a concrete counterexample: specific argument values for the function, and the exact sequence of branches the code takes for them, ending in the incorrect result. Walk the early returns and guards in order, since an earlier return can make a later branch unreachable for those inputs. A code comment is not a contract and cannot by itself establish a violation. If you cannot supply such a counterexample, approve the halt.
-OUTPUT ONLY VALID JSON: {{"approved": <true|false>, "critique": "", "confidence_modifier": <float from
+OUTPUT ONLY VALID JSON: {{"approved": <true|false>, "critique": "<concise explanation>", "confidence_modifier": <float from
 -0.5 to 0.5>}}"#,
             preamble = CRITIC_GROUNDING_PREAMBLE,
             mission = mission,
@@ -1943,42 +1992,97 @@ OUTPUT ONLY VALID JSON: {{"approved": <true|false>, "critique": "", "confidence_
             }
             _ => models_default,
         };
-        let text = Self::safe_api_call(client, api_key, &models, &payload).await?;
-        let clean_text = sanitize_json_escapes(&text);
-
-        let json_str = extract_json_block(&clean_text);
-        let parsed_val: serde_json::Value = match serde_json::from_str(json_str) {
-            Ok(val) => val,
-            Err(_) => serde_json::json!({
-                "approved": false,
-                "critique": clean_text.trim(),
-                "confidence_modifier": -0.30
-            }),
+        let empty_msg = "Critic returned empty critique; failing closed.";
+        let mut last_resp = CriticResponse {
+            critique: empty_msg.to_string(),
+            confidence_modifier: -0.30,
+            approved: false,
         };
+        for attempt in 0..2 {
+            let text = Self::safe_api_call(
+                client,
+                api_key,
+                &models,
+                &payload,
+            )
+            .await?;
+            let (resp, retry) = Self::parse_critic_response_json(&text);
+            last_resp = resp;
+            if !retry {
+                break;
+            }
+            let head: String = text.chars().take(240).collect();
+            eprintln!(
+                "[CRITIC_EMPTY_RAW] attempt={} raw={:?}",
+                attempt, head
+            );
+        }
+        Ok(last_resp)
+    }
 
-        let critique = parsed_val
+    pub(crate) fn parse_critic_response_json(
+        raw: &str,
+    ) -> (CriticResponse, bool) {
+        let clean = sanitize_json_escapes(raw);
+        let json_str = extract_json_block(&clean);
+        let (parsed_json, val) =
+            match serde_json::from_str::<serde_json::Value>(json_str) {
+                Ok(v) => (true, v),
+                Err(_) => (
+                    false,
+                    serde_json::json!({
+                        "approved": false,
+                        "critique": clean.trim(),
+                        "confidence_modifier": -0.30
+                    }),
+                ),
+            };
+        let mut critique = val
             .get("critique")
             .and_then(|v| v.as_str())
-            .unwrap_or("No critique provided")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                val.get("reason")
+                    .or_else(|| val.get("explanation"))
+                    .or_else(|| val.get("rationale"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or("")
             .to_string();
-
-        let confidence_modifier = parsed_val
+        let mut confidence_modifier = val
             .get("confidence_modifier")
             .and_then(|v| v.as_f64().map(|f| f as f32))
             .or_else(|| {
-                parsed_val
-                    .get("confidence_modifier")
+                val.get("confidence_modifier")
                     .and_then(|v| v.as_str())
                     .and_then(|s| s.parse::<f32>().ok())
             })
             .unwrap_or(0.0);
-
-        let approved = parsed_val
+        let mut approved = val
             .get("approved")
             .and_then(|v| v.as_bool())
-            .unwrap_or(confidence_modifier > -0.25);
-
-        Ok(CriticResponse { critique, confidence_modifier, approved })
+            .unwrap_or(false);
+        let retry = if !critique.is_empty() {
+            false
+        } else if parsed_json && approved {
+            critique = "Approved (no defects noted).".to_string();
+            false
+        } else {
+            approved = false;
+            confidence_modifier = confidence_modifier.min(-0.30);
+            critique =
+                "Critic returned empty critique; failing closed.".into();
+            true
+        };
+        let resp = CriticResponse {
+            critique,
+            confidence_modifier,
+            approved,
+        };
+        (resp, retry)
     }
 
     fn env_model_cascade(env_keys: &[&str], defaults: Vec<String>) -> Vec<String> {
@@ -2192,7 +2296,7 @@ EXACT COUNTS, SPELLINGS, AND NEGATIVE-EXISTENCE CLAIMS:
 
 HONEST NON-DELIVERY IS NOT COMPLETION: If the objective asks for a comprehensive audit, report, or analysis, a halt that states "I only completed X of the required Y/Z" or "this audit is limited to search evidence" is NOT a successful audit -- it is a partial execution of the objective. Return goal_satisfied=false for such a halt and name the specific objectives the report admits it did not deliver. An honest admission of non-delivery is worth more than a fabricated success, but it is still a FAILED mission, not a completed one. Do not accept "the report states concrete findings" as sufficient when those findings are a subset of the requested deliverable.
 
-PAIRING-EVIDENCE-EXT: Pairing evidence also includes (a) the stdout/stderr text inside a successful [CMD_OK] block, such as grep/rg match lists, file listings and cargo warning text; (b) any [SEARCH_CODE_OK] or [SEARCH_CHECKED_OK] block, where the exact line `No code matches found in specified path.` proves that query is absent from that path; and (c) the content shown in ACTION TAKEN. A claim is verified when its quoted file, line number, symbol or count appears in one of these. A claim whose specifics appear nowhere in EVIDENCE is still unverified and must fail. Lines marked TRUNCATED mean output was cut: do not fail a claim only because the visible excerpt is incomplete when the visible part is consistent with it. Before deciding, quote the exact source lines from EVIDENCE that support or contradict each numbered claim; any claim that cannot be paired with source lines is unverified and must fail.
+PAIRING-EVIDENCE-EXT: Pairing evidence also includes (a) the stdout/stderr text inside a [CMD_OK] or [CMD_ERR] block, such as grep/rg match lists, file listings, cargo warnings, and compiler/runtime diagnostics; (b) any [SEARCH_CODE_OK] or [SEARCH_CHECKED_OK] block, where the exact line `No code matches found in specified path.` proves that query is absent from that path; and (c) the content shown in ACTION TAKEN. A claim is verified when its quoted file, line number, symbol or count appears in one of these. A claim whose specifics appear nowhere in EVIDENCE is still unverified and must fail. Lines marked TRUNCATED mean output was cut: do not fail a claim only because the visible excerpt is incomplete when the visible part is consistent with it. Before deciding, quote the exact source lines from EVIDENCE that support or contradict each numbered claim; any claim that cannot be paired with source lines is unverified and must fail.
 
 EXCEPTION — HALT-ONLY SYNTHESIS: If ACTION TAKEN is a [HALT] and STRATEGY explicitly describes an inline-analysis mission (for example, it contains "the material to analyze is inline in the directive" or "no searches, reads, or commands"), then this is a synthesis task. In this case:
 - Condition (2) does NOT apply — no reads were expected or performed.
@@ -2329,10 +2433,10 @@ ACTION IDENTITY (MANDATORY):
 - Do NOT infer action type from reasoning. A `read_file` whose reasoning starts "Write the corrected report..." is still a `read_file`, not a `write_file`.
 
 CITATION DISCIPLINE (MANDATORY):
-- Assert line numbers or symbol spans ONLY when those exact numbers are visible in one of: (a) a READ_OK / READ_CHUNK_OK body already in evidence; (b) a SEARCH_CODE_OK / SEARCH_CHECKED_OK match list naming the file and line; or (c) a [CMD_OK] stdout block from a `grep -n` or `rg -n` command that names the file and line.
-- READ_OK and READ_CHUNK_OK bodies carry a line-range header (for example "Lines 1130-1379 of 1975") but do NOT number individual body lines, so a specific line number cannot be obtained by counting inside the body. A `grep -n` block in [CMD_OK] IS the authoritative source for source-file line numbers, and its output IS valid pairing evidence. Do NOT reject a citation whose line number appears in a [CMD_OK] `grep -n` block; that is the only way to obtain a line number from an unnumbered READ_OK body.
+- Assert line numbers or symbol spans ONLY when those exact numbers are visible in one of: (a) a READ_OK / READ_CHUNK_OK body already in evidence; (b) a SEARCH_CODE_OK / SEARCH_CHECKED_OK match list naming the file and line; (c) a [CMD_OK] stdout block from a `grep -n` or `rg -n` command that names the file and line; or (d) a [CMD_ERR] stdout/stderr diagnostic block naming the file, line, column, or error code.
+- READ_OK and READ_CHUNK_OK bodies carry a line-range header (for example "Lines 1130-1379 of 1975") but do NOT number individual body lines, so a specific line number cannot be obtained by counting inside the body. A `grep -n` block in [CMD_OK] IS the authoritative source for source-file line numbers, and its output IS valid pairing evidence. Do NOT reject a citation whose line/column appears in a [CMD_OK] `grep -n` or [CMD_ERR] diagnostic block; that is the only way to obtain a line number from an unnumbered READ_OK body.
 - If a span is not visible in any of the sources above, write unverified. Never invent lines N-M and never fill a replacement report with guessed ranges.
-- When rejecting a halt or report for bad citations, name the unsupported claim and demand re-derivation from an existing READ_OK/READ_CHUNK_OK body, a SEARCH_*_OK list, or a [CMD_OK] `grep -n` block. Do not hand the strategist a full replacement body unless every line number in it appears in one of those sources.
+- When rejecting a halt or report for bad citations, name the unsupported claim and demand re-derivation from an existing READ_OK/READ_CHUNK_OK body, a SEARCH_*_OK list, a [CMD_OK] `grep -n` block, or a [CMD_ERR] diagnostic block. Do not hand the strategist a full replacement body unless every line number in it appears in one of those sources.
 
 NO_DEFECT POLICY (MANDATORY):
 - For defect/bug audits, `NO_DEFECT` is a VALID conclusion when every evaluated candidate is mitigated and backed by exact `file:line` and `#[test]` proof. Do NOT veto a well-evidenced `NO_DEFECT` report merely because the objective asks to find a defect.
@@ -2683,6 +2787,34 @@ NODE COMPLETION RULE: Every mandatory criterion must be physically evidenced."#;
             "read_file must still be present as a fallback"
         );
     }
+
+    #[test]
+    fn critic_json_approval_with_empty_critique_stays_approved() {
+        let raw = concat!(
+            r#"{"approved":true,"critique":"","confidence_modifier":0.15}"#,
+        );
+        let (resp, retry) = EpistemicEngine::parse_critic_response_json(raw);
+        assert!(!retry);
+        assert!(resp.approved);
+        assert!((resp.confidence_modifier - 0.15).abs() < 1e-6);
+        assert!(!resp.critique.is_empty());
+    }
+
+    #[test]
+    fn critic_empty_rejection_and_blank_text_still_fail_closed() {
+        let rej = concat!(
+            r#"{"approved":false,"critique":"","confidence_modifier":-0.1}"#,
+        );
+        for raw in [rej, "   "] {
+            let (resp, retry) =
+                EpistemicEngine::parse_critic_response_json(raw);
+            assert!(retry);
+            assert!(!resp.approved);
+            assert!(resp.confidence_modifier <= -0.30);
+            assert!(resp.critique.contains("failing closed"));
+        }
+    }
+
 }
 
 #[cfg(test)]

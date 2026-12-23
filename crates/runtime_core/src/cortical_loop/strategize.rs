@@ -385,6 +385,36 @@ impl CorticalLoop {
         } else {
             Vec::new()
         };
+        let mut unread_source_refs = unread_source_refs;
+        if !session.contract.read_only
+            && !requires_structured_deliverable_early
+            && !pytest_failure_unresolved
+        {
+            for cond in &session.contract.conditions {
+                if let crate::completion_engine::CompletionCondition::PatchPathAcquired {
+                    path,
+                    ..
+                } = cond
+                {
+                    if !crate::cortical::contract_advance::condition_is_met(
+                        cond,
+                        &session.local_evidence,
+                    ) && std::path::Path::new(path).is_file()
+                        && !crate::cortical::python_conformance::is_python_test_file(path)
+                        && !path.to_ascii_lowercase().contains("test_")
+                        && !crate::cortical::source_ref::source_read_satisfied(
+                            &session.local_evidence,
+                            path,
+                        )
+                        && !unread_source_refs
+                            .iter()
+                            .any(|r| crate::evidence_paths::paths_equivalent(r, path))
+                    {
+                        unread_source_refs.push(path.clone());
+                    }
+                }
+            }
+        }
         let command_only_objective =
             objective_requires_execute_command_only(&session.contract.objective);
         let write_phase_ready = !command_only_objective
@@ -523,6 +553,7 @@ impl CorticalLoop {
                 stuck_forced_reread_target: &stuck_forced_reread_target,
                 mutation_satisfied,
                 pending_verify_cmd: &pending_verify_cmd,
+                compile_resolved: !session.compile_remediation.is_active(),
             },
             &super::phase_transition::RealFsProbe,
         );
@@ -1546,6 +1577,7 @@ later line fails; batch `diff_patch` or use `patch_function`."
             // that failed schema validation must fall through to the
             // parse-fault recovery path instead of manufacturing a halt.
             if status == ContractStatus::Satisfied
+                && !session.compile_remediation.is_active()
                 && crate::cortical::util::should_synthesize_halt(&raw_proposal)
             {
                 actions.push(AgentAction::Halt {
@@ -1659,6 +1691,7 @@ later line fails; batch `diff_patch` or use `patch_function`."
         if !extract_failed
             && !proposal_was_malformed(&raw_proposal)
             && status == ContractStatus::Satisfied
+            && !session.compile_remediation.is_active()
             && unwritten_targets.is_empty()
             && !actions.iter().any(|a| matches!(a, AgentAction::Halt { .. }))
             && !session.local_evidence.contains("[HALT] Deterministic contract is satisfied.")
@@ -1708,9 +1741,15 @@ later line fails; batch `diff_patch` or use `patch_function`."
             && auto_verify_path.is_none()
         {
             self.log("\x1b[1;36m>> [CORTEX] Contract satisfied; automatically injecting Halt action.\x1b[0m".to_string());
+            let halt_reasoning = auto_halt_report_gate_pass(&session.local_evidence);
+            raw_proposal = serde_json::json!([{
+                "type": "halt",
+                "reasoning": halt_reasoning,
+            }])
+            .to_string();
             actions = vec![AgentAction::Halt {
                 _thought_process: None,
-                reasoning: auto_halt_report_gate_pass(&session.local_evidence),
+                reasoning: halt_reasoning,
             }];
         }
 

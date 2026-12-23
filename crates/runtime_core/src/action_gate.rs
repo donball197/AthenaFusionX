@@ -677,3 +677,103 @@ mod secret_cmd_tests {
         assert!(!f("rustc --test tmp/stress/a2/lib.rs -o tmp/stress/a2/test_fib"));
     }
 }
+pub fn check_expected_failure_write(
+    conditions: &[crate::completion_engine::CompletionCondition],
+    target: &str,
+) -> Result<()> {
+    use crate::completion_engine::CompletionCondition as C;
+    if !conditions.iter().any(|c| matches!(c, C::ExpectedFailureEvidenced)) {
+        return Ok(());
+    }
+    let has_path = conditions.iter().any(|c| {
+        matches!(c, C::WritePathAcquired { .. } | C::PatchPathAcquired { .. })
+    });
+    if !has_path {
+        return Ok(());
+    }
+    let ok = conditions.iter().any(|c| match c {
+        C::WritePathAcquired { path } | C::PatchPathAcquired { path, .. } => {
+            forced_search_paths_match(target, path)
+        }
+        _ => false,
+    });
+    if ok {
+        Ok(())
+    } else {
+        Err(anyhow!(
+            "ACTION_GATE_FIXTURE_PROTECTED: {} is not a deliverable",
+            target
+        ))
+    }
+}
+
+pub fn check_expected_failure_action(
+    conditions: &[crate::completion_engine::CompletionCondition],
+    action: &MotorAction,
+) -> Result<()> {
+    match action {
+        MotorAction::WriteFile { path, .. }
+        | MotorAction::ReplaceLines { path, .. }
+        | MotorAction::DiffPatch { path, .. }
+        | MotorAction::PatchFunction { path, .. }
+        | MotorAction::PatchFile { path, .. }
+        | MotorAction::PolyglotAstPatch { path, .. }
+        | MotorAction::SynthesizeReport { output_path: path, .. } => {
+            check_expected_failure_write(conditions, path)
+        }
+        MotorAction::AtomicPatch { patches } => {
+            for patch in patches {
+                check_expected_failure_write(conditions, &patch.path)?;
+            }
+            Ok(())
+        }
+        MotorAction::ExecuteCommand { command } => {
+            if let Some(t) =
+                crate::executor::detect_shell_write_target(command)
+            {
+                check_expected_failure_write(conditions, &t)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod expected_failure_write_tests {
+    use super::{check_expected_failure_action, check_expected_failure_write};
+    use crate::completion_engine::CompletionCondition as C;
+    use crate::motor_cortex::MotorAction;
+
+    #[test]
+    fn protects_fixture_allows_report() {
+        let c = [
+            C::WritePathAcquired { path: "tmp/a6/error_report.md".into() },
+            C::ExpectedFailureEvidenced,
+        ];
+        assert!(check_expected_failure_write(&c, "tmp/a6/broken.rs").is_err());
+        assert!(
+            check_expected_failure_write(&c, "./tmp/a6/error_report.md").is_ok()
+        );
+    }
+
+    #[test]
+    fn blocks_patch_and_write_variants() {
+        let c = [
+            C::WritePathAcquired { path: "tmp/a6/error_report.md".into() },
+            C::ExpectedFailureEvidenced,
+        ];
+        let diff = MotorAction::DiffPatch {
+            path: "tmp/a6/broken.rs".into(),
+            search: "a".into(),
+            replace: "b".into(),
+        };
+        assert!(check_expected_failure_action(&c, &diff).is_err());
+    }
+
+    #[test]
+    fn ordinary_nodes_unaffected() {
+        let c = [C::WritePathAcquired { path: "a.rs".into() }];
+        assert!(check_expected_failure_write(&c, "b.rs").is_ok());
+    }
+}

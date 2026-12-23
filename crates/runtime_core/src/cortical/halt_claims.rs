@@ -70,6 +70,15 @@ pub(crate) const SKIP: &[&str] = &[
     "type",
     "extern",
     "super",
+    "if",
+    "else",
+    "for",
+    "in",
+    "as",
+    "while",
+    "break",
+    "continue",
+    "return",
     // Tool / action names. A report that says "no `read_file` was performed"
     // is describing a tool, not claiming a symbol exists in the codebase.
     // Without these, `unverified_symbols` rejects any halt that honestly
@@ -156,7 +165,7 @@ pub fn unverified_symbols(report: &str, corpus: &str) -> Vec<String> {
     for (part_idx, part) in report.split('`').enumerate() {
         let span_start = off;
         off += part.len() + 1;
-        if part_idx % 2 == 0 {
+        if part_idx % 2 == 0 || part.starts_with(' ') || part.ends_with(' ') {
             continue;
         }
         let span_end = span_start + part.len();

@@ -95,7 +95,18 @@ impl CorticalLoop {
             }
             found
         };
-        let test_quality_rules = if is_python_test_file(path) {
+        let direct_py_run = {
+            let ol = session.contract.objective.to_ascii_lowercase();
+            ol.contains("python3 ") && !ol.contains("pytest")
+        };
+        let test_quality_rules = if is_python_test_file(path) && direct_py_run {
+            concat!(
+                "PYTHON DIRECT-EXECUTION TEST RULES:\n",
+                "- This test file is executed directly with `python3 <file>` (not `pytest`).\n",
+                "- Import the module/symbol under test explicitly at the top of the file.\n",
+                "- Either place plain `assert` statements at top level OR call all `def test_*()` functions inside `if __name__ == \"__main__\":` (or at module bottom) so `python3` actually executes every assertion.\n\n"
+            )
+        } else if is_python_test_file(path) {
             concat!(
                 "PYTHON TEST QUALITY RULES:\n",
                 "- Write top-level `def test_*` functions (do NOT wrap tests in `class Test...:` containers) so each test is directly addressable by AST repair.\n",
@@ -332,8 +343,44 @@ impl CorticalLoop {
                 );
                 ref_ok = rd.is_empty();
                 defects.extend(rd);
-                if path.contains("test") && !eval_code.contains("def test_") {
-                    defects.push("test file must define at least one `def test_*` fn".to_string());
+                let obj_l = mission_scope.to_ascii_lowercase();
+                let direct_py_run = obj_l.contains("python3 ") && !obj_l.contains("pytest");
+                if path.contains("test") {
+                    if !direct_py_run && !eval_code.contains("def test_") {
+                        defects.push("test file must define at least one `def test_*` fn".to_string());
+                    } else if direct_py_run {
+                        let has_top_assert = eval_code.lines().any(|l| l.starts_with("assert "));
+                        let has_test_def = eval_code.contains("def test_");
+                        let invokes_tests = eval_code.contains("__main__")
+                            || eval_code.lines().any(|l| {
+                                !l.starts_with(' ')
+                                    && !l.starts_with('\t')
+                                    && l.trim_start().starts_with("test_")
+                                    && l.contains('(')
+                            });
+                        if !has_top_assert && !(has_test_def && invokes_tests) {
+                            defects.push(
+                                "direct `python3` test script must execute assertions (use top-level `assert` statements or invoke every `def test_*` inside `if __name__ == \"__main__\":`)"
+                                    .to_string(),
+                            );
+                        }
+                    }
+                    let has_import = eval_code.lines().any(|l| {
+                        let t = l.trim_start();
+                        t.starts_with("import ") || t.starts_with("from ")
+                    });
+                    let cites_other_py = obj_l.split_whitespace().any(|w| {
+                        let clean = w.trim_matches(|c: char| {
+                            !c.is_ascii_alphanumeric() && c != '.' && c != '/' && c != '_'
+                        });
+                        clean.ends_with(".py") && !path.ends_with(clean)
+                    });
+                    if cites_other_py && !has_import {
+                        defects.push(
+                            "test file has no `import` or `from ... import ...` statement for the module under test"
+                                .to_string(),
+                        );
+                    }
                 }
                 if let Err(e) = py_ast_check(&eval_code).await {
                     ast_ok = false;

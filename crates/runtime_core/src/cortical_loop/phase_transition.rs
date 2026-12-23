@@ -65,6 +65,7 @@ pub(super) struct PhaseContext<'a> {
     pub stuck_forced_reread_target: &'a Option<String>,
     pub mutation_satisfied: bool,
     pub pending_verify_cmd: &'a Option<String>,
+    pub compile_resolved: bool,
 }
 
 pub(super) struct PhaseDecision {
@@ -349,6 +350,7 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
             || !ctx.contract.required_artifact_paths.is_empty())
             && ctx.unwritten_targets.is_empty()
             && ctx.mutation_satisfied
+            && ctx.compile_resolved
             && !ctx.contract.required_artifact_paths.is_empty()
             && critic_veto_demands_halt(ctx.evidence)
             && !crate::evidence_ledger::EvidenceLedger::from_evidence(ctx.evidence)
@@ -488,6 +490,7 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
             && !ctx.pytest_inspect_pending
             && !ctx.pytest_failure_unresolved
             && ctx.mutation_satisfied
+            && ctx.compile_resolved
             && (!halt_rejected_since_last_write(ctx.evidence)
                 || critic_vetoed_halt_reasoning_only(ctx.evidence))
             && crate::evidence_ledger::critic_vetoed_non_halt_after_progress(
@@ -514,6 +517,7 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
             ));
             strategy
         } else if ctx.coverage_complete
+            && ctx.compile_resolved
             && (!ctx.contract.is_mutation_task || ctx.mutation_satisfied)
             && ((ctx.contract.read_only && ctx.unwritten_targets.is_empty())
                 || (ctx.unwritten_targets.is_empty()
@@ -558,6 +562,7 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
         } else if ctx.status == ContractStatus::Satisfied
             && ctx.unwritten_targets.is_empty()
             && ctx.coverage_complete
+            && ctx.compile_resolved
             && (!ctx.has_interior_gap && !ctx.has_gap)
             && crate::completion_engine::SubgoalCompletionEngine::reconnaissance_complete(
                 ctx.contract,
@@ -570,6 +575,70 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
             )
         {
             "halt".to_string()
+        } else if ctx.contract.conditions.iter().any(|c| {
+            matches!(c, crate::completion_engine::CompletionCondition::ExpectedFailureEvidenced)
+                && !crate::cortical::contract_advance::condition_is_met(c, ctx.evidence)
+        }) {
+            let obj_head = ctx
+                .contract
+                .objective
+                .split("\nROOT DIRECTIVE CONTEXT:")
+                .next()
+                .unwrap_or(&ctx.contract.objective);
+            let rs_target = obj_head
+                .split_whitespace()
+                .map(|w| {
+                    w.trim_matches(|c: char| {
+                        !c.is_ascii_alphanumeric() && c != '.' && c != '/' && c != '_' && c != '-'
+                    })
+                })
+                .find(|w| w.ends_with(".rs"));
+            let suggested_cmd = if obj_head.to_ascii_lowercase().contains("rustc") {
+                rs_target.map(|p| format!("rustc {}", p))
+            } else {
+                None
+            };
+            let note = match &suggested_cmd {
+                Some(cmd) => format!(
+                    "\n[NODE PHASE] ExpectedFailureEvidenced is unmet. Run `{}` directly via `execute_command` with NO pipes, NO `||`, NO `;`, NO `2>&1`, and NO `>` redirections so non-zero exit status and STDERR are captured physically; write any report file afterward with `write_file`.\n",
+                    cmd
+                ),
+                None => "\n[NODE PHASE] ExpectedFailureEvidenced is unmet. Execute the failing command directly via `execute_command` with NO pipes, NO `||`, NO `;`, NO `2>&1`, and NO `>` redirections so non-zero exit status and STDERR are captured physically.\n".to_string(),
+            };
+            if !ctx.evidence.contains("[NODE PHASE] ExpectedFailureEvidenced is unmet.") {
+                evidence_notes.push(note);
+            }
+            let strat = match suggested_cmd {
+                Some(cmd) => format!("execute_command:{}", cmd),
+                None => "execute_command".to_string(),
+            };
+            logs.push(format!(
+                "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m ExpectedFailureEvidenced unmet; forcing `{}`.",
+                strat
+            ));
+            strat
+        } else if !ctx.compile_resolved
+            && !ctx.command_only_objective
+            && ctx.unwritten_targets.is_empty()
+            && !ctx.contract.required_artifact_paths.is_empty()
+        {
+            let target = ctx
+                .contract
+                .required_artifact_paths
+                .iter()
+                .map(|a| a.path.as_str())
+                .find(|p| p.ends_with(".rs"))
+                .unwrap_or(&ctx.contract.required_artifact_paths[0].path);
+            let strat = if fs.is_file(target) {
+                format!("edit_or_write:{}", target)
+            } else {
+                format!("write_file:{}", target)
+            };
+            logs.push(format!(
+                "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m Compile remediation active; forcing `{}`.",
+                strat
+            ));
+            strat
         } else {
             ctx.h_content.to_string()
         };
@@ -667,6 +736,7 @@ mod tests {
                 stuck_forced_reread_target: &none_opt,
                 mutation_satisfied: false,
                 pending_verify_cmd: &none_opt,
+                compile_resolved: true,
             },
             &FakeFs { files: &[p], dirs: &[], read_result: Some("retries = 3\n") },
         );
@@ -716,6 +786,7 @@ mod tests {
                 stuck_forced_reread_target: &none_opt,
                 mutation_satisfied: false,
                 pending_verify_cmd: &none_opt,
+                compile_resolved: true,
             },
             &FakeFs { files: &[p], dirs: &[], read_result: Some("retries = 3\n") },
         );
@@ -753,6 +824,7 @@ mod tests {
                 stuck_forced_reread_target: &none_opt,
                 mutation_satisfied: true,
                 pending_verify_cmd: &none_opt,
+                compile_resolved: true,
             },
             &FakeFs { files: &[p], dirs: &[], read_result: Some("retries = 5\n") },
         );
@@ -795,6 +867,7 @@ mod tests {
                 stuck_forced_reread_target: &reread,
                 mutation_satisfied: false,
                 pending_verify_cmd: &none_opt,
+                compile_resolved: true,
             },
             &FakeFs { files: &[], dirs: &[], read_result: None },
         );
@@ -832,6 +905,7 @@ mod tests {
             stuck_forced_reread_target: &none_opt,
             mutation_satisfied: false,
             pending_verify_cmd: &none_opt,
+            compile_resolved: true,
         };
 
         let on_err = decide_phase_strategy(
@@ -882,6 +956,7 @@ mod tests {
                 stuck_forced_reread_target: &none_opt,
                 mutation_satisfied: true,
                 pending_verify_cmd: &none_opt,
+                compile_resolved: true,
             },
             &FakeFs { files: &[p], dirs: &[], read_result: Some("report") },
         );
@@ -916,10 +991,49 @@ mod tests {
                 stuck_forced_reread_target: &none_opt,
                 mutation_satisfied: true,
                 pending_verify_cmd: &none_opt,
+                compile_resolved: true,
             },
             &FakeFs { files: &[p], dirs: &[], read_result: Some("report") },
         );
         assert_eq!(d2.active_strategy, "read_file:tmp/report.md");
         assert!(d2.evidence_notes.is_empty());
+    }
+
+    #[test]
+    fn unresolved_compile_remediation_never_forces_halt() {
+        let p = "tmp/stress/a2/lib.rs";
+        let contract = base_contract(p, vec![CC::WritePathAcquired { path: p.to_string() }]);
+        let ev = "[WRITE_OK] tmp/stress/a2/lib.rs\n[COMPILE_FAIL_ITERATION 1]\n";
+        let status = ContractEvaluator::evaluate(&contract, ev, 1.0);
+        let none_opt: Option<String> = None;
+        let decision = decide_phase_strategy(
+            &PhaseContext {
+                contract: &contract,
+                evidence: ev,
+                h_content: "write_file:tmp/stress/a2/lib.rs",
+                status,
+                coverage_complete: true,
+                has_interior_gap: false,
+                has_gap: false,
+                unwritten_targets: &[],
+                recon_ready_for_write: true,
+                has_recon_conditions: false,
+                pytest_inspect_pending: false,
+                pytest_failure_unresolved: false,
+                requires_structured_deliverable_early: false,
+                unread_source_refs: &[],
+                command_only_objective: false,
+                write_phase_ready: false,
+                auto_verify_path: &none_opt,
+                read_loop_vetoed_since_edit: false,
+                stuck_forced_reread_target: &none_opt,
+                mutation_satisfied: true,
+                pending_verify_cmd: &none_opt,
+                compile_resolved: false,
+            },
+            &FakeFs { files: &[p], dirs: &[], read_result: Some("pub fn broken() {") },
+        );
+        assert_ne!(decision.active_strategy, "halt");
+        assert_eq!(decision.active_strategy, "edit_or_write:tmp/stress/a2/lib.rs");
     }
 }

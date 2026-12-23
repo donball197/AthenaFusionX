@@ -737,24 +737,62 @@ pub(crate) fn extract_referenced_sources_in_dir(
 /// or confirmed absence) for `expected`, ignoring literal markers inside read bodies.
 pub(crate) fn source_read_satisfied(evidence: &str, expected: &str) -> bool {
     let clean = crate::cortical::util::strip_read_bodies_for_markers(evidence);
-    clean.lines().any(|line| {
+    let mut last_read: Option<usize> = None;
+    let mut last_mut: Option<usize> = None;
+    for (idx, line) in clean.lines().enumerate() {
         let t = line.trim_start();
         if let Some(rest) = t.strip_prefix("[READ_OK]") {
-            return crate::evidence_paths::paths_equivalent(rest, expected);
-        }
-        if let Some(rest) = t.strip_prefix("[READ_CHUNK_OK] File: ") {
-            return rest
+            if crate::evidence_paths::paths_equivalent(rest, expected) {
+                last_read = Some(idx);
+            }
+        } else if let Some(rest) = t.strip_prefix("[READ_CHUNK_OK] File: ") {
+            if rest
                 .split(" | ")
                 .next()
-                .is_some_and(|p| crate::evidence_paths::paths_equivalent(p, expected));
-        }
-        if let Some(rest) = t.strip_prefix("[ACTION FAILED] path=") {
+                .is_some_and(|p| crate::evidence_paths::paths_equivalent(p, expected))
+            {
+                last_read = Some(idx);
+            }
+        } else if let Some(rest) = t.strip_prefix("[ACTION FAILED] path=") {
             let path_part = rest.split(" OS rejected action").next().unwrap_or("");
-            return crate::evidence_paths::paths_equivalent(path_part, expected)
-                && crate::evidence_paths::is_confirmed_absence(rest);
+            if crate::evidence_paths::paths_equivalent(path_part, expected)
+                && crate::evidence_paths::is_confirmed_absence(rest)
+            {
+                last_read = Some(idx);
+            }
+        } else if let Some(rest) = t.strip_prefix("[WRITE_OK]") {
+            let r = rest.trim();
+            let p = r
+                .strip_prefix("Successfully synthesized and wrote report to ")
+                .unwrap_or(r)
+                .trim();
+            if crate::evidence_paths::paths_equivalent(p, expected) {
+                last_mut = Some(idx);
+            }
+        } else if let Some(rest) = t.strip_prefix("[DIFF_PATCH_OK]") {
+            let r = rest.trim();
+            let p = r.strip_prefix("Applied changes to ").unwrap_or(r).trim();
+            if crate::evidence_paths::paths_equivalent(p, expected) {
+                last_mut = Some(idx);
+            }
+        } else if let Some(rest) = t.strip_prefix("[REPLACE_LINES_OK]") {
+            let r = rest.trim();
+            let p = r.rfind(" in ").map_or("", |i| r[i + 4..].trim());
+            if !p.is_empty()
+                && crate::evidence_paths::paths_equivalent(p, expected)
+            {
+                last_mut = Some(idx);
+            }
+        } else if let Some(rest) = t.strip_prefix("[PATCH_FUNCTION_OK]") {
+            let p = rest.trim().split_once(':').map_or("", |(p, _)| p.trim());
+            if !p.is_empty()
+                && crate::evidence_paths::paths_equivalent(p, expected)
+            {
+                last_mut = Some(idx);
+            }
         }
-        false
-    })
+    }
+    last_read.is_some_and(|r| last_mut.is_none_or(|m| r > m))
 }
 
 /// Referenced source files that have not yet been fully read in `evidence`.
@@ -988,5 +1026,13 @@ mod tests {
         assert!(!is_safe_workspace_file(ws, ".venv/bin/activate"));
         assert!(!is_safe_workspace_file(ws, "target/debug/bin"));
         assert!(is_safe_workspace_file(ws, "pkg/src/lib.rs"));
+    }
+
+    #[test]
+    fn source_read_satisfied_requires_read_after_mutation() {
+        let stale = "[READ_OK] tmp/cfg.toml\n[WRITE_OK] tmp/cfg.toml\n";
+        assert!(!source_read_satisfied(stale, "tmp/cfg.toml"));
+        let fresh = format!("{}[READ_OK] tmp/cfg.toml\n", stale);
+        assert!(source_read_satisfied(&fresh, "tmp/cfg.toml"));
     }
 }

@@ -1182,7 +1182,17 @@ verification: {}. Rewrite the complete artifact before halting.\n",
                 }
 
                 if eval.confidence_modifier < 0.0 {
-                    if let Some(path) = &mutation_path {
+                    if let Some(path) = mutation_path.as_ref().filter(|path| {
+                        evidence.lines().any(|l| {
+                            let t = l.trim_start();
+                            (t.starts_with("[WRITE_OK]")
+                                || t.starts_with("[DIFF_PATCH_OK]")
+                                || t.starts_with("[PATCH_FUNCTION_OK]")
+                                || t.starts_with("[REPLACE_LINES_OK]")
+                                || t.starts_with("[ATOMIC_PATCH_OK]"))
+                                && t.contains(path.as_str())
+                        })
+                    }) {
                         // argv form: a path containing shell metacharacters
                         // cannot be interpreted as a second command.
                         let revert_res = crate::revert::revert_mutation_path(path);

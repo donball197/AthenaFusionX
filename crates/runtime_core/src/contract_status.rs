@@ -133,12 +133,15 @@ fn action_would_satisfy(
         ) => true,
         (
             A::PatchFunction { .. }
-            | A::DiffPatch { .. }
             | A::ReplaceLines { .. }
             | A::PatchFile { .. }
             | A::AtomicPatch { .. },
             C::PatchMarkerAcquired,
         ) => true,
+        (
+            A::DiffPatch { search, replace, .. },
+            C::PatchMarkerAcquired,
+        ) => !search.trim().is_empty() && search != replace,
         (
             _,
             C::PatchPathAcquired { kind, path: want, function_name },
@@ -160,18 +163,24 @@ fn action_would_satisfy(
 
         // Any write action satisfies a bare write marker.
         (A::WriteFile { .. }, C::WriteMarkerAcquired)
-        | (A::DiffPatch { .. }, C::WriteMarkerAcquired)
         | (A::PatchFunction { .. }, C::WriteMarkerAcquired)
         | (A::PatchFile { .. }, C::WriteMarkerAcquired)
         | (A::ReplaceLines { .. }, C::WriteMarkerAcquired)
         | (A::AtomicPatch { .. }, C::WriteMarkerAcquired)
         | (A::SynthesizeReport { .. }, C::WriteMarkerAcquired) => true,
+        (A::DiffPatch { search, replace, .. }, C::WriteMarkerAcquired) => {
+            !search.trim().is_empty() && search != replace
+        }
 
         // Path-bound writes: match path or a suffix of it (allows the
         // contract's relative form and the executor's absolute form to
         // reconcile, same tolerance as ReadPathAcquired above).
+        (A::DiffPatch { path, search, replace, .. }, C::WritePathAcquired { path: want }) => {
+            crate::cortical::contract_advance::same_workspace_path(path, want)
+                && !search.trim().is_empty()
+                && search != replace
+        }
         (A::WriteFile { path, .. }, C::WritePathAcquired { path: want })
-        | (A::DiffPatch { path, .. }, C::WritePathAcquired { path: want })
         | (A::PatchFunction { path, .. }, C::WritePathAcquired { path: want })
         | (A::PatchFile { path, .. }, C::WritePathAcquired { path: want })
         | (A::ReplaceLines { path, .. }, C::WritePathAcquired { path: want }) => {
@@ -465,6 +474,15 @@ mod r1_contract_advance_tests {
             function_name: None,
         };
         assert!(action_would_satisfy(&patch, &pc));
+
+        let noop_patch = AgentAction::DiffPatch {
+            path: "crates/runtime_core/src/lib.rs".into(),
+            search: "5".into(),
+            replace: "5".into(),
+            reasoning: "noop".into(),
+            _thought_process: None,
+        };
+        assert!(!action_would_satisfy(&noop_patch, &pc));
     }
 }
 

@@ -200,7 +200,7 @@ impl OutcomeVerifier {
                     // SURGICAL PATCH 2: explicit Command provenance.
                     let cmd_fail = own_evidence.lines().any(|l| {
                         l.trim_start().starts_with("[ACTION FAILED]")
-                            && l.contains("Command execution error")
+                            && (l.contains("Command execution error") || l.contains("Command execution completed with status:"))
                     });
                     cmd_fail
                         && crate::orchestrator_v2::verifier::

@@ -227,8 +227,10 @@ pub(crate) fn patch_action_matches_condition(
     match kind {
         "DIFF_PATCH_OK" => matches!(
             action,
-            AgentAction::DiffPatch { path, .. }
+            AgentAction::DiffPatch { path, search, replace, .. }
                 if same_workspace_path(path, target_path)
+                    && !search.trim().is_empty()
+                    && search != replace
         ),
         "REPLACE_LINES_OK" => matches!(
             action,
@@ -558,11 +560,19 @@ pub(crate) fn is_expected_failure_remediation(
             _ => None,
         })
         .collect();
-    if wp.is_empty() || failed_targets.is_empty() {
+    if failed_targets.is_empty()
+        || !failed_targets.iter().all(|ft| ft.contains('/') || ft.ends_with(".rs"))
+    {
         return false;
     }
-    if !failed_targets.iter().all(|ft| ft.contains('/') || ft.ends_with(".rs")) {
-        return false;
+    if wp.is_empty() {
+        // Expects a failure and edits no Rust: the broken file is not its to repair.
+        return conditions.iter().any(|c| matches!(c, CC::ExpectedFailureEvidenced))
+            && !conditions.iter().any(|c| match c {
+                CC::PatchMarkerAcquired => true,
+                CC::PatchPathAcquired { path, .. } => path.trim().ends_with(".rs"),
+                _ => false,
+            });
     }
     failed_targets.iter().all(|ft| wp.iter().any(|w| same_workspace_path(ft, w)))
 }
@@ -580,6 +590,11 @@ mod expected_failure_guard_tests {
             CC::ExpectedFailureEvidenced,
         ];
         assert!(is_expected_failure_remediation(&ef, "", &[p.into()]));
+        let report = vec![
+            CC::WritePathAcquired { path: "r.md".into() },
+            CC::ExpectedFailureEvidenced,
+        ];
+        assert!(is_expected_failure_remediation(&report, "", &[p.into()]));
         assert!(!is_expected_failure_remediation(&ef, "", &["runtime_core".into()]));
         assert!(!is_expected_failure_remediation(&ef, "", &[]));
         assert!(!is_expected_failure_remediation(&ef[..1], "", &[p.into()]));

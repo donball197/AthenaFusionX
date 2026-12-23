@@ -175,6 +175,11 @@ impl CorticalLoop {
                         &session.contract.objective,
                         &failed_targets,
                     )
+                    || crate::cortical::contract_advance::is_expected_failure_remediation(
+                        &session.contract.conditions,
+                        &session.mission,
+                        &failed_targets,
+                    )
                 {
                     self.log(
                         "\x1b[1;33m>> [COMPILER CRITIC] Expected-failure contract; skipping remediation.\x1b[0m"

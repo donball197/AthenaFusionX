@@ -20,13 +20,12 @@ pub(super) fn deterministic_bypass(
         _ => false,
     });
 
-    let retry_after_reject = actions.iter().any(|a| matches!(
-        a,
-        AgentAction::DiffPatch { .. } | AgentAction::ReplaceLines { .. }
-    )) && session.local_evidence.lines().any(|l| {
-        let t = l.trim_start();
-        t.starts_with("[DIFF_PATCH_REJECTED]")
-            || t.starts_with("[REPLACE_LINES_REJECTED]")
+    let retry_after_reject = actions.iter().any(|a| match a {
+        AgentAction::DiffPatch { path, .. }
+        | AgentAction::ReplaceLines { path, .. } => {
+            path_patch_reject_streak(&session.local_evidence, path) >= 2
+        }
+        _ => false,
     });
 
     if !semantic_report_write
@@ -158,4 +157,49 @@ pub(super) fn deterministic_bypass(
     }
 
     None
+}
+
+fn line_mentions_path(line: &str, path: &str) -> bool {
+    line.split(|c: char| {
+        c.is_whitespace() || matches!(c, '`' | '\'' | '"' | ':' | ',')
+    })
+    .any(|tok| !tok.is_empty() && crate::evidence_paths::paths_equivalent(tok, path))
+}
+
+fn path_patch_reject_streak(evidence: &str, path: &str) -> usize {
+    let clean = crate::cortical::util::strip_read_bodies_for_markers(evidence);
+    let mut streak = 0usize;
+    for line in clean.lines() {
+        let t = line.trim_start();
+        if (t.starts_with("[DIFF_PATCH_REJECTED]")
+            || t.starts_with("[REPLACE_LINES_REJECTED]"))
+            && line_mentions_path(t, path)
+        {
+            streak += 1;
+        } else if (t.starts_with("[DIFF_PATCH_OK]")
+            || t.starts_with("[REPLACE_LINES_OK]")
+            || t.starts_with("[WRITE_OK]")
+            || t.starts_with("[PATCH_FUNCTION_OK]")
+            || t.starts_with("[READ_OK]")
+            || t.starts_with("[READ_CHUNK_OK]"))
+            && line_mentions_path(t, path)
+        {
+            streak = 0;
+        }
+    }
+    streak
+}
+
+#[cfg(test)]
+mod retry_streak_tests {
+    use super::path_patch_reject_streak;
+
+    #[test]
+    fn reject_streak_is_path_and_epoch_scoped() {
+        let ev = "[DIFF_PATCH_REJECTED] a.toml NOT applied\n[DIFF_PATCH_OK] Applied changes to a.toml\n[DIFF_PATCH_REJECTED] b.json NOT applied\n";
+        assert_eq!(path_patch_reject_streak(ev, "a.toml"), 0);
+        assert_eq!(path_patch_reject_streak(ev, "b.json"), 1);
+        let ev2 = format!("{}[DIFF_PATCH_REJECTED] b.json\n", ev);
+        assert_eq!(path_patch_reject_streak(&ev2, "b.json"), 2);
+    }
 }

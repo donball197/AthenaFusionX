@@ -331,8 +331,15 @@ impl CorticalLoop {
                 }
             };
 
-            if let Err(gate_err) =
-                self.action_gate.approve_with_forced_search(&motor_cmd, &session.local_evidence)
+            if let Err(gate_err) = self
+                .action_gate
+                .approve_with_forced_search(&motor_cmd, &session.local_evidence)
+                .and_then(|()| {
+                    crate::action_gate::check_expected_failure_action(
+                        &session.contract.conditions,
+                        &motor_cmd.action,
+                    )
+                })
             {
                 mutation_paths.truncate(mutation_paths_checkpoint);
                 rust_files_mutated = rust_files_mutated_checkpoint;

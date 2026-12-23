@@ -323,8 +323,24 @@ impl CorticalLoop {
                     || trimmed.contains("class ")
                     || trimmed.contains("import ")
                     || trimmed.contains("from ");
+                let obj_l = mission.split("\nLINEAGE CONTEXT:").next().unwrap_or(mission).to_ascii_lowercase();
+                let direct_py_run = obj_l.contains("python3 ") && !obj_l.contains("pytest");
                 let is_py_test = path.contains("test") && path.ends_with(".py");
-                let missing_test_defs = is_py_test && !content.contains("def test_");
+                let missing_test_defs = if !is_py_test {
+                    false
+                } else if direct_py_run {
+                    let has_top_assert = content.lines().any(|l| l.starts_with("assert "));
+                    let invokes_tests = content.contains("__main__")
+                        || content.lines().any(|l| {
+                            !l.starts_with(' ')
+                                && !l.starts_with('\t')
+                                && l.trim_start().starts_with("test_")
+                                && l.contains('(')
+                        });
+                    !has_top_assert && !(content.contains("def test_") && invokes_tests)
+                } else {
+                    !content.contains("def test_")
+                };
                 let prose_not_code =
                     path.ends_with(".py") && !has_py_structure && trimmed.len() > 30;
                 let py_defects = if path.ends_with(".py") {
