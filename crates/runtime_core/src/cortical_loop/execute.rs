@@ -1330,7 +1330,13 @@ impl CorticalLoop {
             // All candidate Python paths passed conformance. Remove stale
             // failure records/slices and record a positive [CONFORMANCE_PASSED]
             // marker so downstream halt synthesis and verification see the pass.
-            if mutation_paths.iter().any(|p| p.ends_with(".py")) {
+            // Reports count only if verified (they carry the terminator).
+            let checked = |p: &str| {
+                p.ends_with(".py")
+                    || ((p.ends_with(".md") || p.ends_with(".txt"))
+                        && std::fs::read_to_string(p).is_ok_and(|c| c.contains("END OF REPORT")))
+            };
+            if mutation_paths.iter().any(|p| checked(p)) {
                 let mut cleaned_lines = Vec::new();
                 let mut in_slice = false;
                 for line in session.local_evidence.lines() {
@@ -1365,7 +1371,7 @@ impl CorticalLoop {
                 }
                 let py_paths: Vec<&str> = mutation_paths
                     .iter()
-                    .filter(|p| p.ends_with(".py"))
+                    .filter(|p| checked(p))
                     .map(|s| s.as_str())
                     .collect();
                 let next_cmd = session.contract.conditions.iter().find_map(|c| {
