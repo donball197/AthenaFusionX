@@ -31,6 +31,29 @@ impl PodmanShield {
         Self::execute_with_timeout(command, DEFAULT_TIMEOUT)
     }
 
+    /// Execute a command and preserve its Output even when the process
+    /// exits unsuccessfully. Spawn failures, policy rejection, and
+    /// timeouts remain errors. Existing execute() callers retain their
+    /// original success-only behavior.
+    pub fn execute_capture_status(command: &str) -> Result<Output> {
+        Self::execute_with_timeout_capture_status(command, DEFAULT_TIMEOUT)
+    }
+
+    pub fn execute_with_timeout_capture_status(
+        command: &str,
+        timeout: Duration,
+    ) -> Result<Output> {
+        if let Err(e) =
+            crate::arbiter_agent::ArbiterAgent::validate_action("execute_command", command)
+        {
+            return Err(Error::new(ErrorKind::PermissionDenied, e));
+        }
+
+        let mut child_cmd = Command::new("bash");
+        child_cmd.arg("-c").arg(command);
+        Self::run_with_timeout(child_cmd, timeout, command, false)
+    }
+
     /// Execute a program with explicit argv. No shell is involved, so a
     /// value containing shell metacharacters (`;`, `&&`, `>`, backticks,
     /// `$(...)`) cannot be interpreted as a second command. Use this for
@@ -60,7 +83,7 @@ impl PodmanShield {
         for a in args {
             child_cmd.arg(a);
         }
-        Self::run_with_timeout(child_cmd, timeout, &display)
+        Self::run_with_timeout(child_cmd, timeout, &display, true)
     }
 
     pub fn execute_with_timeout(command: &str, timeout: Duration) -> Result<Output> {
@@ -75,13 +98,14 @@ impl PodmanShield {
         // any working command is found.
         let mut child_cmd = Command::new("bash");
         child_cmd.arg("-c").arg(command);
-        Self::run_with_timeout(child_cmd, timeout, command)
+        Self::run_with_timeout(child_cmd, timeout, command, true)
     }
 
     fn run_with_timeout(
         mut child_cmd: Command,
         timeout: Duration,
         display: &str,
+        require_success: bool,
     ) -> Result<Output> {
         for (key, value) in std::env::vars() {
             if key != "CARGO_BUILD_TARGET" {
@@ -176,7 +200,7 @@ impl PodmanShield {
         // error from the agent entirely and leaving it unable to diagnose
         // real failures (confirmed live: a genuine compile error was
         // completely invisible across 13 turns because of this gap).
-        if !out.status.success() {
+        if require_success && !out.status.success() {
             let stdout_str = String::from_utf8(out.stdout.clone())
                 .unwrap_or_else(|_| "[INVALID UTF-8 IN STDOUT]".to_string());
             let stderr_str = String::from_utf8(out.stderr.clone())

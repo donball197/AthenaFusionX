@@ -231,7 +231,12 @@ impl JournalFileLock {
         lock_os.push(".lock");
         let lock_path = std::path::PathBuf::from(lock_os);
         let file =
-            std::fs::OpenOptions::new().create(true).write(true).read(true).open(&lock_path)?;
+            std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .read(true)
+            .truncate(true)
+            .open(&lock_path)?;
         let fd = file.as_raw_fd();
         loop {
             let rc = unsafe { libc::flock(fd, libc::LOCK_EX) };
@@ -574,13 +579,11 @@ pub fn reopen_global() -> std::io::Result<()> {
         e
     })?;
     let jpath = std::path::Path::new(".nexus_debug/journal.jsonl");
-    ensure_parent_dir(jpath).map_err(|e| {
+    ensure_parent_dir(jpath).inspect_err(|e| {
         record_journal_failure("reopen_ensure_parent_dir", &e.to_string());
-        e
     })?;
-    let j = Journal::open(jpath).map_err(|e| {
+    let j = Journal::open(jpath).inspect_err(|e| {
         record_journal_failure("reopen(.nexus_debug/journal.jsonl)", &e.to_string());
-        e
     })?;
     *g = Some(j);
     Ok(())
@@ -941,7 +944,7 @@ mod tests {
 
         // Tamper each of records 0, 1, 2
         for idx in 0..3 {
-            let mut rows = vec![r1.clone(), r2.clone(), r3.clone()];
+            let mut rows = [r1.clone(), r2.clone(), r3.clone()];
             rows[idx].strategy = "tampered".to_string();
             let tampered = rows
                 .iter()

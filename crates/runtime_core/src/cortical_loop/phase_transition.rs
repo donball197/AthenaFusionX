@@ -104,7 +104,7 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
                     || ctx.unwritten_targets.first().is_some_and(|t| t.ends_with(".py")))
             {
                 let target = &ctx.unwritten_targets[0];
-                let cleaned_ev = strip_read_bodies_for_markers(&ctx.evidence);
+                let cleaned_ev = strip_read_bodies_for_markers(ctx.evidence);
                 let slice_attached =
                     cleaned_ev.rfind("[WRITE_CONFORMANCE_FAILED]").is_some_and(|pos| {
                         ctx.evidence[pos..]
@@ -125,7 +125,7 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
                     && !cleaned_ev.contains(&format!("[AST_UNADDRESSABLE_PIVOTED]:{}", target))
                 {
                     if let Some(failing_fn) =
-                        next_failing_python_repair_symbol(&ctx.evidence, Some(target))
+                        next_failing_python_repair_symbol(ctx.evidence, Some(target))
                     {
                         format!("patch_function:{}:{}", target, failing_fn)
                     } else if !ctx.read_loop_vetoed_since_edit && latest_fail_needs_unread_inspect {
@@ -152,7 +152,7 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
             }
         } else if ctx.write_phase_ready {
             let target = &ctx.unwritten_targets[0];
-            let cleaned_ev = strip_read_bodies_for_markers(&ctx.evidence);
+            let cleaned_ev = strip_read_bodies_for_markers(ctx.evidence);
             let existing_on_disk = fs.is_file(target.as_str());
             let existing_multiline = existing_on_disk
                 && !target.ends_with(".md")
@@ -161,7 +161,7 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
                     .map(|c| c.lines().filter(|l| !l.trim().is_empty()).count() >= 10)
                     .unwrap_or(false);
             let prior_attempt = cleaned_ev.contains("[WRITE_CONFORMANCE_FAILED]")
-                || artifact_vetoed_after_last_write(&ctx.evidence);
+                || artifact_vetoed_after_last_write(ctx.evidence);
             logs.push(format!(
                 "[LOCK DEBUG] on_disk={} multiline={} prior={} structured_early={}",
                 existing_on_disk,
@@ -188,7 +188,7 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
                     && !cleaned_ev.contains(&format!("[AST_UNADDRESSABLE_PIVOTED]:{}", target))
                 {
                     if let Some(failing_fn) =
-                        next_failing_python_repair_symbol(&ctx.evidence, Some(target))
+                        next_failing_python_repair_symbol(ctx.evidence, Some(target))
                     {
                         format!("patch_function:{}:{}", target, failing_fn)
                     } else {
@@ -230,7 +230,7 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
                 .is_some_and(|a| a.path.ends_with(".py") && fs.is_file(&a.path))
         {
             let target = &ctx.contract.required_artifact_paths[0].path;
-            let cleaned_ev = strip_read_bodies_for_markers(&ctx.evidence);
+            let cleaned_ev = strip_read_bodies_for_markers(ctx.evidence);
             let slice_attached =
                 cleaned_ev.rfind("[WRITE_CONFORMANCE_FAILED]").is_some_and(|pos| {
                     ctx.evidence[pos..]
@@ -244,7 +244,7 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
                 && !cleaned_ev.contains(&format!("[AST_UNADDRESSABLE_PIVOTED]:{}", target))
             {
                 if let Some(failing_fn) =
-                    next_failing_python_repair_symbol(&ctx.evidence, Some(target))
+                    next_failing_python_repair_symbol(ctx.evidence, Some(target))
                 {
                     format!("patch_function:{}:{}", target, failing_fn)
                 } else {
@@ -266,7 +266,7 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
                 "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m Artifact written; forcing verification read `read_file:{}` before halt.",
                 p
             ));
-            let since_write_start = last_artifact_mutation_offset(&ctx.evidence, &p);
+            let since_write_start = last_artifact_mutation_offset(ctx.evidence, &p);
             if !ctx.evidence[since_write_start..]
                 .contains(&format!("[VERIFY_READ_PENDING] {}", p))
             {
@@ -280,9 +280,9 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
             && !ctx.contract.required_artifact_paths.is_empty()
             && ctx.unwritten_targets.is_empty()
             && ctx.mutation_satisfied
-            && artifact_vetoed_after_last_write(&ctx.evidence)
+            && artifact_vetoed_after_last_write(ctx.evidence)
             && citation_veto_pending(ctx.evidence)
-            && !grep_evidence_present(&ctx.evidence)
+            && !grep_evidence_present(ctx.evidence)
             && ctx.evidence.matches("[CITATION PREFLIGHT]").count() < 2
             && ctx.contract.required_artifact_paths.first().is_some_and(|a| {
                 a.path.ends_with(".md") || a.path.ends_with(".txt")
@@ -337,7 +337,7 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
             && !ctx.pytest_inspect_pending
             && !ctx.pytest_failure_unresolved
             && crate::evidence_ledger::critic_vetoed_non_halt_after_progress(
-                &ctx.evidence,
+                ctx.evidence,
             ) == Some(true)
         {
             logs.push(concat!(
@@ -350,13 +350,13 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
             && ctx.unwritten_targets.is_empty()
             && ctx.mutation_satisfied
             && !ctx.contract.required_artifact_paths.is_empty()
-            && critic_veto_demands_halt(&ctx.evidence)
-            && !crate::evidence_ledger::EvidenceLedger::from_evidence(&ctx.evidence)
+            && critic_veto_demands_halt(ctx.evidence)
+            && !crate::evidence_ledger::EvidenceLedger::from_evidence(ctx.evidence)
                 .facts(None)
                 .mission_verify_failed_after_last_write
             && crate::completion_engine::SubgoalCompletionEngine::reconnaissance_complete(
-                &ctx.contract,
-                &ctx.evidence,
+                ctx.contract,
+                ctx.evidence,
                 1.0,
             )
         {
@@ -373,20 +373,20 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
             && ctx.unwritten_targets.is_empty()
             && ctx.mutation_satisfied
             && !ctx.contract.required_artifact_paths.is_empty()
-            && (crate::evidence_ledger::EvidenceLedger::from_evidence(&ctx.evidence)
+            && (crate::evidence_ledger::EvidenceLedger::from_evidence(ctx.evidence)
                 .facts(None)
                 .mission_verify_failed_after_last_write
-                || (artifact_vetoed_after_last_write(&ctx.evidence)
-                    && !critic_veto_demands_halt(&ctx.evidence)))
+                || (artifact_vetoed_after_last_write(ctx.evidence)
+                    && !critic_veto_demands_halt(ctx.evidence)))
             && {
                 let target = ctx.contract
                     .required_artifact_paths
                     .first()
                     .map(|a| a.path.as_str())
                     .unwrap_or("");
-                !rejection_requests_more_evidence(&ctx.evidence)
+                !rejection_requests_more_evidence(ctx.evidence)
                     && !crate::cortical::source_ref::is_code_or_test_path(target)
-                    && artifact_rewrite_available(&ctx.evidence, target)
+                    && artifact_rewrite_available(ctx.evidence, target)
             }
         {
             // CRITIC ARTIFACT-VETO RECOVERY -- when the Adversarial Critic
@@ -404,7 +404,7 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
                 "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m Critic rejected artifact; forcing correction `write_file:{}`.",
                 target
             ));
-            let (reject_kind, reject_text) = strip_read_bodies_for_markers(&ctx.evidence)
+            let (reject_kind, reject_text) = strip_read_bodies_for_markers(ctx.evidence)
                 .lines()
                 .rev()
                 .map(str::trim_start)
@@ -418,7 +418,7 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
                     (kind, l.chars().take(6000).collect::<String>())
                 })
                 .unwrap_or(("rejected", String::new()));
-            let since_last_ok = strip_read_bodies_for_markers(&ctx.evidence);
+            let since_last_ok = strip_read_bodies_for_markers(ctx.evidence);
             let last_ok =
                 ["[WRITE_OK]", "[READ_OK]", "[READ_CHUNK_OK]", "[CMD_OK]", "[SEARCH_CODE_OK]"]
                     .iter()
@@ -448,7 +448,7 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
             && !ctx.pytest_failure_unresolved
             && ctx.pending_verify_cmd.is_some()
         {
-            let clean_ev = strip_read_bodies_for_markers(&ctx.evidence);
+            let clean_ev = strip_read_bodies_for_markers(ctx.evidence);
             let last_mut = last_mutation_offset(&clean_ev);
             let cmd_failed_since_mut = has_actionable_cmd_failure(&clean_ev[last_mut..]);
             if cmd_failed_since_mut {
@@ -488,14 +488,14 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
             && !ctx.pytest_inspect_pending
             && !ctx.pytest_failure_unresolved
             && ctx.mutation_satisfied
-            && (!halt_rejected_since_last_write(&ctx.evidence)
-                || critic_vetoed_halt_reasoning_only(&ctx.evidence))
+            && (!halt_rejected_since_last_write(ctx.evidence)
+                || critic_vetoed_halt_reasoning_only(ctx.evidence))
             && crate::evidence_ledger::critic_vetoed_non_halt_after_progress(
-                &ctx.evidence,
+                ctx.evidence,
             )
             .is_none()
             && write_halt_conditions_satisfied(
-                &ctx.contract, &ctx.evidence,
+                ctx.contract, ctx.evidence,
             )
         {
             // MUTATION COMPLETE -- mutation-phase analog of the read-halt
@@ -525,8 +525,8 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
             // gate then rejects it forever). Belief is probed at 1.0: no action can
             // advance MinBeliefScore.
             && crate::completion_engine::SubgoalCompletionEngine::reconnaissance_complete(
-                &ctx.contract,
-                &ctx.evidence,
+                ctx.contract,
+                ctx.evidence,
                 1.0,
             )
             // After a rejected report, suppress halt-forcing for at most 2 turns
@@ -535,15 +535,15 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
             // strategist has no other productive action and will loop on duplicate
             // read_file proposals forever. The corrective hints in the rejection
             // text guide the model to reformat its findings.
-            && !(halt_rejected_since_last_evidence(&ctx.evidence)
-                && halt_rejection_count(&ctx.evidence) < 2)
+            && !(halt_rejected_since_last_evidence(ctx.evidence)
+                && halt_rejection_count(ctx.evidence) < 2)
             && !(!ctx.contract.required_artifact_paths.is_empty()
                 && (!ctx.contract
                     .required_artifact_paths
                     .iter()
                     .all(|a| fs.is_file(&a.path))
-                    || rejection_without_later_write(&ctx.evidence)))
-            && !rejection_requests_more_evidence(&ctx.evidence)
+                    || rejection_without_later_write(ctx.evidence)))
+            && !rejection_requests_more_evidence(ctx.evidence)
             && (!ctx.has_interior_gap && !ctx.has_gap)
         {
             let strategy = "halt".to_string();
@@ -560,12 +560,12 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
             && ctx.coverage_complete
             && (!ctx.has_interior_gap && !ctx.has_gap)
             && crate::completion_engine::SubgoalCompletionEngine::reconnaissance_complete(
-                &ctx.contract,
-                &ctx.evidence,
+                ctx.contract,
+                ctx.evidence,
                 1.0,
             )
             && should_reforce_halt_after_rejection(
-                &ctx.evidence,
+                ctx.evidence,
                 ctx.contract.read_only,
             )
         {

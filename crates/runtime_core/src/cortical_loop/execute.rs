@@ -280,9 +280,11 @@ impl CorticalLoop {
             }
             for p in snap_paths {
                 let p_key = p.trim().trim_start_matches("./").to_string();
-                if !pre_turn_file_contents.contains_key(&p_key) {
+                if let std::collections::hash_map::Entry::Vacant(e) =
+                    pre_turn_file_contents.entry(p_key)
+                {
                     let existing = tokio::fs::read_to_string(&p).await.ok();
-                    pre_turn_file_contents.insert(p_key, existing);
+                    e.insert(existing);
                 }
             }
 
@@ -759,14 +761,19 @@ impl CorticalLoop {
                         let use_lf = super::strategize::should_use_pytest_last_failed(
                             &session.local_evidence,
                         );
-                        if let Some(Err(raw)) =
-                            super::strategize::run_delegated_python_test_check_with_lf(p, use_lf)
-                                .await
+                        match super::strategize::run_delegated_python_test_check_with_lf(p, use_lf)
+                            .await
                         {
-                            defects.push(format!(
+                            Some(Err(raw)) => defects.push(format!(
                                 "pytest check failed: {}",
                                 super::strategize::condense_pytest_output(&raw, 16000)
-                            ));
+                            )),
+                            Some(Ok(())) => session
+                                .local_evidence
+                                .push_str(&format!("\n[PYTEST_PASSED] {}\n", p)),
+                            None => session
+                                .local_evidence
+                                .push_str(&format!("\n[PYTEST_NOT_RUN] {}\n", p)),
                         }
                     }
                     // Opt-in reference-coverage gate (NEXUS_REF_GATE=1). Runs only after
@@ -1386,7 +1393,7 @@ impl CorticalLoop {
                     None => "Do NOT re-edit; emit `halt` reporting completion.".to_string(),
                 };
                 session.local_evidence.push_str(&format!(
-                    "[CONFORMANCE_PASSED] All conformance and pytest checks PASSED for: {}. {}\n",
+                    "[CONFORMANCE_PASSED] No conformance defects (pytest passed only if [PYTEST_PASSED] is listed) for: {}. {}\n",
                     py_paths.join(", "),
                     next_instruction
                 ));

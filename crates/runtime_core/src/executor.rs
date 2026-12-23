@@ -641,7 +641,7 @@ impl RoboticExecutor {
                 let exec_res = tokio::time::timeout(
                     std::time::Duration::from_secs(60),
                     tokio::task::spawn_blocking(move || {
-                        crate::podman::PodmanShield::execute(&cmd_clone)
+                        crate::podman::PodmanShield::execute_capture_status(&cmd_clone)
                     }),
                 )
                 .await;
@@ -686,10 +686,30 @@ impl RoboticExecutor {
                 } else {
                     format!("{}", out.status)
                 };
+                let command_display =
+                    crate::evidence_markers::defang_markers(command.trim());
+
+                let command_marker = if cmd_succeeded {
+                    "[CMD_OK]"
+                } else {
+                    "[CMD_ERR]"
+                };
+
+                let failure_record = if !cmd_succeeded {
+                    format!(
+                        "[ACTION FAILED] Command execution completed with status: {}\n",
+                        status_line
+                    )
+                } else {
+                    String::new()
+                };
+
                 let mut res = format!(
-                    "[CMD_OK] Command: {}\nStatus: {}\n{}\n",
-                    crate::evidence_markers::defang_markers(command.trim()),
+                    "{} Command: {}\nStatus: {}\n{}{}\n",
+                    command_marker,
+                    command_display,
                     status_line,
+                    failure_record,
                     if cmd_succeeded {
                         crate::cmd_match::cmd_hash_marker(
                             crate::cmd_match::strip_workspace_cd_prefix(command.trim()),

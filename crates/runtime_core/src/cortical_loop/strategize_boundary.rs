@@ -118,7 +118,7 @@ impl CorticalLoop {
             // too thin: more non-mutating reconnaissance is then legitimate even when it
             // is outside the pinned strategy and the (possibly under-specified)
             // contract.
-            let verify_read_locked = is_locked_artifact_verify_read(&active_strategy, session);
+            let verify_read_locked = is_locked_artifact_verify_read(active_strategy, session);
             let veto_recon_ok = !write_phase_ready
                 && !verify_read_locked
                 && (session.local_evidence.contains("[CRITIC_VETO]")
@@ -136,12 +136,12 @@ impl CorticalLoop {
                     _ => false,
                 };
             let citation_verify_recon_ok = is_citation_verify_recon_action(
-                &active_strategy,
+                active_strategy,
                 verify_read_locked,
                 session,
                 first_action,
             );
-            let dir_child_read_ok = is_dir_child_read(&active_strategy, first_action);
+            let dir_child_read_ok = is_dir_child_read(active_strategy, first_action);
             // Multi-file audit nodes: allow read of another path when the pinned
             // strategy is also a read_* action (coverage ledger + critic still apply).
             // Mutations remain subject to strict strategy_ok.
@@ -168,7 +168,7 @@ impl CorticalLoop {
                     | AgentAction::ReadFileChunk { path, .. }
                     | AgentAction::ReadFunction { path, .. } => {
                         crate::cortical::strategy_match::allow_mandatory_pivot(
-                            &active_strategy,
+                            active_strategy,
                             path,
                             &mandatory_unread,
                         )
@@ -244,7 +244,7 @@ impl CorticalLoop {
                     AgentAction::ExecuteCommand { command, .. } if command.contains("pytest")
                 );
             let post_cmd_fail_deliverable_edit_ok = is_cmd_fail_deliverable_repair(
-                &active_strategy,
+                active_strategy,
                 &session.contract,
                 &session.local_evidence,
                 first_action,

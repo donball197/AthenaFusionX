@@ -619,13 +619,12 @@ pub fn halt_root_cause_conflicts_with_artifact(
         let start = pos + "root cause (".len();
         let rel_end = h_lower[start..].find(')')?;
         h_lower[start..start + rel_end].trim()
-    } else if let Some(pos) = h_lower.find("root cause:") {
+    } else {
+        let pos = h_lower.find("root cause:")?;
         let start = pos + "root cause:".len();
         let rest = h_lower[start..].trim_start_matches([' ', '\t', '\r', '\n']);
         let end = rest.find("\n\n").or_else(|| rest.find("\n## ")).unwrap_or(rest.len()).min(400);
         rest[..end].trim()
-    } else {
-        return None;
     };
     if rc_clause.is_empty() {
         return None;
@@ -2240,10 +2239,9 @@ fn strip_code_spans(s: &str) -> String {
     }
     let mut out = String::with_capacity(s.len());
     for (idx, part) in parts.iter().enumerate() {
-        if idx % 2 == 0 {
-            out.push_str(part);
-        } else if idx / 2 < closed_pairs
-            && counts.get(part.trim()).copied().unwrap_or(0) == 1
+        if idx % 2 == 0
+            || (idx / 2 < closed_pairs
+                && counts.get(part.trim()).copied().unwrap_or(0) == 1)
         {
             out.push_str(part);
         }
@@ -2415,10 +2413,10 @@ fn has_unnegated_rewrite_kw(line: &str) -> bool {
             let prev_ok = line[..idx]
                 .chars()
                 .next_back()
-                .map_or(true, |c| !c.is_ascii_alphanumeric() && c != '_');
+                .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
             if prev_ok {
                 let clause_start = line[..idx]
-                    .rfind(|c: char| matches!(c, ';' | ',' | '.' | '—' | '\n'))
+                    .rfind([';', ',', '.', '—', '\n'])
                     .map_or(0, |p| p + line[p..].chars().next().map_or(1, char::len_utf8));
                 let prefix = line[clause_start..idx].trim_start();
                 let negated = NEGATIONS.iter().any(|neg| {

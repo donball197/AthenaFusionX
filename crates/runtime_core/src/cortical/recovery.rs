@@ -7,6 +7,71 @@
 use crate::cognition::epistemic_session::EpistemicSession;
 use crate::cortical_loop::CorticalLoop;
 
+
+/// Cap mutation strategies for completed patch targets.
+///
+/// A completed target must not regain priority through a different
+/// mutation strategy. Unmet targets remain eligible. Path matching
+/// follows the shared evidence-path equivalence rules.
+fn cap_completed_patch_targets(
+    session: &mut crate::cognition::epistemic_session::EpistemicSession,
+) {
+    let (mut done, mut unmet) = (Vec::new(), Vec::new());
+
+    for condition in session.contract.conditions.iter() {
+        if let crate::completion_engine::CompletionCondition::PatchPathAcquired {
+            path,
+            ..
+        } = condition
+        {
+            if crate::cortical::contract_advance::condition_is_met(
+                condition,
+                &session.local_evidence,
+            ) {
+                done.push(path.clone());
+            } else {
+                unmet.push(path.clone());
+            }
+        }
+    }
+
+    // If any condition for an equivalent path remains unmet,
+    // do not cap that target yet.
+    done.retain(|path| {
+        !unmet.iter().any(|unmet_path| {
+            crate::evidence_paths::paths_equivalent(path, unmet_path)
+        })
+    });
+
+    session.graph.cap_matching(
+        |strategy| {
+            let (strategy_path, recognized) =
+                if let Some(path) = strategy.strip_prefix("diff_patch:") {
+                    (path, true)
+                } else if let Some(path) = strategy.strip_prefix("replace_lines:") {
+                    (path, true)
+                } else if let Some(rest) = strategy.strip_prefix("patch_function:") {
+                    // The function suffix is not part of the file path.
+                    let path = rest.split_once(':')
+                        .map(|(path, _function)| path)
+                        .unwrap_or(rest);
+                    (path, true)
+                } else {
+                    ("", false)
+                };
+
+            recognized
+                && done.iter().any(|completed_path| {
+                    crate::evidence_paths::paths_equivalent(
+                        completed_path,
+                        strategy_path,
+                    )
+                })
+        },
+        0.10,
+    );
+}
+
 impl CorticalLoop {
     /// AST-UNADDRESSABLE RECOVERY (Tree-sitter body missing).
     ///
@@ -442,6 +507,8 @@ impl CorticalLoop {
                         // above the floor and let read_file outrank the
                         // mutation on turn boundaries.
                         session.graph.cap_matching(|c| c.starts_with("read_file:"), 0.10);
+
+                        cap_completed_patch_targets(session);
                     }
                 }
             }
@@ -1512,5 +1579,156 @@ mod contract_first_cmd_guard_tests {
         let c = py_contract();
         let ev = "[WRITE_OK] a.py\n";
         assert!(!should_skip_contract_first_cmd(&c, "read_file:a.py", ev));
+    }
+}
+
+
+#[cfg(test)]
+mod target_drift_tests {
+    use super::*;
+    use crate::cognition_graph::NodeKind;
+    use crate::completion_engine::CompletionCondition;
+
+    fn patch(path: &str) -> CompletionCondition {
+        CompletionCondition::PatchPathAcquired {
+            kind: "DIFF_PATCH_OK".into(),
+            path: path.into(),
+            function_name: None,
+        }
+    }
+
+    fn add_strategy(
+        session: &mut crate::cognition::epistemic_session::EpistemicSession,
+        strategy: &str,
+        belief: f32,
+    ) -> uuid::Uuid {
+        session.graph.add_node(
+            NodeKind::Hypothesis,
+            strategy,
+            belief,
+            100,
+        )
+    }
+
+    #[test]
+    fn completed_target_caps_all_mutation_strategies_but_preserves_unmet_target() {
+        let mut session =
+            crate::cognition::epistemic_session::EpistemicSession::new(
+                "edit two files",
+            );
+
+        session.contract.conditions = vec![
+            patch("a.toml"),
+            patch("b.json"),
+        ];
+
+        // The verifier must recognize the ./ path variant.
+        session.local_evidence =
+            "[DIFF_PATCH_OK] Applied changes to ./a.toml\n".to_string();
+
+        let done_diff =
+            add_strategy(&mut session, "diff_patch:a.toml", 0.97);
+        let done_replace =
+            add_strategy(&mut session, "replace_lines:./a.toml", 0.91);
+        let done_function =
+            add_strategy(&mut session, "patch_function:a.toml:init", 0.88);
+
+        let todo_diff =
+            add_strategy(&mut session, "diff_patch:b.json", 0.56);
+        let todo_replace =
+            add_strategy(&mut session, "replace_lines:b.json", 0.57);
+        let todo_function =
+            add_strategy(&mut session, "patch_function:b.json:init", 0.58);
+
+        cap_completed_patch_targets(&mut session);
+
+        assert_eq!(session.graph.belief_of(done_diff), Some(0.10));
+        assert_eq!(session.graph.belief_of(done_replace), Some(0.10));
+        assert_eq!(session.graph.belief_of(done_function), Some(0.10));
+
+        assert_eq!(session.graph.belief_of(todo_diff), Some(0.56));
+        assert_eq!(session.graph.belief_of(todo_replace), Some(0.57));
+        assert_eq!(session.graph.belief_of(todo_function), Some(0.58));
+    }
+
+    #[test]
+    fn absolute_and_relative_paths_match_for_completed_target() {
+        let mut session =
+            crate::cognition::epistemic_session::EpistemicSession::new(
+                "edit one file",
+            );
+
+        let absolute_path = std::env::current_dir()
+            .expect("current directory")
+            .join("a.toml")
+            .to_string_lossy()
+            .to_string();
+
+        session.contract.conditions = vec![patch("./a.toml")];
+
+        session.local_evidence = format!(
+            "[DIFF_PATCH_OK] Applied changes to {}\n",
+            absolute_path,
+        );
+
+        let diff = add_strategy(
+            &mut session,
+            &format!("diff_patch:{}", absolute_path),
+            0.97,
+        );
+
+        let replace = add_strategy(
+            &mut session,
+            "replace_lines:a.toml",
+            0.91,
+        );
+
+        let function = add_strategy(
+            &mut session,
+            "patch_function:./a.toml:init",
+            0.88,
+        );
+
+        cap_completed_patch_targets(&mut session);
+
+        assert_eq!(session.graph.belief_of(diff), Some(0.10));
+        assert_eq!(session.graph.belief_of(replace), Some(0.10));
+        assert_eq!(session.graph.belief_of(function), Some(0.10));
+    }
+
+    #[test]
+    fn unmet_condition_for_equivalent_path_prevents_premature_capping() {
+        let mut session =
+            crate::cognition::epistemic_session::EpistemicSession::new(
+                "complete both patch requirements",
+            );
+
+        session.contract.conditions = vec![
+            patch("a.toml"),
+            crate::completion_engine::CompletionCondition::PatchPathAcquired {
+                kind: "PATCH_FUNCTION_OK".to_string(),
+                path: "./a.toml".to_string(),
+                function_name: Some("init".to_string()),
+            },
+        ];
+
+        // The DIFF_PATCH_OK requirement is met, but the function-specific
+        // requirement for init is not. Equivalent paths share one target,
+        // so no mutation strategy for that target may be capped yet.
+        session.local_evidence =
+            "[DIFF_PATCH_OK] Applied changes to a.toml\\n".to_string();
+
+        let diff =
+            add_strategy(&mut session, "diff_patch:a.toml", 0.97);
+        let replace =
+            add_strategy(&mut session, "replace_lines:./a.toml", 0.91);
+        let function =
+            add_strategy(&mut session, "patch_function:a.toml:init", 0.88);
+
+        cap_completed_patch_targets(&mut session);
+
+        assert_eq!(session.graph.belief_of(diff), Some(0.97));
+        assert_eq!(session.graph.belief_of(replace), Some(0.91));
+        assert_eq!(session.graph.belief_of(function), Some(0.88));
     }
 }

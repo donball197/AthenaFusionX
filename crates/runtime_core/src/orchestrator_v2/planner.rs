@@ -515,7 +515,6 @@ fn directive_expects_failure(directive: &str) -> bool {
         "only if the compile fails",
         "only if it fails",
         "only if the command fails",
-        "succeeds only if",
         "must fail",
         "expected to fail",
         "must not compile",

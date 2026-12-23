@@ -622,7 +622,7 @@ impl CorticalLoop {
                     || t.starts_with("[ACTION FAILED]")
             })
         });
-        if session.last_critic_rejected_actions.as_ref() == Some(&current_action_keys)
+        if session.last_critic_rejected_actions.as_ref() == Some(current_action_keys)
             && evidence_unchanged
         {
             self.log(
@@ -1274,6 +1274,7 @@ impl CorticalLoop {
     }
 
 
+    #[allow(clippy::too_many_arguments)]
     fn apply_critic_fact_override(
         &mut self,
         session: &mut EpistemicSession,
@@ -3195,7 +3196,7 @@ fn critic_override_signals(
             Some(AgentAction::WriteFile { _thought_process: None, .. })
         );
         let strategy_is_write = h_content.starts_with("write_file:");
-        let critic_veto_is_pre_recon = is_pre_recon_override(&critic_text);
+        let critic_veto_is_pre_recon = is_pre_recon_override(critic_text);
 
         let diagnostic_repair_read =
             super::strategize::unresolved_pytest_conformance_failure(

@@ -1100,6 +1100,7 @@ mod tests {
 
     #[test]
     fn phase_facts_table() {
+        #[allow(clippy::type_complexity)]
         let cases: &[(&str, &[EvidenceEvent], Option<&str>, bool, bool)] = &[
             (
                 "write then verifier mismatch -> rejected, rewrite available",

@@ -1948,12 +1948,11 @@ mod ledger_differential_tests {
                 || t.starts_with("[WRITE_CONFORMANCE_FAILED]")
             {
                 awaiting = true;
-            } else if t.starts_with("[WRITE_OK]") && t.contains(target) {
-                if awaiting {
+            } else if t.starts_with("[WRITE_OK]") && t.contains(target)
+                && awaiting {
                     writes += 1;
                     awaiting = false;
                 }
-            }
         }
         writes < 3
     }
