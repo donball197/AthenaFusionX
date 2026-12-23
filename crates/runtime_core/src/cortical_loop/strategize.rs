@@ -644,7 +644,7 @@ impl CorticalLoop {
             }
         }
 
-        let mut deadlock_coder_target = self.apply_deliverable_lock(
+        let deadlock_coder_target = self.apply_deliverable_lock(
             session,
             &mut active_strategy,
             requires_structured_deliverable_early,
