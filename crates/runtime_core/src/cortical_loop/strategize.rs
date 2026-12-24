@@ -41,6 +41,8 @@ mod strategize_retry;
 mod strategize_source_ref;
 #[path = "strategize_coder_recovery.rs"]
 mod strategize_coder_recovery;
+#[path = "strategize_halt_fast.rs"]
+mod strategize_halt_fast;
 
 impl CorticalLoop {
     pub(super) async fn handle_strategize(
@@ -1085,55 +1087,12 @@ later line fails; batch `diff_patch` or use `patch_function`."
             }
         }
 
-        let clean_ev_for_halt = strip_read_bodies_for_markers(&session.local_evidence);
-        let conformance_passed_for_halt =
-            clean_ev_for_halt.rfind("[CONFORMANCE_PASSED]").is_some_and(|p| {
-                clean_ev_for_halt.rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED).is_none_or(|f| p > f)
-                    && [
-                        crate::evidence_markers::tag::WRITE_OK,
-                        crate::evidence_markers::tag::PATCH_FUNCTION_OK,
-                        crate::evidence_markers::tag::DIFF_PATCH_OK,
-                        crate::evidence_markers::tag::REPLACE_LINES_OK,
-                    ]
-                    .iter()
-                    .filter_map(|m| clean_ev_for_halt.rfind(m))
-                    .max()
-                    .is_none_or(|w| p > w)
-            });
-        let direct_conformance_halt: Option<String> = if proposal_strategy == "halt"
-            && !session.contract.read_only
-            && unwritten_targets.is_empty()
-            && conformance_passed_for_halt
-            && !halt_rejected_since_last_write(&session.local_evidence)
-        {
-            let digest = auto_halt_report_gate_pass(&session.local_evidence);
-            let artifacts = session
-                .contract
-                .required_artifact_paths
-                .iter()
-                .map(|a| format!("`{}`", a.path))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let summary = if artifacts.is_empty() {
-                format!(
-                    "All required artifacts were written, verified against independent requirements, and passed pytest conformance checks.\n\n[VERIFIED COMPLETION DIGEST]\n{}",
-                    digest
-                )
-            } else {
-                format!(
-                    "Required artifact(s) {} were written, verified against independent requirements, and passed pytest conformance checks.\n\n[VERIFIED COMPLETION DIGEST]\n{}",
-                    artifacts, digest
-                )
-            };
-            self.log(format!(
-                "\x1b[1;35m>> [HALT FAST-PATH]\x1b[0m Conformance passed cleanly on `{}`; synthesizing `halt` directly ({} chars).",
-                active_strategy,
-                summary.len()
-            ));
-            Some(summary)
-        } else {
-            None
-        };
+        let direct_conformance_halt = self.conformance_halt_fast_path(
+            session,
+            &proposal_strategy,
+            &active_strategy,
+            &unwritten_targets,
+        );
 
         let (mut raw_proposal, mut actions, mut extract_failed) = match (
             direct_coder_py_path,
