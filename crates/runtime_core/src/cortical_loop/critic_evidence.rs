@@ -21,7 +21,7 @@ pub(super) fn build_critic_evidence(
         let mut i = 0usize;
         while i < lines.len() {
             let line = lines[i];
-            if let Some(rest) = line.strip_prefix("[READ_OK] ") {
+            if let Some(rest) = line.strip_prefix(crate::evidence_markers::tag::READ_OK).and_then(|r| r.strip_prefix(' ')) {
                 let key = rest.trim();
                 if overwrite_targets
                     .iter()
@@ -209,14 +209,14 @@ pub(super) fn verification_read_pending(evidence: &str, path: &str) -> bool {
     let mut last_read: Option<usize> = None;
     for (idx, line) in evidence.lines().enumerate() {
         let t = line.trim_start();
-        if let Some(rest) = t.strip_prefix("[WRITE_OK]") {
+        if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::WRITE_OK) {
             let p = rest.trim();
             let p =
                 p.strip_prefix("Successfully synthesized and wrote report to ").unwrap_or(p).trim();
             if crate::evidence_paths::paths_equivalent(p, path) {
                 last_write = Some(idx);
             }
-        } else if let Some(rest) = t.strip_prefix("[READ_OK]") {
+        } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::READ_OK) {
             if crate::evidence_paths::paths_equivalent(rest.trim(), path) {
                 last_read = Some(idx);
             }
@@ -246,26 +246,24 @@ pub(super) fn post_failure_code_repair_pending(evidence: &str, path: &str) -> bo
 
     for (idx, line) in evidence.lines().enumerate() {
         let t = line.trim_start();
-        let is_mutation = (t.starts_with("[WRITE_OK]") && {
-            let p = t
-                .strip_prefix("[WRITE_OK]")
-                .unwrap_or("")
-                .trim()
-                .strip_prefix("Successfully synthesized and wrote report to ")
-                .unwrap_or_else(|| t.strip_prefix("[WRITE_OK]").unwrap_or("").trim())
-                .trim();
+        let is_mutation = (t.starts_with(crate::evidence_markers::tag::WRITE_OK) && {
+            let p = crate::evidence_markers::parse_write_ok_path(t).unwrap_or("");
             crate::evidence_paths::paths_equivalent(p, path)
-        }) || ((t.starts_with("[REPLACE_LINES_OK]")
-            || t.starts_with("[DIFF_PATCH_OK]")
-            || t.starts_with("[PATCH_FUNCTION_OK]")
-            || t.starts_with("[ATOMIC_PATCH_OK]"))
-            && mentions_path(t));
+        }) || (crate::evidence_markers::starts_with_any(
+            t,
+            &[
+                crate::evidence_markers::tag::REPLACE_LINES_OK,
+                crate::evidence_markers::tag::DIFF_PATCH_OK,
+                crate::evidence_markers::tag::PATCH_FUNCTION_OK,
+                crate::evidence_markers::tag::ATOMIC_PATCH_OK,
+            ],
+        ) && mentions_path(t));
 
         if is_mutation {
             last_mutation = Some(idx);
-        } else if t.contains("[WRITE_CONFORMANCE_FAILED]") && mentions_path(t) {
+        } else if t.contains(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED) && mentions_path(t) {
             last_conformance_fail = Some(idx);
-        } else if t.starts_with("[ACTION FAILED]")
+        } else if t.starts_with(crate::evidence_markers::tag::ACTION_FAILED)
             && !t.contains("PATH_NOT_FOUND")
             && !t.contains("No such file")
             && !t.contains("sandbox denied")
@@ -324,20 +322,29 @@ pub(crate) fn condense_critic_evidence(evidence: &str) -> String {
         if let Some(mp) = crate::evidence_paths::mutation_marker_path(line) {
             last_write.insert(mp.to_string(), i);
         }
-        if line.starts_with("[NODE PHASE] The artifact `")
+        if line
+            .strip_prefix(crate::evidence_markers::tag::NODE_PHASE)
+            .is_some_and(|r| r.starts_with(" The artifact `"))
             && (line.contains("rejected by the Adversarial Critic")
                 || line.contains("not accepted by deterministic completion verification"))
         {
             notices.push(i);
         }
-        let is_read = line.starts_with("[READ_OK] ");
-        let is_veto = line.starts_with("[CRITIC_VETO]") || line.starts_with("[HALT_REJECTED");
+        let is_read = line
+            .strip_prefix(crate::evidence_markers::tag::READ_OK)
+            .is_some_and(|r| r.starts_with(' '));
+        let is_veto = line.starts_with(crate::evidence_markers::tag::CRITIC_VETO)
+            || line.starts_with(crate::evidence_markers::tag::HALT_REJECTED_PREFIX);
         if is_read || is_veto {
             let mut j = i + 1;
             while j < lines.len() && !critic_marker_line(lines[j]) {
                 j += 1;
             }
-            let key = line.trim_start_matches("[READ_OK] ").trim().to_string();
+            let key = line
+                .strip_prefix(crate::evidence_markers::tag::READ_OK)
+                .unwrap_or(line)
+                .trim()
+                .to_string();
             let span = Span { start: i, end: j, key };
             if is_read {
                 reads.push(span);
@@ -373,7 +380,7 @@ pub(crate) fn condense_critic_evidence(evidence: &str) -> String {
                 ),
             );
             if span.end < lines.len()
-                && lines[span.end].starts_with(&format!("[PROPOSITION] {} ->", span.key))
+                && lines[span.end].starts_with(&format!("{} {} ->", crate::evidence_markers::tag::PROPOSITION, span.key))
             {
                 elide.insert(
                     span.end,
@@ -488,9 +495,13 @@ pub(super) fn has_physical_read_in_own_evidence(local_evidence: &str, path: &str
     let own = crate::evidence_markers::own_evidence(&stripped);
     let expected = path.trim();
     own.lines().any(|l| {
-        if let Some(rest) = l.trim_start().strip_prefix("[READ_OK]") {
+        if let Some(rest) = l.trim_start().strip_prefix(crate::evidence_markers::tag::READ_OK) {
             crate::evidence_paths::paths_equivalent(rest.trim(), expected)
-        } else if let Some(rest) = l.trim_start().strip_prefix("[READ_CHUNK_OK] File: ") {
+        } else if let Some(rest) = l
+            .trim_start()
+            .strip_prefix(crate::evidence_markers::tag::READ_CHUNK_OK)
+            .and_then(|r| r.strip_prefix(" File: "))
+        {
             rest.split(" | ")
                 .next()
                 .map(|p| crate::evidence_paths::paths_equivalent(p, expected))
@@ -666,16 +677,19 @@ pub(crate) fn is_write_phase_citation_lookup(
         return false;
     }
     let cleaned = super::strategize::strip_read_bodies_for_markers(&session.local_evidence);
-    let since = cleaned.rfind("[WRITE_OK]").unwrap_or(0);
+    let since = cleaned.rfind(crate::evidence_markers::tag::WRITE_OK).unwrap_or(0);
     let tail = &cleaned[since..];
-    let has_fb = tail.contains("[WRITE_TRUNCATION]") || tail.contains("[CRITIC_VETO]");
+    let has_fb = tail.contains(crate::evidence_markers::tag::WRITE_TRUNCATION)
+        || tail.contains(crate::evidence_markers::tag::CRITIC_VETO);
     has_fb
         && match &actions[0] {
             AgentAction::ReadFileChunk { _thought_process: None, path, start_line, .. } => {
                 std::path::Path::new(path).exists()
                     && !session.local_evidence.contains(&format!(
-                        "[READ_CHUNK_OK] File: {} | Lines {}-",
-                        path, start_line
+                        "{} File: {} | Lines {}-",
+                        crate::evidence_markers::tag::READ_CHUNK_OK,
+                        path,
+                        start_line
                     ))
             }
             AgentAction::ReadFunction { _thought_process: None, path, .. }
@@ -691,7 +705,7 @@ pub(crate) fn is_write_phase_citation_lookup(
                         || lc.contains(" rg ")
                         || lc.starts_with("nl ")
                         || lc.starts_with("sed -n"))
-                    && !session.local_evidence.contains(&format!("[CMD_OK] Command: {}", cmd))
+                    && !session.local_evidence.contains(&format!("{} Command: {}", crate::evidence_markers::tag::CMD_OK, cmd))
             }
             _ => false,
         }

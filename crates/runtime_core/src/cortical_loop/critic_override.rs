@@ -16,7 +16,8 @@ impl CorticalLoop {
             .rev()
             .find_map(|l| {
                 let t = l.trim_start();
-                t.strip_prefix("[CRITIC_VETO] ")
+                t.strip_prefix(crate::evidence_markers::tag::CRITIC_VETO)
+                    .and_then(|s| s.strip_prefix(' '))
                     .map(|s| s.trim_end_matches(" [CRITIC_VETO_ACTION] The rejected proposal MUST NOT be repeated. Select a materially different, mission-compliant action.").to_string())
             })
             .unwrap_or_default();

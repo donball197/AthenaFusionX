@@ -13,7 +13,7 @@ impl CorticalLoop {
         let prior_conf_hashes: std::collections::HashSet<(String, String)> = session
             .local_evidence
             .lines()
-            .filter_map(|l| l.trim_start().strip_prefix("[CONF_STATE_HASH:"))
+            .filter_map(|l| l.trim_start().strip_prefix(crate::evidence_markers::tag::CONF_STATE_HASH_PREFIX))
             .filter_map(|rest| {
                 let inner = rest.strip_suffix(']')?;
                 let (path_part, hash_part) = inner.rsplit_once(':')?;
@@ -23,7 +23,7 @@ impl CorticalLoop {
         let prior_conf_reasons: std::collections::HashMap<(String, String), String> = session
             .local_evidence
             .lines()
-            .filter_map(|l| l.trim_start().strip_prefix("[CONF_STATE_REASON:"))
+            .filter_map(|l| l.trim_start().strip_prefix(crate::evidence_markers::tag::CONF_STATE_REASON_PREFIX))
             .filter_map(|rest| {
                 let inner = rest.strip_suffix(']')?;
                 let mut parts = inner.splitn(3, ':');

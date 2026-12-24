@@ -171,8 +171,8 @@ fn path_patch_reject_streak(evidence: &str, path: &str) -> usize {
     let mut streak = 0usize;
     for line in clean.lines() {
         let t = line.trim_start();
-        if (t.starts_with("[DIFF_PATCH_REJECTED]")
-            || t.starts_with("[REPLACE_LINES_REJECTED]"))
+        if (t.starts_with(crate::evidence_markers::tag::DIFF_PATCH_REJECTED)
+            || t.starts_with(crate::evidence_markers::tag::REPLACE_LINES_REJECTED))
             && line_mentions_path(t, path)
         {
             streak += 1;

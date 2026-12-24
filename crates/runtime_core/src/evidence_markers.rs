@@ -1392,13 +1392,17 @@ pub mod tag {
     pub const CODER_RECOVERY: &str = "[CODER_RECOVERY]";
     pub const COMPILE_FAIL: &str = "[COMPILE_FAIL]";
     pub const COMPILE_OK: &str = "[COMPILE_OK]";
+    pub const CONF_STATE_HASH_PREFIX: &str = "[CONF_STATE_HASH:";
+    pub const CONF_STATE_REASON_PREFIX: &str = "[CONF_STATE_REASON:";
     pub const CONFORMANCE_EDIT_NOTE: &str = "[CONFORMANCE_EDIT_NOTE]";
     pub const CONFORMANCE_FILE_SLICE: &str = "[CONFORMANCE_FILE_SLICE]";
     pub const CONFORMANCE_PASSED: &str = "[CONFORMANCE_PASSED]";
     pub const CONFORMANCE_PROGRESS_STEP: &str = "[CONFORMANCE_PROGRESS_STEP]";
     pub const CONTENT_TRUNCATED_PREFIX: &str = "[CONTENT TRUNCATED";
     pub const COVERAGE_PREFIX: &str = "[COVERAGE";
+    pub const CRITIC_EMPTY: &str = "[CRITIC_EMPTY]";
     pub const CRITIC_REPEAT_VETO: &str = "[CRITIC_REPEAT_VETO]";
+    pub const CRITIC_UNAVAILABLE: &str = "[CRITIC_UNAVAILABLE]";
     pub const CRITIC_VETO: &str = "[CRITIC_VETO]";
     pub const DAG_LINEAGE_COMPLETE_PREFIX: &str = "[DAG LINEAGE COMPLETE";
     pub const DAG_LINEAGE_INHERITED_PREFIX: &str = "[DAG LINEAGE INHERITED EVIDENCE";

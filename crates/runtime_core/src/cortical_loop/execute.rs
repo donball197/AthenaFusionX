@@ -435,8 +435,9 @@ impl CorticalLoop {
             {
                 Ok(ev) => {
                     let ev_trim = ev.trim_start();
-                    let rejected = ev_trim.starts_with("[REPLACE_LINES_REJECTED]")
-                        || ev_trim.starts_with("[DIFF_PATCH_REJECTED]");
+                    let rejected = ev_trim
+                        .starts_with(crate::evidence_markers::tag::REPLACE_LINES_REJECTED)
+                        || ev_trim.starts_with(crate::evidence_markers::tag::DIFF_PATCH_REJECTED);
                     if rejected {
                         mutation_paths.truncate(mutation_paths_checkpoint);
                         rust_files_mutated = rust_files_mutated_checkpoint;

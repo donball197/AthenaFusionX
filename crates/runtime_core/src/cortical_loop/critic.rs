@@ -391,7 +391,7 @@ impl CorticalLoop {
                     let unavail = crate::cortical::util::strip_read_bodies_for_markers(
                         &session.local_evidence,
                     )
-                    .matches("[CRITIC_UNAVAILABLE]")
+                    .matches(crate::evidence_markers::tag::CRITIC_UNAVAILABLE)
                     .count();
                     if unavail >= 3 {
                         self.log(
@@ -436,7 +436,7 @@ impl CorticalLoop {
                     let mut streak = 0usize;
                     for line in clean.lines().rev() {
                         let t = line.trim_start();
-                        if t.starts_with("[CRITIC_EMPTY]") {
+                        if t.starts_with(crate::evidence_markers::tag::CRITIC_EMPTY) {
                             streak += 1;
                         } else if t.starts_with(crate::evidence_markers::tag::CRITIC_VETO)
                             || t.strip_prefix('[')
