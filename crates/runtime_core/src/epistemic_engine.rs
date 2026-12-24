@@ -2790,9 +2790,7 @@ NODE COMPLETION RULE: Every mandatory criterion must be physically evidenced."#;
 
     #[test]
     fn critic_json_approval_with_empty_critique_stays_approved() {
-        let raw = concat!(
-            r#"{"approved":true,"critique":"","confidence_modifier":0.15}"#,
-        );
+        let raw = r#"{"approved":true,"critique":"","confidence_modifier":0.15}"#;
         let (resp, retry) = EpistemicEngine::parse_critic_response_json(raw);
         assert!(!retry);
         assert!(resp.approved);
@@ -2802,9 +2800,7 @@ NODE COMPLETION RULE: Every mandatory criterion must be physically evidenced."#;
 
     #[test]
     fn critic_empty_rejection_and_blank_text_still_fail_closed() {
-        let rej = concat!(
-            r#"{"approved":false,"critique":"","confidence_modifier":-0.1}"#,
-        );
+        let rej = r#"{"approved":false,"critique":"","confidence_modifier":-0.1}"#;
         for raw in [rej, "   "] {
             let (resp, retry) =
                 EpistemicEngine::parse_critic_response_json(raw);
