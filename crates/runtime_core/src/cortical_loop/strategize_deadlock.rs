@@ -92,7 +92,7 @@ impl CorticalLoop {
                     let mostly_passing = has_mostly_passing_episode(&cleaned_ev);
                     let conformance_stalled = target_path.ends_with(".py")
                         && pytest_failure_unresolved
-                        && conformance_fails_since_recovery >= 3
+                        && (conformance_fails_since_recovery >= 3 || vetoes_since_progress >= 6)
                         && coder_recovery_count_early < 3
                         && !mostly_passing;
                     if reread_stuck {
