@@ -385,7 +385,7 @@ impl CorticalLoop {
             crate::evidence_ledger::EvidenceLedger::from_evidence(&session.local_evidence)
                 .facts(None)
                 .vetoes_since_progress;
-        if pytest_failure_unresolved && stall_vetoes >= 10 {
+        if stall_vetoes >= 10 {
             session.local_evidence.push_str(
                 "\n[REPAIR_STALLED] Too many vetoes without progress; failing node.\n",
             );
