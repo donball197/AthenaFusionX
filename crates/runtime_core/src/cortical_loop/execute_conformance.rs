@@ -57,8 +57,8 @@ impl CorticalLoop {
             if p.ends_with(".py") {
                 defects.extend(python_conformance_defects(objective, p, &content));
                 defects.extend(
-                    crate::cortical::python_conformance::python_deliverable_stub_defects(
-                        p, &content,
+                    crate::cortical::python_conformance::python_deliverable_stub_defects_for_objective(
+                        objective, p, &content,
                     ),
                 );
                 if let Some(err) = python_syntax_error(p).await {
@@ -74,12 +74,18 @@ impl CorticalLoop {
                     && !objective.to_ascii_lowercase().contains("failing test")
                     && !objective.to_ascii_lowercase().contains("xfail")
                 {
-                    let use_lf = crate::cortical_loop::strategize::should_use_pytest_last_failed(
-                        &session.local_evidence,
-                    );
-                    match crate::cortical_loop::strategize::run_delegated_python_test_check_with_lf(p, use_lf)
-                        .await
+                    let delegated_res = if crate::cortical::python_conformance::allows_plain_assert_python_script(objective)
+                        && !content.contains("def test_")
                     {
+                        None
+                    } else {
+                        let use_lf = crate::cortical_loop::strategize::should_use_pytest_last_failed(
+                            &session.local_evidence,
+                        );
+                        crate::cortical_loop::strategize::run_delegated_python_test_check_with_lf(p, use_lf)
+                            .await
+                    };
+                    match delegated_res {
                         Some(Err(raw)) => defects.push(format!(
                             "pytest check failed: {}",
                             crate::cortical_loop::strategize::condense_pytest_output(&raw, 16000)

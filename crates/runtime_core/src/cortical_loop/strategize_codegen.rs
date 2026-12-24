@@ -340,9 +340,10 @@ impl CorticalLoop {
                     path,
                     &eval_code,
                 ));
-                let sd = crate::cortical::python_conformance::python_deliverable_stub_defects(
-                    path, &eval_code,
-                );
+                let sd =
+                    crate::cortical::python_conformance::python_deliverable_stub_defects_for_objective(
+                        mission_scope, path, &eval_code,
+                    );
                 stub_ok = sd.is_empty();
                 defects.extend(sd);
                 let rd = crate::cortical::python_conformance::python_test_reference_defects(
@@ -353,7 +354,10 @@ impl CorticalLoop {
                 ref_ok = rd.is_empty();
                 defects.extend(rd);
                 let obj_l = mission_scope.to_ascii_lowercase();
-                let direct_py_run = obj_l.contains("python3 ") && !obj_l.contains("pytest");
+                let direct_py_run =
+                    crate::cortical::python_conformance::allows_plain_assert_python_script(
+                        mission_scope,
+                    );
                 if path.contains("test") {
                     if !direct_py_run && !eval_code.contains("def test_") {
                         defects.push("test file must define at least one `def test_*` fn".to_string());

@@ -39,7 +39,46 @@ fn inline_def_is_non_stub(line: &str) -> bool {
 /// of objective phrasing: rejects tiny files (except `__init__.py`), pure
 /// import/TODO/`__main__` skeletons, and `test_*.py`/`*_test.py` modules with
 /// zero non-stub `def test_*` functions/methods.
+/// True when the objective asks for a standalone `python3` / plain-`assert`
+/// verification script rather than a `pytest` `def test_*` suite.
+pub(crate) fn allows_plain_assert_python_script(objective: &str) -> bool {
+    let scope = cov_requirement_scope(objective);
+    let obj_l = scope.to_ascii_lowercase();
+    let forbids_pytest = obj_l.contains("without pytest")
+        || obj_l.contains("no pytest")
+        || obj_l.contains("not use pytest")
+        || obj_l.contains("don't use pytest")
+        || obj_l.contains("do not use pytest")
+        || obj_l.contains("instead of pytest")
+        || obj_l.contains("rather than pytest");
+    let mentions_plain_assert = obj_l.contains("plain assert")
+        || obj_l.contains("plain `assert`")
+        || obj_l.contains("plain-assert");
+    let has_pytest_positive = obj_l.contains("pytest") && !forbids_pytest;
+    if has_pytest_positive {
+        return false;
+    }
+    forbids_pytest || mentions_plain_assert || obj_l.contains("python3 ")
+}
+
+#[cfg(test)]
 pub(crate) fn python_deliverable_stub_defects(path: &str, content: &str) -> Vec<String> {
+    python_deliverable_stub_defects_inner(None, path, content)
+}
+
+pub(crate) fn python_deliverable_stub_defects_for_objective(
+    objective: &str,
+    path: &str,
+    content: &str,
+) -> Vec<String> {
+    python_deliverable_stub_defects_inner(Some(objective), path, content)
+}
+
+fn python_deliverable_stub_defects_inner(
+    objective: Option<&str>,
+    path: &str,
+    content: &str,
+) -> Vec<String> {
     let mut defects = Vec::new();
     let file_name = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or("");
     if file_name == "__init__.py" {
@@ -274,9 +313,23 @@ pub(crate) fn python_deliverable_stub_defects(path: &str, content: &str) -> Vec<
         defects.extend(python_test_tautology_defects(path, content));
 
         if test_fn_count == 0 {
-            defects.push(
-                "Python test file defines zero `def test_*` functions/methods (pytest would collect 0 items)".to_string(),
-            );
+            let allows_plain = objective.is_some_and(allows_plain_assert_python_script);
+            let has_plain_assert_entry = content.contains("__main__")
+                || content.lines().any(|l| {
+                    let ts = l.trim_start();
+                    (ts.starts_with("assert ") && ts != "assert True")
+                        || (!l.starts_with(' ')
+                            && !l.starts_with('\t')
+                            && ts.starts_with("test_")
+                            && ts.contains('('))
+                });
+            if !(allows_plain && has_plain_assert_entry) {
+                defects.push(if allows_plain {
+                    "Python test script defines zero `def test_*` functions and zero `assert` / `__main__` checks".to_string()
+                } else {
+                    "Python test file defines zero `def test_*` functions/methods (pytest would collect 0 items)".to_string()
+                });
+            }
         } else if real_test_body_count == 0 {
             defects.push(
                 "all `def test_*` functions in Python test file are empty/pass/NotImplementedError stubs".to_string(),
@@ -1299,7 +1352,9 @@ pub(crate) fn python_test_coverage_defects(
         0
     };
     let required_floor = explicit_floor.max(enumerated_floor).max(symbol_floor);
-    if required_floor > 0 {
+    let skip_pytest_floor =
+        allows_plain_assert_python_script(objective) && !content.contains("def test_");
+    if required_floor > 0 && !skip_pytest_floor {
         let actual = cov_count_real_tests(content);
         if actual < required_floor {
             defects.push(format!(
@@ -1861,6 +1916,28 @@ if __name__ == '__main__':
         let real = "import pytest\n\ndef test_addition():\n    assert 1 + 1 == 2\n";
         let d = python_deliverable_stub_defects("tests/test_math.py", real);
         assert!(d.is_empty(), "unexpected defects: {:?}", d);
+    }
+
+    #[test]
+    fn allows_plain_assert_script_without_pytest_when_requested() {
+        let obj = "Write tests/test_smoke.py as a standalone script using plain assert statements without pytest.";
+        let ok_script = "from math_ops import add\n\nassert add(1, 2) == 3\n";
+        let empty_script = "from math_ops import add\nprint('loaded')\n";
+        assert!(
+            super::python_deliverable_stub_defects_for_objective(obj, "tests/test_smoke.py", ok_script)
+                .is_empty()
+        );
+        assert!(
+            !super::python_deliverable_stub_defects_for_objective(
+                obj,
+                "tests/test_smoke.py",
+                empty_script
+            )
+            .is_empty()
+        );
+        assert!(
+            !super::python_deliverable_stub_defects("tests/test_smoke.py", ok_script).is_empty()
+        );
     }
 
     #[test]

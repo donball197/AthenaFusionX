@@ -65,13 +65,19 @@ impl CorticalLoop {
             let mut defects = crate::cortical::python_conformance::python_conformance_defects(
                 ms, &cpath, &ccontent,
             );
-            defects.extend(crate::cortical::python_conformance::python_deliverable_stub_defects(
-                &cpath, &ccontent,
-            ));
+            defects.extend(
+                crate::cortical::python_conformance::python_deliverable_stub_defects_for_objective(
+                    ms, &cpath, &ccontent,
+                ),
+            );
             defects.extend(crate::cortical::python_conformance::python_test_reference_defects(
                 ms, &cpath, &ccontent,
             ));
-            if cpath.contains("test") && !ccontent.contains("def test_") {
+            if cpath.contains("test")
+                && !ccontent.contains("def test_")
+                && !(crate::cortical::python_conformance::allows_plain_assert_python_script(ms)
+                    && crate::cortical_loop::preflight::has_direct_python_entrypoint(&ccontent))
+            {
                 defects
                     .push("test file must define at least one `def test_*` function".to_string());
             }
@@ -323,8 +329,11 @@ impl CorticalLoop {
                     || trimmed.contains("class ")
                     || trimmed.contains("import ")
                     || trimmed.contains("from ");
-                let obj_l = mission.split("\nLINEAGE CONTEXT:").next().unwrap_or(mission).to_ascii_lowercase();
-                let direct_py_run = obj_l.contains("python3 ") && !obj_l.contains("pytest");
+                let ms_scope = mission.split("\nLINEAGE CONTEXT:").next().unwrap_or(mission);
+                let direct_py_run =
+                    crate::cortical::python_conformance::allows_plain_assert_python_script(
+                        ms_scope,
+                    );
                 let is_py_test = path.contains("test") && path.ends_with(".py");
                 let missing_test_defs = if !is_py_test {
                     false
@@ -348,9 +357,11 @@ impl CorticalLoop {
                     let mut d = crate::cortical::python_conformance::python_conformance_defects(
                         ms, path, content,
                     );
-                    d.extend(crate::cortical::python_conformance::python_deliverable_stub_defects(
-                        path, content,
-                    ));
+                    d.extend(
+                        crate::cortical::python_conformance::python_deliverable_stub_defects_for_objective(
+                            ms, path, content,
+                        ),
+                    );
                     d
                 } else {
                     Vec::new()
