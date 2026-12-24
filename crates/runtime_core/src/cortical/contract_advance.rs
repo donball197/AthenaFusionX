@@ -252,12 +252,8 @@ pub(crate) fn patch_action_matches_condition(
         },
         "ANY_PATCH" => {
             patch_action_matches_condition(action, "DIFF_PATCH_OK", target_path, None)
-                || patch_action_matches_condition(
-                    action, "REPLACE_LINES_OK", target_path, None
-                )
-                || patch_action_matches_condition(
-                    action, "PATCH_FUNCTION_OK", target_path, None
-                )
+                || patch_action_matches_condition(action, "REPLACE_LINES_OK", target_path, None)
+                || patch_action_matches_condition(action, "PATCH_FUNCTION_OK", target_path, None)
         }
         _ => false,
     }
@@ -542,6 +538,16 @@ pub(crate) fn has_expected_failure_intent(
     asks_fail && (obj.contains("rustc") || obj.contains("compile"))
 }
 
+/// True if the objective names `file` by path or path suffix.
+fn objective_names_file(objective: &str, file: &str) -> bool {
+    let file = file.trim_start_matches("./");
+    objective
+        .split(|c: char| !(c.is_ascii_alphanumeric() || "_./-".contains(c)))
+        .map(|t| t.trim_end_matches('.').trim_start_matches("./"))
+        .filter(|t| t.ends_with(".rs"))
+        .any(|t| t == file || file.ends_with(&format!("/{t}")) || t.ends_with(&format!("/{file}")))
+}
+
 pub(crate) fn is_expected_failure_remediation(
     conditions: &[crate::completion_engine::CompletionCondition],
     objective: &str,
@@ -554,9 +560,7 @@ pub(crate) fn is_expected_failure_remediation(
     let wp: Vec<&str> = conditions
         .iter()
         .filter_map(|c| match c {
-            CC::WritePathAcquired { path } if path.trim().ends_with(".rs") => {
-                Some(path.trim())
-            }
+            CC::WritePathAcquired { path } if path.trim().ends_with(".rs") => Some(path.trim()),
             _ => None,
         })
         .collect();
@@ -567,7 +571,8 @@ pub(crate) fn is_expected_failure_remediation(
     }
     if wp.is_empty() {
         // Expects a failure and edits no Rust: the broken file is not its to repair.
-        return conditions.iter().any(|c| matches!(c, CC::ExpectedFailureEvidenced))
+        return failed_targets.iter().all(|ft| objective_names_file(objective, ft))
+            && conditions.iter().any(|c| matches!(c, CC::ExpectedFailureEvidenced))
             && !conditions.iter().any(|c| match c {
                 CC::PatchMarkerAcquired => true,
                 CC::PatchPathAcquired { path, .. } => path.trim().ends_with(".rs"),
@@ -585,16 +590,15 @@ mod expected_failure_guard_tests {
     #[test]
     fn guard_cases() {
         let p = "crates/runtime_core/src/b.rs";
-        let ef = vec![
-            CC::WritePathAcquired { path: p.into() },
-            CC::ExpectedFailureEvidenced,
-        ];
+        let ef = vec![CC::WritePathAcquired { path: p.into() }, CC::ExpectedFailureEvidenced];
         assert!(is_expected_failure_remediation(&ef, "", &[p.into()]));
-        let report = vec![
-            CC::WritePathAcquired { path: "r.md".into() },
-            CC::ExpectedFailureEvidenced,
-        ];
-        assert!(is_expected_failure_remediation(&report, "", &[p.into()]));
+        let report =
+            vec![CC::WritePathAcquired { path: "r.md".into() }, CC::ExpectedFailureEvidenced];
+        let named = "compile b.rs, expect failure, write r.md";
+        assert!(is_expected_failure_remediation(&report, named, &[p.into()]));
+        let other = "crates/runtime_core/src/unrelated.rs";
+        assert!(!is_expected_failure_remediation(&report, named, &[other.into()]));
+        assert!(!is_expected_failure_remediation(&report, named, &[p.into(), other.into()]));
         assert!(!is_expected_failure_remediation(&ef, "", &["runtime_core".into()]));
         assert!(!is_expected_failure_remediation(&ef, "", &[]));
         assert!(!is_expected_failure_remediation(&ef[..1], "", &[p.into()]));
