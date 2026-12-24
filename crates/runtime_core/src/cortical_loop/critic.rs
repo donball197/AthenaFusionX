@@ -13,7 +13,9 @@ mod critic_halt;
 #[path = "critic_override.rs"]
 mod critic_override;
 
-pub(crate) use critic_evidence::{condense_critic_evidence, is_write_phase_citation_lookup};
+#[cfg(test)]
+pub(super) use critic_evidence::condense_critic_evidence;
+pub(crate) use critic_evidence::is_write_phase_citation_lookup;
 pub(crate) use critic_halt::critic_prose_signals_unverified;
 use critic_evidence::{
     build_critic_evidence, has_physical_read_in_own_evidence, is_required_verification_command,

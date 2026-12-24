@@ -1148,6 +1148,28 @@ fn patch_signature_needle(path: &str, name: &str) -> String {
     }
 }
 
+fn extract_py_fn_for_critic(src: &str, fn_name: &str) -> String {
+    let lines: Vec<&str> = src.lines().collect();
+    let p_sync = format!("def {}(", fn_name);
+    let p_async = format!("async def {}(", fn_name);
+    let Some(start) = lines.iter().position(|l| {
+        let tr = l.trim_start();
+        tr.starts_with(&p_sync) || tr.starts_with(&p_async)
+    }) else {
+        return String::new();
+    };
+    let indent = lines[start].len() - lines[start].trim_start().len();
+    let mut end = start + 1;
+    while end < lines.len() {
+        let tr = lines[end].trim_start();
+        if !tr.is_empty() && !tr.starts_with('#') && (lines[end].len() - tr.len()) <= indent {
+            break;
+        }
+        end += 1;
+    }
+    lines[start..end].join("\n")
+}
+
 #[cfg(test)]
 mod patch_needle_tests {
     use super::patch_signature_needle;
@@ -1182,26 +1204,4 @@ mod patch_needle_tests {
     fn path_is_trimmed_and_case_insensitive() {
         assert_eq!(patch_signature_needle("  a/B.PY ", "g"), "def g");
     }
-}
-
-fn extract_py_fn_for_critic(src: &str, fn_name: &str) -> String {
-    let lines: Vec<&str> = src.lines().collect();
-    let p_sync = format!("def {}(", fn_name);
-    let p_async = format!("async def {}(", fn_name);
-    let Some(start) = lines.iter().position(|l| {
-        let tr = l.trim_start();
-        tr.starts_with(&p_sync) || tr.starts_with(&p_async)
-    }) else {
-        return String::new();
-    };
-    let indent = lines[start].len() - lines[start].trim_start().len();
-    let mut end = start + 1;
-    while end < lines.len() {
-        let tr = lines[end].trim_start();
-        if !tr.is_empty() && !tr.starts_with('#') && (lines[end].len() - tr.len()) <= indent {
-            break;
-        }
-        end += 1;
-    }
-    lines[start..end].join("\n")
 }
