@@ -381,6 +381,21 @@ impl CorticalLoop {
             stuck_forced_reread_target.is_some(),
         );
 
+        let stall_vetoes =
+            crate::evidence_ledger::EvidenceLedger::from_evidence(&session.local_evidence)
+                .facts(None)
+                .vetoes_since_progress;
+        if pytest_failure_unresolved && stall_vetoes >= 10 {
+            session.local_evidence.push_str(
+                "\n[REPAIR_STALLED] Too many vetoes without progress; failing node.\n",
+            );
+            self.log(format!(
+                ">> [CORTEX HARD STOP] {} vetoes without progress; failing node.",
+                stall_vetoes
+            ));
+            return Ok(CortexState::Fail { belief: current_belief.min(0.49) });
+        }
+
         let stalled_unlock = active_strategy
             .strip_prefix("patch_function:")
             .and_then(|r| r.rsplit_once(':'))
