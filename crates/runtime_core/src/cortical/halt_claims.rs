@@ -1049,7 +1049,12 @@ pub fn report_defects_for_objective(
             "meta-summary claims a report exists without delivering inline findings".to_string(),
         );
     }
-    if verified_any.is_empty() && corpus.len() > 1000 && corpus.contains("fn ") {
+    let has_read_source = corpus.contains("[READ_OK]") || corpus.contains("[READ_CHUNK_OK]");
+    if verified_any.is_empty()
+        && effective_corpus_len(corpus) > 1000
+        && corpus.contains("fn ")
+        && (!corpus.contains("[CMD_ERR]") || has_read_source)
+    {
         out.push(
             "no verified source identifiers cited in backticks; deliver concrete findings citing symbols from the read evidence (e.g. `fn_name` or `StructName`)"
                 .to_string(),
@@ -2888,5 +2893,13 @@ pub fn get_ready_tasks() {}
         assert!(!unverified.iter().any(|s| s == "second"));
         assert!(unverified.iter().any(|s| s == "Z"));
         assert!(unverified.iter().any(|s| s == "fake_real_fn"));
+    }
+
+    #[test]
+    fn compile_error_report_with_cmd_err_only_does_not_require_read_backticks() {
+        let mut corpus = "[WRITE_OK] tmp/stress/a6/broken.rs\n[CMD_ERR] Command: rustc tmp/stress/a6/broken.rs\nStatus: exit status: 1\nSTDERR:\nerror[E0308]: mismatched types\n --> tmp/stress/a6/broken.rs:1:26\n1 | fn main() { let x: i32 = \"not a number\"; }\n".to_string();
+        corpus.push_str(&"[CRITIC_VETO] chatter line\n".repeat(60));
+        let rpt = "# Compilation Error Report\n\nInvoking `rustc tmp/stress/a6/broken.rs` failed with exit status 1 and emitted `error[E0308]: mismatched types` at line `1:26` due to assigning a string literal to an integer binding.\n\nEND OF REPORT\n";
+        assert!(report_defects(rpt, &corpus).is_empty(), "{:?}", report_defects(rpt, &corpus));
     }
 }

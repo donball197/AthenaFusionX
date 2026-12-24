@@ -778,9 +778,22 @@ impl CorticalLoop {
                             Some(Ok(())) => session
                                 .local_evidence
                                 .push_str(&format!("\n[PYTEST_PASSED] {}\n", p)),
-                            None => session
-                                .local_evidence
-                                .push_str(&format!("\n[PYTEST_NOT_RUN] {}\n", p)),
+                            None => {
+                                match super::preflight::run_direct_python_test_check(p, &content)
+                                    .await
+                                {
+                                    Some(Err(raw)) => defects.push(format!(
+                                        "pytest check failed: {}",
+                                        super::strategize::condense_pytest_output(&raw, 16000)
+                                    )),
+                                    Some(Ok(())) => session
+                                        .local_evidence
+                                        .push_str(&format!("\n[PYTHON_TEST_PASSED] {}\n", p)),
+                                    None => session
+                                        .local_evidence
+                                        .push_str(&format!("\n[PYTEST_NOT_RUN] {}\n", p)),
+                                }
+                            }
                         }
                     }
                     // Opt-in reference-coverage gate (NEXUS_REF_GATE=1). Runs only after

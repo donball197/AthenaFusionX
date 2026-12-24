@@ -326,6 +326,52 @@ pub(super) async fn run_delegated_python_test_check_with_lf(
     Some(Err(combined))
 }
 
+pub(super) fn has_direct_python_entrypoint(content: &str) -> bool {
+    content.contains("__main__")
+        || content.lines().any(|l| l.starts_with("assert "))
+        || content.lines().any(|l| {
+            !l.starts_with(' ')
+                && !l.starts_with('\t')
+                && l.trim_start().starts_with("test_")
+                && l.contains('(')
+        })
+}
+
+pub(super) async fn run_direct_python_test_check(
+    path: &str,
+    content: &str,
+) -> Option<Result<(), String>> {
+    if !is_python_test_file(path) || !has_direct_python_entrypoint(content) {
+        return None;
+    }
+    let abs_path = tokio::fs::canonicalize(path).await.ok()?;
+    let mut py_bin = "python3".to_string();
+    let mut cur = abs_path.parent();
+    for _ in 0..4 {
+        let Some(dir) = cur else { break };
+        let cand = dir.join(".venv/bin/python");
+        if tokio::fs::try_exists(&cand).await.unwrap_or(false) {
+            py_bin = cand.to_string_lossy().into_owned();
+            break;
+        }
+        cur = dir.parent();
+    }
+    let fut = tokio::process::Command::new(&py_bin).arg(&abs_path).output();
+    let output = tokio::time::timeout(std::time::Duration::from_secs(30), fut).await.ok()?.ok()?;
+    if output.status.success() {
+        return Some(Ok(()));
+    }
+    let mut combined = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !stderr.trim().is_empty() {
+        if !combined.is_empty() {
+            combined.push('\n');
+        }
+        combined.push_str(&stderr);
+    }
+    Some(Err(combined))
+}
+
 pub(crate) fn ast_test_repair_enabled() -> bool {
     !std::env::var("NEXUS_AST_TEST_REPAIR")
         .ok()

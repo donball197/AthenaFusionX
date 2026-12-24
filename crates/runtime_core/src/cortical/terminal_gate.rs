@@ -102,6 +102,28 @@ pub fn post_mutation_contracts_satisfied(
     true
 }
 
+pub fn has_pending_verify_read(evidence: &str) -> bool {
+    let clean = crate::cortical::util::strip_read_bodies_for_markers(evidence);
+    let mut pending: Vec<String> = Vec::new();
+    for line in clean.lines() {
+        let t = line.trim();
+        if let Some(p) = t.strip_prefix("[VERIFY_READ_PENDING]") {
+            let p = p.trim().to_string();
+            if !p.is_empty()
+                && !pending
+                    .iter()
+                    .any(|q| crate::evidence_paths::paths_equivalent(q, &p))
+            {
+                pending.push(p);
+            }
+        } else if let Some(p) = t.strip_prefix(crate::evidence_markers::tag::READ_OK) {
+            let p = p.trim();
+            pending.retain(|q| !crate::evidence_paths::paths_equivalent(q, p));
+        }
+    }
+    !pending.is_empty()
+}
+
 /// Authoritative terminal completion gate across cognitive states.
 pub struct TerminalGate {
     pub archetype: MissionArchetype,
@@ -110,6 +132,7 @@ pub struct TerminalGate {
     pub is_command_only: bool,
     pub requires_semantic_verification: bool,
     pub has_unread_gap: bool,
+    pub has_pending_verify_read: bool,
 }
 
 impl TerminalGate {
@@ -137,6 +160,7 @@ impl TerminalGate {
             .largest_interior_gap()
             .or_else(|| session.coverage.largest_gap())
             .is_some();
+        let has_pending_verify_read = has_pending_verify_read(&session.local_evidence);
 
         Self {
             archetype,
@@ -145,6 +169,7 @@ impl TerminalGate {
             is_command_only,
             requires_semantic_verification,
             has_unread_gap,
+            has_pending_verify_read,
         }
     }
 
@@ -153,6 +178,7 @@ impl TerminalGate {
             && self.compile_remediation_resolved
             && !self.requires_semantic_verification
             && !self.has_unread_gap
+            && !self.has_pending_verify_read
     }
 
     pub fn is_command_halt_satisfied(&self) -> bool {
@@ -274,5 +300,28 @@ mod tests {
         assert_eq!(g.archetype, MissionArchetype::PatchAndVerify);
         assert!(g.contract_satisfied);
         assert!(g.is_command_halt_satisfied());
+    }
+
+    #[test]
+    fn verify_read_pending_blocks_autonomous_completion_until_read_ok() {
+        let mut s = EpistemicSession::new("Run count.py and write result.txt");
+        s.contract.read_only = false;
+        s.contract.is_mutation_task = true;
+        s.contract.required_artifact_paths = vec![ArtifactSpec {
+            path: "result.txt".into(),
+            reason: "output".into(),
+        }];
+        s.contract.conditions = vec![
+            CompletionCondition::WritePathAcquired { path: "result.txt".into() },
+            CompletionCondition::CommandExecutionVerified { command: "python3 count.py".into() },
+        ];
+        s.local_evidence.push_str(concat!(
+            "[WRITE_OK] result.txt\n",
+            "[VERIFY_READ_PENDING] result.txt\n",
+            "[CMD_OK] Command: python3 count.py\nStatus: exit status: 0\n",
+        ));
+        assert!(!TerminalGate::evaluate(&s, 1.0).is_autonomous_completion_satisfied());
+        s.local_evidence.push_str("[READ_OK] result.txt\n3\n");
+        assert!(TerminalGate::evaluate(&s, 1.0).is_autonomous_completion_satisfied());
     }
 }

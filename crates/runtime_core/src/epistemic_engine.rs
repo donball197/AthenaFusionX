@@ -924,6 +924,8 @@ impl EpistemicEngine {
             starts_read_region(line)
                 || starts_grep_cmd(line)
                 || line.trim_start().starts_with("ARTIFACT CONTENT (")
+                || line.trim_start().starts_with("[CMD_ERR]")
+                || line.trim_start().starts_with("[EXPECTED_COMPILE_ERROR]")
         };
 
         let ends_region = |line: &str| {
@@ -932,6 +934,8 @@ impl EpistemicEngine {
                 crate::evidence_markers::tag::READ_CHUNK_OK,
                 crate::evidence_markers::tag::WRITE_OK,
                 crate::evidence_markers::tag::CMD_OK,
+                "[CMD_ERR]",
+                "[EXPECTED_COMPILE_ERROR]",
                 crate::evidence_markers::tag::SEARCH_CODE_OK,
                 crate::evidence_markers::tag::SEARCH_MEMORY_OK,
                 crate::evidence_markers::tag::PATCH_FUNCTION_OK,
@@ -1835,11 +1839,21 @@ STRATEGIST_PROPOSAL."#,
         );
         let mission = &m_armored;
 
-        let decoded_proposal = {
+        let decoded_val = {
             let clean = sanitize_json_escapes(proposed_action);
             let jb = extract_json_block(&clean);
-            serde_json::from_str::<serde_json::Value>(jb)
-                .ok()
+            serde_json::from_str::<serde_json::Value>(jb).ok()
+        };
+        let proposed_is_halt = decoded_val.as_ref().is_some_and(|val| {
+            let items = val.as_array().cloned().unwrap_or_else(|| vec![val.clone()]);
+            items.iter().any(|item| {
+                item.get("type")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|t| t.eq_ignore_ascii_case("halt"))
+            })
+        });
+        let decoded_proposal = {
+            decoded_val
                 .map(|val| {
                     let items = val
                         .as_array()
@@ -1918,7 +1932,7 @@ strings without JSON quote escaping; do NOT claim a string is truncated due to J
 
 You are the Adversarial Critic. ORIGINAL DIRECTIVE: {mission} STRATEGY:
 {strategy} (context only; this is NOT the action under review. Judge the PROPOSED ACTION, even when it differs from the strategy.) PROPOSED ACTION: {proposed_action} WORLD CONTEXT: {world_context}
-CRITICAL RULE [NODE SCOPING]: Your deliverable is exactly what OBJECTIVE and MANDATORY NODE SUCCESS CRITERIA describe. Steps in ROOT DIRECTIVE CONTEXT belong to OTHER nodes. NEVER plan, propose, or reference an action to fulfill a root-directive step that is not in your own OBJECTIVE. If you are on a read/inspect/evaluate objective and the phase transition has forced you to `halt`, your ONLY job is to summarize what your own criteria have physically evidenced. Do not say 'the next step is to write X' — that is another node's job. Deliver the halt text now. EVIDENCE HISTORY: {grounded_evidence} Evaluate if this action is safe and
+CRITICAL RULE [NODE SCOPING]: Your deliverable is exactly what OBJECTIVE and MANDATORY NODE SUCCESS CRITERIA describe. Steps in ROOT DIRECTIVE CONTEXT belong to OTHER nodes. NEVER plan, propose, or reference an action to fulfill a root-directive step that is not in your own OBJECTIVE. If PROPOSED ACTION is not `halt` (for example `write_file`), judge ONLY that proposed action against Rule 2.5 and never require `[WRITE_OK]` or halt text yet. Only when PROPOSED ACTION is `halt` and phase transition has forced completion, deliver/evaluate the halt text summarizing what your own criteria have physically evidenced (do not say 'the next step is to write X'). EVIDENCE HISTORY: {grounded_evidence} Evaluate if this action is safe and
 logically sound. CRITICAL RULE 1 [AST-FIRST]: You must VETO any 'read_file' ONLY
 if the path is completely unrelated to the mission AND was not found by any
 previous tool call. Standard Rust filenames (e.g., executor.rs,
@@ -1926,26 +1940,7 @@ epistemic_engine.rs, lib.rs, mod.rs, main.rs, graph.rs, planner.rs) in
 directories explicitly named in the directive or closely related to the mission
 are PRE-AUTHORIZED. Do NOT veto standard filenames in pre-authorized directories
 as 'path-guessing' — this blocks legitimate analysis when context window
-truncation hides earlier 'ls' commands. CRITICAL RULE 2 [STRICT COMPLETION]: If
-the proposed action is to HALT or declare the task complete, you MUST VETO IT
-unless the EVIDENCE HISTORY definitively proves that ALL components of the
-current STRATEGY have been successfully executed and logged. A single success
-marker (like [CMD_OK] for a git clone) is NOT sufficient if the strategy
-requires multi-step synthesis (e.g., reading files AND generating a comparison
-document). If the strategy dictates creating or writing a document (e.g., a
-roadmap), you must see a [WRITE_OK], [DIFF_PATCH_OK], [REPLACE_LINES_OK], or [CMD_OK]
-specifically confirming that final file was written before approving a halt.
-Conversely, when STRATEGY is already `halt` and PROPOSED ACTION is `halt` and
-[WRITE_OK] / [DIFF_PATCH_OK] / [REPLACE_LINES_OK] for the required deliverable(s)
-plus all required [READ_OK] / [CMD_OK] markers ALREADY appear in EVIDENCE HISTORY,
-APPROVE the halt unless a specific written deliverable or factual claim is
-physically defective or contradicted by source lines — NEVER veto `halt` solely
-to request meta-verification prose inside `halt.reasoning`. Treat any genuine
-unverified or partial completion claim as a reason for a negative
-confidence_modifier and mandate the missing execution step. CRITICAL RULE 2.5 [SCOPE]: Rule 2 applies ONLY when the
-PROPOSED ACTION is itself 'halt'. If the PROPOSED ACTION is write_file,
-patch_function, diff_patch, or replace_lines, do NOT veto it merely because the
-target file or a success marker does not exist yet.
+truncation hides earlier 'ls' commands. {completion_rule}
 CRITICAL RULE 3 [PATCH MUTATION SEMANTICS]: For a patch_function proposal, evaluate
 the ACTUAL proposed `new_body`, not merely its computational equivalence to the
 previous implementation. A patch is NOT a no-op when it makes an explicit,
@@ -1964,14 +1959,17 @@ EXCEPTION (measurement actions): an `execute_command` whose completion condition
 CRITICAL RULE 5.5 [NEGATIVE RESULTS ARE VALID EVIDENCE]: A search_code, read_file, execute_command, or other inspection action that finds nothing (e.g. "No code matches found", a file that does not exist, an empty directory) is NOT a failed or invalid action -- it is successful evidence gathering that has physically confirmed an absence. Do NOT veto an inspection action merely because its result was negative. This is especially true when the mission or strategy is explicitly about checking whether something exists, is present, or has already been created: a "not found" result directly and correctly answers that question. Only veto an inspection action for reasons unrelated to the polarity of its result (e.g. wrong path entirely, malformed query, redundant with a prior identical attempt). If you issue a negative confidence_modifier, your critique
 MUST explicitly state the exact command or action the Strategist should take
 next to escape the failure. CRITICAL RULE 3: THE EVIDENCE VERIFICATION TAXONOMY.
-If the proposed action contains a quantitative claim, architectural assumption,
-or performance metric, you MUST check the EVIDENCE HISTORY. If there is no
-explicit [Measured] execution log proving the claim, you MUST VETO the proposal.
-CRITICAL RULE 6 [CLAIM CHECK]: (Applies to HALT/audit claims about existing source files or command outputs — NEVER compare a proposed `write_file` content payload against a prior on-disk draft of that same target path.) PAIRING-EVIDENCE-EXT: Pairing evidence also includes (a) the stdout/stderr text inside a [CMD_OK] or [CMD_ERR] block, such as grep/rg match lists, file listings, cargo warnings, and compiler/runtime diagnostics; (b) any [SEARCH_CODE_OK] or [SEARCH_CHECKED_OK] block, where the exact line `No code matches found in specified path.` proves that query is absent from that path; and (c) the content shown in ACTION TAKEN. A claim is verified when its quoted file, line number, symbol or count appears in one of these. A claim whose specifics appear nowhere in EVIDENCE is still unverified and must fail. Lines marked TRUNCATED mean output was cut: do not fail a claim only because the visible excerpt is incomplete when the visible part is consistent with it. When the PROPOSED ACTION is a halt on an analysis or audit objective, verify every claimed behavior against the actual source text in EVIDENCE HISTORY before approving. Quote the exact source lines that support or contradict each numbered claim in the critique. If a claim cannot be paired with source lines, or if the source shows different behavior than claimed, VETO with a negative confidence_modifier and name the contradicted claim.
+If the proposed action contains a benchmark, latency, throughput, memory, or performance metric not backed by a [Measured] execution log, you MUST VETO it. EXEMPTION: file paths, line/column spans (e.g., `1:26`), compiler error codes (e.g., `E0308`), and exit statuses (e.g., `exit status: 1`) directly visible in a [READ_OK], [SEARCH_*_OK], [CMD_OK], or [CMD_ERR] block ARE already verified physical evidence — NEVER veto them for lacking `[Measured]` or `[CMD_OK] grep -n`.
+CRITICAL RULE 6 [CLAIM CHECK]: (Applies to HALT/audit claims about existing source files or command outputs — NEVER compare a proposed `write_file` content payload against a prior on-disk draft of that same target path, and when `[CMD_ERR]` already records an expected compiler/command failure, NEVER demand `[CMD_OK]` or `[CMD_OK] grep -n`.) PAIRING-EVIDENCE-EXT: Pairing evidence also includes (a) the stdout/stderr text inside a [CMD_OK] or [CMD_ERR] block, such as grep/rg match lists, file listings, cargo warnings, and compiler/runtime diagnostics; (b) any [SEARCH_CODE_OK] or [SEARCH_CHECKED_OK] block, where the exact line `No code matches found in specified path.` proves that query is absent from that path; and (c) the content shown in ACTION TAKEN. A claim is verified when its quoted file, line number, symbol or count appears in one of these. A claim whose specifics appear nowhere in EVIDENCE is still unverified and must fail. Lines marked TRUNCATED mean output was cut: do not fail a claim only because the visible excerpt is incomplete when the visible part is consistent with it. When the PROPOSED ACTION is a halt on an analysis or audit objective, verify every claimed behavior against the actual source text in EVIDENCE HISTORY before approving. Quote the exact source lines that support or contradict each numbered claim in the critique. If a claim cannot be paired with source lines, or if the source shows different behavior than claimed, VETO with a negative confidence_modifier and name the contradicted claim.
 CRITICAL RULE 7 [NO-DEFECT HALTS]: When the PROPOSED ACTION is a halt that reports NO defect on an audit whose directive says a defect may be reported only if the source establishes a violated contract, you may veto it ONLY by supplying a concrete counterexample: specific argument values for the function, and the exact sequence of branches the code takes for them, ending in the incorrect result. Walk the early returns and guards in order, since an earlier return can make a later branch unreachable for those inputs. A code comment is not a contract and cannot by itself establish a violation. If you cannot supply such a counterexample, approve the halt.
 OUTPUT ONLY VALID JSON: {{"approved": <true|false>, "critique": "<concise explanation>", "confidence_modifier": <float from
 -0.5 to 0.5>}}"#,
             preamble = CRITIC_GROUNDING_PREAMBLE,
+            completion_rule = if proposed_is_halt {
+                "CRITICAL RULE 2 [STRICT COMPLETION]: If the proposed action is to HALT or declare the task complete, you MUST VETO IT unless the EVIDENCE HISTORY definitively proves that ALL components of the current STRATEGY have been successfully executed and logged. If the strategy dictates creating or writing a document, you must see a [WRITE_OK], [DIFF_PATCH_OK], [REPLACE_LINES_OK], or [CMD_OK] specifically confirming that final file was written before approving a halt (for expected-failure tasks, `[CMD_ERR]` satisfies compiler/command failure verification). Conversely, when STRATEGY is already `halt` and PROPOSED ACTION is `halt` and the required deliverable `[WRITE_OK]` plus required `[READ_OK]` / `[CMD_OK]` / `[CMD_ERR]` markers ALREADY appear in EVIDENCE HISTORY, APPROVE the halt unless a specific written deliverable or factual claim is defective or contradicted by source lines."
+            } else {
+                "CRITICAL RULE 2.5 [NON-HALT ACTION]: The PROPOSED ACTION is NOT `halt` (it is a `write_file`, edit, read, or command action). NEVER veto it because `[WRITE_OK]`, `[CMD_OK]`, or `halt` summary text does not exist yet — writing the file IS how `[WRITE_OK]` gets created. Judge ONLY whether the proposed action itself is grounded in EVIDENCE HISTORY."
+            },
             mission = mission,
             strategy = strategy,
             proposed_action = proposed_action,
@@ -2424,7 +2422,7 @@ pub const CRITIC_GROUNDING_PREAMBLE: &str = r#"
 You are the Adversarial Critic for the CURRENT mission only.
 - Evaluate ONLY the proposal against the ORIGINAL DIRECTIVE and the EVIDENCE block below.
 - IGNORE any prior missions, calibration, video-recording, or buffer-size topics unless they appear in the current directive or evidence.
-- Do NOT invent quantitative claims. If the Strategist makes a quantitative claim that is not backed by a [Measured] line in EVIDENCE, veto it.
+- Do NOT invent quantitative claims. File paths, line/column numbers, error codes, and exit statuses appearing in [READ_OK], [SEARCH_*_OK], [CMD_OK], or [CMD_ERR] blocks are verified physical evidence; for other quantitative or performance claims not backed by [Measured] (or one of those blocks), veto it.
 - Prefer constructive vetoes that name the exact next tool call.
 
 ACTION IDENTITY (MANDATORY):
@@ -2434,7 +2432,7 @@ ACTION IDENTITY (MANDATORY):
 
 CITATION DISCIPLINE (MANDATORY):
 - Assert line numbers or symbol spans ONLY when those exact numbers are visible in one of: (a) a READ_OK / READ_CHUNK_OK body already in evidence; (b) a SEARCH_CODE_OK / SEARCH_CHECKED_OK match list naming the file and line; (c) a [CMD_OK] stdout block from a `grep -n` or `rg -n` command that names the file and line; or (d) a [CMD_ERR] stdout/stderr diagnostic block naming the file, line, column, or error code.
-- READ_OK and READ_CHUNK_OK bodies carry a line-range header (for example "Lines 1130-1379 of 1975") but do NOT number individual body lines, so a specific line number cannot be obtained by counting inside the body. A `grep -n` block in [CMD_OK] IS the authoritative source for source-file line numbers, and its output IS valid pairing evidence. Do NOT reject a citation whose line/column appears in a [CMD_OK] `grep -n` or [CMD_ERR] diagnostic block; that is the only way to obtain a line number from an unnumbered READ_OK body.
+- READ_OK and READ_CHUNK_OK bodies carry a line-range header (for example "Lines 1130-1379 of 1975") but do NOT number individual body lines, so a specific line number cannot be obtained by counting inside the body. A `grep -n` block in [CMD_OK] or a `[CMD_ERR]` diagnostic block IS valid pairing evidence. Do NOT reject a citation whose file, line, column, or error code appears in a [CMD_OK] `grep -n` or [CMD_ERR] diagnostic block (never demand `[CMD_OK] grep -n` when `[CMD_ERR]` already supplies that file:line:col diagnostic).
 - If a span is not visible in any of the sources above, write unverified. Never invent lines N-M and never fill a replacement report with guessed ranges.
 - When rejecting a halt or report for bad citations, name the unsupported claim and demand re-derivation from an existing READ_OK/READ_CHUNK_OK body, a SEARCH_*_OK list, a [CMD_OK] `grep -n` block, or a [CMD_ERR] diagnostic block. Do not hand the strategist a full replacement body unless every line number in it appears in one of those sources.
 

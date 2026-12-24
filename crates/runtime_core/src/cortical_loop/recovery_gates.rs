@@ -1094,7 +1094,7 @@ pub(crate) fn auto_halt_report_gate_pass(evidence: &str) -> String {
     // 2. Harvest search outcomes & command observations.
     let ev: Vec<&str> = evidence.lines().collect();
     let mut searches: Vec<String> = Vec::new();
-    let mut commands: Vec<String> = Vec::new();
+    let mut commands: Vec<(String, String)> = Vec::new();
     for (i, line) in ev.iter().enumerate() {
         let t = line.trim_start();
         if t.starts_with("[SEARCH_CODE_OK]") {
@@ -1109,8 +1109,31 @@ pub(crate) fn auto_halt_report_gate_pass(evidence: &str) -> String {
             }
         } else if let Some(rest) = t.strip_prefix("[CMD_OK]") {
             let cmd = rest.trim().chars().take(110).collect::<String>();
-            if !cmd.is_empty() && !commands.contains(&cmd) {
-                commands.push(cmd);
+            if !cmd.is_empty() && !commands.iter().any(|(c, _)| c == &cmd) {
+                let mut in_stdout = false;
+                let mut out_lines: Vec<String> = Vec::new();
+                for nxt in ev.iter().skip(i + 1) {
+                    let nt = nxt.trim_start();
+                    if is_evidence_boundary(nt) && !nt.starts_with("[CMD_HASH]") {
+                        break;
+                    }
+                    if nt.starts_with("STDERR:") {
+                        break;
+                    }
+                    if nt == "STDOUT:" {
+                        in_stdout = true;
+                        continue;
+                    }
+                    if in_stdout && !nxt.trim().is_empty() {
+                        out_lines.push(format!("    {}", nxt.trim_end()));
+                    }
+                }
+                let tail_start = out_lines.len().saturating_sub(10);
+                let mut out = out_lines[tail_start..].join("\n");
+                if out.chars().count() > 600 {
+                    out = out.chars().rev().take(600).collect::<Vec<_>>().into_iter().rev().collect();
+                }
+                commands.push((cmd, out));
             }
         }
     }
@@ -1173,8 +1196,12 @@ pub(crate) fn auto_halt_report_gate_pass(evidence: &str) -> String {
 
     if !commands.is_empty() {
         r.push_str("### 4. Recorded Command Checks\n\n");
-        for (idx, cmd) in commands.iter().take(6).enumerate() {
-            r.push_str(&format!("- Step {}: executed `{}` with verified output.\n", idx + 1, cmd));
+        for (idx, (cmd, out)) in commands.iter().take(6).enumerate() {
+            if out.is_empty() {
+                r.push_str(&format!("- Step {}: executed `{}` with verified output.\n", idx + 1, cmd));
+            } else {
+                r.push_str(&format!("- Step {}: executed `{}` — output:\n{}\n", idx + 1, cmd, out));
+            }
         }
         r.push('\n');
     }

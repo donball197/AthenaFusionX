@@ -473,14 +473,14 @@ mod literal_newline_tests {
     }
 }
 
-/// For "report the exit code" missions the result is the answer: print it and
-/// exit 0 if the command ran. 126/127 (never ran) still fail.
+/// For "report the exit code" missions, echo the observed exit status while
+/// preserving the real exit code so failures are never masked as [CMD_OK].
 pub(crate) fn wrap_for_exit_report(objective: &str, cmd: &str) -> String {
     let asks = objective.to_ascii_lowercase().contains("report the exit code");
     if !asks || cmd.contains("$?") || cmd.contains("<<") || cmd.contains('\n') {
         return cmd.to_string();
     }
-    format!("{cmd}; c=$?; echo exit=$c; test $c -ne 126 -a $c -ne 127")
+    format!("{cmd}; c=$?; echo exit=$c; exit $c")
 }
 
 #[cfg(test)]
@@ -492,6 +492,7 @@ mod exit_report_tests {
         assert_eq!(wrap("Run x", "python3 t.py"), "python3 t.py");
         let w = wrap("Run x and report the exit code.", "python3 t.py");
         assert!(w.starts_with("python3 t.py; c=$?; echo exit=$c"));
+        assert!(w.ends_with("; exit $c"));
         assert_eq!(wrap("report the exit code", &w), w);
     }
 }

@@ -60,6 +60,14 @@ impl CorticalLoop {
                     prioritized.push('\n');
                 }
             }
+            let extra_sources = if is_python_test_file(path) {
+                collect_inherited_py_sources(&session.local_evidence, mission, path, &prioritized)
+            } else {
+                String::new()
+            };
+            if !extra_sources.is_empty() {
+                prioritized.push_str(&extra_sources);
+            }
             if prioritized.trim().is_empty() {
                 session.local_evidence.chars().take(120_000).collect()
             } else if prioritized.chars().count() <= 130_000 {
@@ -95,8 +103,9 @@ impl CorticalLoop {
             }
             found
         };
+        let mission_scope = mission.split("\nLINEAGE CONTEXT:").next().unwrap_or(mission);
         let direct_py_run = {
-            let ol = session.contract.objective.to_ascii_lowercase();
+            let ol = mission_scope.to_ascii_lowercase();
             ol.contains("python3 ") && !ol.contains("pytest")
         };
         let test_quality_rules = if is_python_test_file(path) && direct_py_run {
@@ -172,7 +181,6 @@ impl CorticalLoop {
         let is_py_test = is_python_test_file(path);
         let max_attempts = if is_py_test { 6usize } else { 3usize };
         let mut target_min_tests = extract_min_test_target(first_defects);
-        let mission_scope = mission.split("\nLINEAGE CONTEXT:").next().unwrap_or(mission);
         let mut best_py: Option<String> = None;
         let mut best_py_count: usize = 0;
         let mut cascade_idx = 0usize;
@@ -651,5 +659,86 @@ impl CorticalLoop {
             );
         }
         None
+    }
+}
+
+fn collect_inherited_py_sources(
+    local_evidence: &str,
+    mission: &str,
+    target_path: &str,
+    existing_evidence: &str,
+) -> String {
+    let mut candidates: Vec<String> = Vec::new();
+    let mut push_candidate = |raw: &str| {
+        let clean = raw
+            .trim()
+            .trim_matches(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '.' | '/' | '_' | '-'));
+        if clean.ends_with(".py")
+            && clean != target_path
+            && !target_path.ends_with(clean)
+            && !candidates.iter().any(|c| c == clean)
+        {
+            candidates.push(clean.to_string());
+        }
+    };
+
+    let stripped = strip_read_bodies_for_markers(local_evidence);
+    for line in stripped.lines() {
+        let t = line.trim_start();
+        for prefix in [
+            crate::evidence_markers::tag::WRITE_OK,
+            "[WRITE_ACCEPTED]",
+            crate::evidence_markers::tag::DIFF_PATCH_OK,
+            crate::evidence_markers::tag::PATCH_FUNCTION_OK,
+            crate::evidence_markers::tag::REPLACE_LINES_OK,
+        ] {
+            if let Some(rest) = t.strip_prefix(prefix) {
+                push_candidate(rest);
+            }
+        }
+    }
+    for tok in mission.split("\nLINEAGE CONTEXT:").next().unwrap_or(mission).split_whitespace() {
+        push_candidate(tok);
+    }
+
+    let mut out = String::new();
+    let mut total = 0usize;
+    for cand in candidates.into_iter().take(4) {
+        if existing_evidence.contains(&format!("[READ_OK] {cand}"))
+            || existing_evidence.contains(&format!("[READ_CHUNK_OK] {cand}"))
+        {
+            continue;
+        }
+        if !std::path::Path::new(&cand).is_file() {
+            continue;
+        }
+        if let Ok(src) = std::fs::read_to_string(&cand) {
+            let chunk: String = src.chars().take(16_000).collect();
+            if total + chunk.len() > 32_000 {
+                break;
+            }
+            total += chunk.len();
+            out.push_str(&format!("\n[WORKSPACE_SOURCE] {cand}\n{chunk}\n"));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod codegen_inherited_source_tests {
+    use super::collect_inherited_py_sources;
+
+    #[test]
+    fn collects_inherited_write_ok_python_source() {
+        let dir = std::env::temp_dir().join("nexus_codegen_src_test");
+        let _ = std::fs::create_dir_all(&dir);
+        let impl_p = dir.join("slugify_sample.py");
+        let test_p = dir.join("test_slugify_sample.py");
+        std::fs::write(&impl_p, "def slugify(s: str) -> str:\n    return s.lower()\n").unwrap();
+        let ev = format!("[WRITE_OK] {}\n", impl_p.display());
+        let out = collect_inherited_py_sources(&ev, "Create tests", &test_p.to_string_lossy(), "");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(out.contains("[WORKSPACE_SOURCE]"));
+        assert!(out.contains("def slugify(s: str) -> str:"));
     }
 }
