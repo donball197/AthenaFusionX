@@ -446,22 +446,22 @@ pub fn strip_read_bodies_for_markers(evidence: &str) -> String {
     for line in evidence.lines() {
         let t = line.trim_start();
         if in_read_body {
-            if t.starts_with("[PROPOSITION]")
-                || t.starts_with("[CONTENT TRUNCATED")
+            if t.starts_with(crate::evidence_markers::tag::PROPOSITION)
+                || t.starts_with(crate::evidence_markers::tag::CONTENT_TRUNCATED_PREFIX)
                 || t.starts_with(crate::evidence_markers::tag::READ_OK)
                 || t.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
                 || t.starts_with(crate::evidence_markers::tag::WRITE_OK)
                 || t.starts_with(crate::evidence_markers::tag::WRITE_NOOP)
-                || t.starts_with("[WRITE_ACCEPTED]")
+                || t.starts_with(crate::evidence_markers::tag::WRITE_ACCEPTED)
                 || t.starts_with(crate::evidence_markers::tag::DIFF_PATCH_OK)
                 || t.starts_with(crate::evidence_markers::tag::REPLACE_LINES_OK)
                 || t.starts_with(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
                 || t.starts_with(crate::evidence_markers::tag::CMD_OK)
                 || t.starts_with(crate::evidence_markers::tag::HALT)
-                || t.starts_with("[HALT_REJECTED")
-                || t.starts_with("[DAG LINEAGE")
-                || t.starts_with("[AUTO_VERIFY_READ]")
-                || t.starts_with("[NODE PHASE]")
+                || t.starts_with(crate::evidence_markers::tag::HALT_REJECTED_PREFIX)
+                || t.starts_with(crate::evidence_markers::tag::DAG_LINEAGE_PREFIX)
+                || t.starts_with(crate::evidence_markers::tag::AUTO_VERIFY_READ)
+                || t.starts_with(crate::evidence_markers::tag::NODE_PHASE)
             {
                 in_read_body = false;
             } else {
@@ -1391,9 +1391,13 @@ mod tests {
 
     #[test]
     fn migrated_files_contain_no_consumer_marker_literals() {
-        let migrated_clean: [&str; 0] = [
-            // Add each file once all its marker string consumers are migrated:
-            // "src/cortical_loop/recovery_gates.rs",
+        let migrated_clean: [&str; 6] = [
+            "src/cortical_loop/recovery_gates.rs",
+            "src/cortical/source_ref.rs",
+            "src/cortical_loop/strategize.rs",
+            "src/cortical_loop/strategize_boundary.rs",
+            "src/cortical_loop/strategize_codegen.rs",
+            "src/cortical/critic_filter.rs",
         ];
         let patterns =
             ["starts_with(\"[", "strip_prefix(\"[", "contains(\"[", "find(\"[", "rfind(\"["];

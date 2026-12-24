@@ -526,23 +526,21 @@ fn read_bodies_for_sources(evidence: &str) -> Vec<(String, String)> {
             }
             continue;
         }
-        if let Some(rest) = ts.strip_prefix("[READ_CHUNK_OK] File: ") {
-            if let Some(p) = cur_path.take() {
-                blocks.push((p, std::mem::take(&mut cur_body)));
+        if let Some(p) = crate::evidence_markers::parse_read_chunk_path(ts) {
+            if let Some(prev) = cur_path.take() {
+                blocks.push((prev, std::mem::take(&mut cur_body)));
             }
-            if let Some(p) = rest.split(" | ").next().map(str::trim).filter(|s| !s.is_empty()) {
-                cur_path = Some(p.to_string());
-            }
+            cur_path = Some(p.to_string());
             continue;
         }
         if cur_path.is_some()
             && (ts.starts_with("=== END FILE ===")
-                || ts.starts_with("[CONTENT TRUNCATED")
+                || ts.starts_with(crate::evidence_markers::tag::CONTENT_TRUNCATED_PREFIX)
                 || ts.starts_with(crate::evidence_markers::tag::WRITE_OK)
                 || ts.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
                 || ts.starts_with(crate::evidence_markers::tag::CMD_OK)
-                || ts.starts_with("[DAG LINEAGE")
-                || ts.starts_with("[NODE PHASE]"))
+                || ts.starts_with(crate::evidence_markers::tag::DAG_LINEAGE_PREFIX)
+                || ts.starts_with(crate::evidence_markers::tag::NODE_PHASE))
         {
             if let Some(p) = cur_path.take() {
                 blocks.push((p, std::mem::take(&mut cur_body)));
@@ -745,15 +743,14 @@ pub(crate) fn source_read_satisfied(evidence: &str, expected: &str) -> bool {
             if crate::evidence_paths::paths_equivalent(rest, expected) {
                 last_read = Some(idx);
             }
-        } else if let Some(rest) = t.strip_prefix("[READ_CHUNK_OK] File: ") {
-            if rest
-                .split(" | ")
-                .next()
-                .is_some_and(|p| crate::evidence_paths::paths_equivalent(p, expected))
-            {
+        } else if let Some(p) = crate::evidence_markers::parse_read_chunk_path(t) {
+            if crate::evidence_paths::paths_equivalent(p, expected) {
                 last_read = Some(idx);
             }
-        } else if let Some(rest) = t.strip_prefix("[ACTION FAILED] path=") {
+        } else if let Some(rest) = t
+            .strip_prefix(crate::evidence_markers::tag::ACTION_FAILED)
+            .and_then(|r| r.strip_prefix(" path="))
+        {
             let path_part = rest.split(" OS rejected action").next().unwrap_or("");
             if crate::evidence_paths::paths_equivalent(path_part, expected)
                 && crate::evidence_paths::is_confirmed_absence(rest)

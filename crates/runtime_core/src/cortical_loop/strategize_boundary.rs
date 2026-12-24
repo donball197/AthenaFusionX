@@ -122,8 +122,12 @@ impl CorticalLoop {
             let veto_recon_ok = !write_phase_ready
                 && !verify_read_locked
                 && (session.local_evidence.contains(crate::evidence_markers::tag::CRITIC_VETO)
-                    || (session.local_evidence.contains("[HALT_REJECTED_REPORT]")
-                        || session.local_evidence.contains("[HALT_REJECTED]")))
+                    || (session
+                        .local_evidence
+                        .contains(crate::evidence_markers::tag::HALT_REJECTED_REPORT)
+                        || session
+                            .local_evidence
+                            .contains(crate::evidence_markers::tag::HALT_REJECTED)))
                 && match first_action {
                     AgentAction::ReadFile { _thought_process: None, .. }
                     | AgentAction::ReadFileChunk { _thought_process: None, .. }
@@ -193,7 +197,9 @@ impl CorticalLoop {
                     || session.local_evidence.contains(crate::evidence_markers::tag::READ_OK)
                     || session.local_evidence.contains(crate::evidence_markers::tag::READ_CHUNK_OK)
                     || session.local_evidence.contains(crate::evidence_markers::tag::CMD_OK)
-                    || session.local_evidence.contains("[PATH_DOES_NOT_EXIST]");
+                    || session
+                        .local_evidence
+                        .contains(crate::evidence_markers::tag::PATH_DOES_NOT_EXIST);
                 let obj = session.contract.objective.to_lowercase();
                 let proposes_command = matches!(first_action, AgentAction::ExecuteCommand { .. });
                 let proposes_read = matches!(

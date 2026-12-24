@@ -39,7 +39,7 @@ impl CorticalLoop {
                     &session.contract.required_artifact_paths,
                 )
                 && crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
-                    .contains("[READ_ONLY_VIOLATION]")
+                    .contains(crate::evidence_markers::tag::READ_ONLY_VIOLATION)
             {
                 self.log(format!(
                     "\x1b[1;31m>> [ANTI-LOOP] Action [{}] was already refused by the read-only gate; vetoing re-proposal.\x1b[0m",
@@ -143,7 +143,7 @@ impl CorticalLoop {
         if filtered_actions.is_empty()
             && !refused_cmds.is_empty()
             && !crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
-                .contains("[REFUSAL_HALT_EMITTED]")
+                .contains(crate::evidence_markers::tag::REFUSAL_HALT_EMITTED)
         {
             let cmds: Vec<String> = refused_cmds.iter().map(|c| c.replace('`', "")).collect();
             let report = format!(
@@ -231,7 +231,7 @@ impl CorticalLoop {
             if stuck_count >= MIRROR_DELEGATION_TRIGGER
                 && std::env::var("NEXUS_MIRROR_DELEGATION").as_deref() == Ok("1")
                 && !crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
-                    .contains("[MIRROR_DELEGATION_REQUESTED]")
+                    .contains(crate::evidence_markers::tag::MIRROR_DELEGATION_REQUESTED)
             {
                 if let Some(target_art) = session.contract.required_artifact_paths.first() {
                     self.log(format!(
@@ -254,7 +254,7 @@ impl CorticalLoop {
                     );
                 let already_injected =
                     crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
-                        .contains("[STUCK_HALT_INJECTED]");
+                        .contains(crate::evidence_markers::tag::STUCK_HALT_INJECTED);
                 if recon_done
                     && !already_injected
                     && !session.contract.is_mutation_task
@@ -440,8 +440,10 @@ fn is_retryable_absent_write(action: &AgentAction, attempt_count: u32) -> bool {
 fn consecutive_loop_vetoes(evidence: &str) -> usize {
     let mut count = 0usize;
     for l in evidence.lines().rev() {
-        if l.starts_with("[LOOP_VETO] All proposed actions already attempted")
-            || l.starts_with("[LOOP_VETO] Identical ")
+        if l.strip_prefix(crate::evidence_markers::tag::LOOP_VETO).is_some_and(|r| {
+            r.starts_with(" All proposed actions already attempted")
+                || r.starts_with(" Identical ")
+        })
         {
             count += 1;
         } else if l
@@ -590,20 +592,20 @@ fn is_retryable_rejected_halt(
     if !matches!(action, crate::agent_protocol::AgentAction::Halt { .. }) || attempt_count > 3 {
         return false;
     }
-    let Some(rej) = evidence.rfind("[HALT_REJECTED]") else {
+    let Some(rej) = evidence.rfind(crate::evidence_markers::tag::HALT_REJECTED) else {
         return false;
     };
     // Skip the rejection line itself so its text cannot count as new evidence.
     let after = evidence[rej..].split_once('\n').map(|(_, rest)| rest).unwrap_or("");
     [
-        "[CMD_OK]",
-        "[WRITE_OK]",
-        "[READ_OK]",
-        "[READ_CHUNK_OK]",
-        "[READ_FUNCTION_OK]",
-        "[SEARCH_CODE_OK]",
-        "[SEARCH_CHECKED_OK]",
-        "[TEST_OK]",
+        crate::evidence_markers::tag::CMD_OK,
+        crate::evidence_markers::tag::WRITE_OK,
+        crate::evidence_markers::tag::READ_OK,
+        crate::evidence_markers::tag::READ_CHUNK_OK,
+        crate::evidence_markers::tag::READ_FUNCTION_OK,
+        crate::evidence_markers::tag::SEARCH_CODE_OK,
+        crate::evidence_markers::tag::SEARCH_CHECKED_OK,
+        crate::evidence_markers::tag::TEST_OK,
     ]
     .iter()
     .any(|m| after.contains(m))

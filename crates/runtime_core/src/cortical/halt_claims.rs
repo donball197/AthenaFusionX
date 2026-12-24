@@ -1049,11 +1049,12 @@ pub fn report_defects_for_objective(
             "meta-summary claims a report exists without delivering inline findings".to_string(),
         );
     }
-    let has_read_source = corpus.contains("[READ_OK]") || corpus.contains("[READ_CHUNK_OK]");
+    let has_read_source = corpus.contains(crate::evidence_markers::tag::READ_OK)
+        || corpus.contains(crate::evidence_markers::tag::READ_CHUNK_OK);
     if verified_any.is_empty()
         && effective_corpus_len(corpus) > 1000
         && corpus.contains("fn ")
-        && (!corpus.contains("[CMD_ERR]") || has_read_source)
+        && (!corpus.contains(crate::evidence_markers::tag::CMD_ERR) || has_read_source)
     {
         out.push(
             "no verified source identifiers cited in backticks; deliver concrete findings citing symbols from the read evidence (e.g. `fn_name` or `StructName`)"
@@ -1197,18 +1198,23 @@ pub fn read_lines(evidence: &str) -> BTreeMap<usize, String> {
     let mut map: BTreeMap<usize, String> = BTreeMap::new();
     let mut st = St::Idle;
     for line in evidence.lines() {
-        if let Some(rest) = line.strip_prefix("[READ_CHUNK_OK] File:") {
+        if let Some(rest) = line
+            .strip_prefix(crate::evidence_markers::tag::READ_CHUNK_OK)
+            .and_then(|r| r.trim_start().strip_prefix("File:"))
+        {
             st = match parse_lines_header(rest) {
                 Some((s, e)) => St::Expect(s, Some(e)),
                 None => St::Idle,
             };
             continue;
         }
-        if line.starts_with("[READ_OK]") {
+        if line.starts_with(crate::evidence_markers::tag::READ_OK) {
             st = St::Expect(1, None);
             continue;
         }
-        if line.starts_with("[PROPOSITION]") || line.starts_with("[CONTENT TRUNCATED") {
+        if line.starts_with(crate::evidence_markers::tag::PROPOSITION)
+            || line.starts_with(crate::evidence_markers::tag::CONTENT_TRUNCATED_PREFIX)
+        {
             st = St::Idle;
             continue;
         }
@@ -1439,27 +1445,23 @@ fn path_absence_verified_in_evidence(path: &str, evidence: &str) -> (bool, bool)
     let mut i = 0usize;
     while i < ev_lines.len() {
         let t = ev_lines[i].trim_start();
-        if let Some(rest) = t.strip_prefix("[READ_OK]") {
-            if matches_target(rest) {
+        if let Some(p) = crate::evidence_markers::parse_read_path(t) {
+            if matches_target(p) {
                 was_read = true;
             }
-        } else if let Some(rest) = t.strip_prefix("[READ_CHUNK_OK] File:") {
-            if let Some(p) = rest.split(" | ").next() {
-                if matches_target(p) {
-                    was_read = true;
-                }
-            }
-        } else if let Some(rest) = t.strip_prefix("[ACTION FAILED]") {
+        } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::ACTION_FAILED) {
             if crate::evidence_paths::is_confirmed_absence(rest)
                 && (rest.contains(clean) || (!fname.is_empty() && rest.contains(fname)))
             {
                 absence_verified = true;
             }
-        } else if t.starts_with("[SEARCH_CODE_OK]") || t.starts_with("[SEARCH_CHECKED_OK]") {
+        } else if t.starts_with(crate::evidence_markers::tag::SEARCH_CODE_OK)
+            || t.starts_with(crate::evidence_markers::tag::SEARCH_CHECKED_OK)
+        {
             if t.contains(clean) || (!fname.is_empty() && t.contains(fname)) {
                 absence_verified = true;
             }
-        } else if t.starts_with("[CMD_OK]") {
+        } else if t.starts_with(crate::evidence_markers::tag::CMD_OK) {
             let mut j = i + 1;
             let mut block_mentions_target =
                 t.contains(clean) || (!fname.is_empty() && t.contains(fname));

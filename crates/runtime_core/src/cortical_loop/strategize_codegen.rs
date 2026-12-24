@@ -40,7 +40,7 @@ impl CorticalLoop {
                 if ts.starts_with(crate::evidence_markers::tag::READ_OK)
                     || ts.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
                     || ts.starts_with(crate::evidence_markers::tag::SEARCH_CODE_OK)
-                    || ts.starts_with("[CONFORMANCE_FILE_SLICE]")
+                    || ts.starts_with(crate::evidence_markers::tag::CONFORMANCE_FILE_SLICE)
                 {
                     in_keep_block = true;
                 } else if ts.starts_with('[')
@@ -53,7 +53,8 @@ impl CorticalLoop {
                             })
                     })
                 {
-                    in_keep_block = ts.starts_with("[END_CONFORMANCE_FILE_SLICE]");
+                    in_keep_block =
+                        ts.starts_with(crate::evidence_markers::tag::END_CONFORMANCE_FILE_SLICE);
                 }
                 if in_keep_block {
                     prioritized.push_str(line);
@@ -74,7 +75,7 @@ impl CorticalLoop {
                 prioritized
             } else {
                 let tail_slice: String = prioritized
-                    .rfind("[CONFORMANCE_FILE_SLICE]")
+                    .rfind(crate::evidence_markers::tag::CONFORMANCE_FILE_SLICE)
                     .map(|pos| prioritized[pos..].chars().take(20_000).collect())
                     .unwrap_or_default();
                 let head_budget = 130_000usize.saturating_sub(tail_slice.chars().count() + 64);
@@ -496,11 +497,13 @@ impl CorticalLoop {
         }
 
         let stripped_m = strip_read_bodies_for_markers(&session.local_evidence);
-        let last_write = stripped_m.rfind(&format!("[WRITE_OK] {path}")).unwrap_or(0);
+        let last_write = stripped_m
+            .rfind(&format!("{} {path}", crate::evidence_markers::tag::WRITE_OK))
+            .unwrap_or(0);
         let after_write = &stripped_m[last_write..];
         let rej_pos = [
-            after_write.rfind("[HALT_REJECTED]"),
-            after_write.rfind("[HALT_REJECTED_SUMMARY_MISMATCH]"),
+            after_write.rfind(crate::evidence_markers::tag::HALT_REJECTED),
+            after_write.rfind(crate::evidence_markers::tag::HALT_REJECTED_SUMMARY_MISMATCH),
             after_write.rfind(crate::evidence_markers::tag::CRITIC_VETO),
         ]
         .into_iter()
@@ -510,7 +513,7 @@ impl CorticalLoop {
             rej_pos.map(|i| after_write[i..].chars().take(1800).collect::<String>());
         let mut prior_target_bodies: Vec<String> = Vec::new();
         let ev_for_synth = if latest_rejection.is_some() {
-            let hdr = format!("[READ_OK] {path}");
+            let hdr = format!("{} {path}", crate::evidence_markers::tag::READ_OK);
             let mut out = String::with_capacity(session.local_evidence.len());
             let mut rest = session.local_evidence.as_str();
             while let Some(pos) = rest.find(&hdr) {
@@ -522,15 +525,20 @@ impl CorticalLoop {
                 let mut off = 0usize;
                 for line in tail.split_inclusive('\n') {
                     let t = line.trim_start();
-                    let b = t.starts_with("[READ_OK] ")
-                        || t.starts_with("[READ_CHUNK_OK] ")
-                        || t.starts_with(crate::evidence_markers::tag::WRITE_OK)
-                        || t.starts_with("[WRITE_ACCEPTED]")
-                        || t.starts_with("[WRITE_TRUNCATION]")
-                        || t.starts_with("[HALT] ")
-                        || t.starts_with("[HALT_REJECTED")
-                        || t.starts_with("[CRITIC_VETO")
-                        || t.starts_with("[PROPOSITION] ");
+                    let b = crate::evidence_markers::starts_with_any(
+                        t,
+                        &[
+                            crate::evidence_markers::tag::READ_OK,
+                            crate::evidence_markers::tag::READ_CHUNK_OK,
+                            crate::evidence_markers::tag::WRITE_OK,
+                            crate::evidence_markers::tag::WRITE_ACCEPTED,
+                            crate::evidence_markers::tag::WRITE_TRUNCATION,
+                            crate::evidence_markers::tag::HALT,
+                            crate::evidence_markers::tag::HALT_REJECTED_PREFIX,
+                            crate::evidence_markers::tag::CRITIC_VETO,
+                            crate::evidence_markers::tag::PROPOSITION,
+                        ],
+                    );
                     if b {
                         end = off;
                         break;

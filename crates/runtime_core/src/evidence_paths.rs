@@ -208,21 +208,23 @@ pub fn read_path_satisfied(evidence: &str, expected: &str) -> bool {
         if last_mut.is_some_and(|m| idx <= m) {
             return false;
         }
-        if let Some(rest) = line.strip_prefix(crate::evidence_markers::tag::READ_OK) {
-            return paths_equivalent(rest, expected);
+        if let Some(p) = (!line.starts_with(char::is_whitespace))
+            .then(|| crate::evidence_markers::parse_read_path(line))
+            .flatten()
+        {
+            return paths_equivalent(p, expected);
         }
-        if let Some(rest) = line.strip_prefix("[READ_CHUNK_OK] File: ") {
-            return rest
-                .split(" | ")
-                .next()
-                .map(|p| paths_equivalent(p, expected))
-                .unwrap_or(false);
-        }
-        if let Some(rest) = line.strip_prefix("[ACTION FAILED] path=") {
+        if let Some(rest) = line
+            .strip_prefix(crate::evidence_markers::tag::ACTION_FAILED)
+            .and_then(|r| r.strip_prefix(" path="))
+        {
             let pp = rest.split(" OS rejected action").next().unwrap_or("");
             return paths_equivalent(pp, expected) && is_confirmed_absence(rest);
         }
-        if let Some(rest) = line.strip_prefix("[SEARCH_CODE_OK] Path: ") {
+        if let Some(rest) = line
+            .strip_prefix(crate::evidence_markers::tag::SEARCH_CODE_OK)
+            .and_then(|r| r.strip_prefix(" Path: "))
+        {
             return rest
                 .split(" | ")
                 .next()

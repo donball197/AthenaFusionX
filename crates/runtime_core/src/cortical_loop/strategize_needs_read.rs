@@ -27,10 +27,12 @@ pub(super) fn still_needs_read(objective: &str, local_evidence: &str) -> bool {
             })
             .collect();
         if required.is_empty() {
-            !local_evidence.contains("[READ_")
+            !local_evidence
+                .lines()
+                .any(|l| crate::evidence_markers::starts_with_any(l, &crate::evidence_markers::READ_TAGS))
         } else {
             required.iter().any(|path| {
-                !local_evidence.contains(&format!("[READ_OK] {}", path))
+                !crate::evidence_markers::has_read_for_path(local_evidence, path)
                     && !local_evidence.contains(&format!("File: {}", path))
             })
         }

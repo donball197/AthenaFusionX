@@ -138,10 +138,15 @@ impl CorticalLoop {
             let clean_ev = strip_read_bodies_for_markers(&session.local_evidence);
             let errs = clean_ev.lines().filter(|l| {
                 let t = l.trim_start();
-                t.starts_with("[ACTION FAILED]")
-                    || t.starts_with("[CMD_ERR]")
-                    || t.starts_with("[ACTION_GATE_SECURITY_VIOLATION]")
-                    || t.starts_with("[LOOP_VETO]")
+                crate::evidence_markers::starts_with_any(
+                    t,
+                    &[
+                        crate::evidence_markers::tag::ACTION_FAILED,
+                        crate::evidence_markers::tag::CMD_ERR,
+                        crate::evidence_markers::tag::ACTION_GATE_SECURITY_VIOLATION,
+                        crate::evidence_markers::tag::LOOP_VETO,
+                    ],
+                )
             }).count();
             if errs >= 2 {
                 session.local_evidence.push_str(
@@ -398,15 +403,20 @@ impl CorticalLoop {
                 .iter()
                 .rposition(|l| {
                     let t = l.trim_start();
-                    t.starts_with(crate::evidence_markers::tag::WRITE_OK)
-                        || t.starts_with(crate::evidence_markers::tag::REPLACE_LINES_OK)
-                        || t.starts_with(crate::evidence_markers::tag::DIFF_PATCH_OK)
-                        || t.starts_with(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
-                        || t.starts_with(crate::evidence_markers::tag::READ_OK)
-                        || t.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
-                        || t.starts_with(crate::evidence_markers::tag::SEARCH_CODE_OK)
-                        || t.starts_with(crate::evidence_markers::tag::CMD_OK)
-                        || t.starts_with("[CODER_RECOVERY]")
+                    crate::evidence_markers::starts_with_any(
+                        t,
+                        &[
+                            crate::evidence_markers::tag::WRITE_OK,
+                            crate::evidence_markers::tag::REPLACE_LINES_OK,
+                            crate::evidence_markers::tag::DIFF_PATCH_OK,
+                            crate::evidence_markers::tag::PATCH_FUNCTION_OK,
+                            crate::evidence_markers::tag::READ_OK,
+                            crate::evidence_markers::tag::READ_CHUNK_OK,
+                            crate::evidence_markers::tag::SEARCH_CODE_OK,
+                            crate::evidence_markers::tag::CMD_OK,
+                            crate::evidence_markers::tag::CODER_RECOVERY,
+                        ],
+                    )
                 })
                 .unwrap_or(0);
             let since_ok = lines[last_ok..].join("\n");
@@ -668,7 +678,8 @@ impl CorticalLoop {
             .or_else(|| active_strategy.strip_prefix("edit_or_write:"))
             .map(str::trim)
             .filter(|p| !p.is_empty());
-        let src_preview = if !conf_feedback.contains("[CONFORMANCE_FILE_SLICE]") {
+        let src_preview =
+            if !conf_feedback.contains(crate::evidence_markers::tag::CONFORMANCE_FILE_SLICE) {
             edit_tgt
                 .and_then(|tp| std::fs::read_to_string(tp).ok().map(|c| (tp, c)))
                 .map(|(tp, c)| {
@@ -964,7 +975,9 @@ later line fails; batch `diff_patch` or use `patch_function`."
             && !session.compile_remediation.is_active()
             && unwritten_targets.is_empty()
             && !actions.iter().any(|a| matches!(a, AgentAction::Halt { .. }))
-            && !session.local_evidence.contains("[HALT] Deterministic contract is satisfied.")
+            && !session
+                .local_evidence
+                .contains(crate::evidence_markers::tag::HALT_DETERMINISTIC_OK)
             // Auto-halt only when either no rejection has occurred, or
             // fresh [CMD_OK] evidence has accumulated since the last
             // rejection. Mission-level rejection sets [HALT_REJECTED]
@@ -1255,8 +1268,11 @@ mod fallback_decision_tests {
 /// quote marker literals cannot fake a rejection or a write.
 pub(super) fn rejection_without_later_write(evidence: &str) -> bool {
     let st = strip_read_bodies_for_markers(evidence);
-    match st.rfind("[HALT_REJECTED").max(st.rfind("[CRITIC_VETO]")) {
-        Some(pos) => !st[pos..].contains("[WRITE_OK]"),
+    match st
+        .rfind(crate::evidence_markers::tag::HALT_REJECTED_PREFIX)
+        .max(st.rfind(crate::evidence_markers::tag::CRITIC_VETO))
+    {
+        Some(pos) => !st[pos..].contains(crate::evidence_markers::tag::WRITE_OK),
         None => false,
     }
 }
@@ -1346,7 +1362,7 @@ fn unmet_verification_command(
 }
 
 pub(super) fn last_mutation_offset(clean_ev: &str) -> usize {
-    ["[WRITE_OK]", "[WRITE_NOOP]", "[DIFF_PATCH_OK]", "[REPLACE_LINES_OK]", "[PATCH_FUNCTION_OK]"]
+    crate::evidence_markers::WRITE_OR_PATCH_TAGS
         .iter()
         .filter_map(|m| clean_ev.rfind(m))
         .max()
@@ -1436,10 +1452,8 @@ pub(super) fn last_artifact_mutation_offset(evidence: &str, path: &str) -> usize
     let mut pos = 0usize;
     for line in evidence.split_inclusive('\n') {
         let t = line.trim_start();
-        let is_mut = t.starts_with("[WRITE_OK]")
-            || t.starts_with("[DIFF_PATCH_OK]")
-            || t.starts_with("[REPLACE_LINES_OK]")
-            || t.starts_with("[PATCH_FUNCTION_OK]");
+        let is_mut =
+            crate::evidence_markers::starts_with_any(t, &crate::evidence_markers::MUTATION_TAGS);
         if is_mut && line.contains(path) {
             best = pos;
         }
@@ -1450,9 +1464,9 @@ pub(super) fn last_artifact_mutation_offset(evidence: &str, path: &str) -> usize
 
 pub(super) fn has_actionable_cmd_failure(tail: &str) -> bool {
     let pos = tail
-        .rfind("[CMD_ERR]")
+        .rfind(crate::evidence_markers::tag::CMD_ERR)
         .into_iter()
-        .chain(tail.rfind("[ACTION FAILED]"))
+        .chain(tail.rfind(crate::evidence_markers::tag::ACTION_FAILED))
         .max();
     let Some(i) = pos else {
         return false;

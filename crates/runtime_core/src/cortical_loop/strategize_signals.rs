@@ -24,7 +24,7 @@ pub(super) fn auto_verify_path(session: &EpistemicSession) -> Option<String> {
         // read (the earlier READ_OK is now stale).
         let since_write_start = last_artifact_mutation_offset(&session.local_evidence, p);
         let since_write = &session.local_evidence[since_write_start..];
-        !since_write.contains(&format!("[READ_OK] {}", p))
+        !crate::evidence_markers::has_read_ok_for_path(since_write, p)
     })
 }
 
@@ -47,7 +47,7 @@ pub(super) fn read_loop_vetoed_since_edit(session: &EpistemicSession) -> bool {
         .skip(last_edit_or_fail)
         .filter(|l| {
             let t = l.trim_start();
-            t.starts_with("[LOOP_VETO]")
+            t.starts_with(crate::evidence_markers::tag::LOOP_VETO)
                 && (t.contains("read_file_chunk:") || t.contains("read_file:"))
         })
         .count();
@@ -62,7 +62,7 @@ pub(super) fn read_loop_vetoed_since_edit(session: &EpistemicSession) -> bool {
 /// Target of a forced re-read that has not happened yet.
 pub(super) fn stuck_forced_reread_target(session: &EpistemicSession) -> Option<String> {
     let clean = strip_read_bodies_for_markers(&session.local_evidence);
-    clean.rfind("[STUCK_FORCED_REREAD]").and_then(|pos| {
+    clean.rfind(crate::evidence_markers::tag::STUCK_FORCED_REREAD).and_then(|pos| {
         let line = clean[pos..].lines().next().unwrap_or("");
         let target = line
             .split("read_file:")
@@ -71,7 +71,7 @@ pub(super) fn stuck_forced_reread_target(session: &EpistemicSession) -> Option<S
             .map(|s| s.trim_end_matches('.').to_string());
         target.filter(|t| {
             let tail = &clean[pos..];
-            !tail.contains(&format!("[READ_OK] {}", t))
+            !crate::evidence_markers::has_read_ok_for_path(tail, t)
         })
     })
 }

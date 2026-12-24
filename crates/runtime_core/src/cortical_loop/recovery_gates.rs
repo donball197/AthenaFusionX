@@ -11,7 +11,7 @@ pub(crate) use crate::evidence_ledger::strip_read_bodies_for_markers;
 pub(super) fn strategy_violation_count(evidence: &str) -> usize {
     strip_read_bodies_for_markers(evidence)
         .lines()
-        .filter(|l| l.trim_start().starts_with("[STRATEGY_VIOLATION]"))
+        .filter(|l| l.trim_start().starts_with(crate::evidence_markers::tag::STRATEGY_VIOLATION))
         .count()
 }
 
@@ -19,7 +19,10 @@ pub(super) fn artifact_denied_by_policy(evidence: &str, path: &str) -> bool {
     let target = path.trim();
     evidence.lines().any(|l| {
         let t = l.trim_start();
-        if let Some(rest) = t.strip_prefix("[ACTION FAILED] path=") {
+        if let Some(rest) = t
+            .strip_prefix(crate::evidence_markers::tag::ACTION_FAILED)
+            .and_then(|r| r.strip_prefix(" path="))
+        {
             let denied_path = rest.split(" OS rejected action").next().unwrap_or("").trim();
             t.contains("PATH_TRAVERSAL_DENIED")
                 && (denied_path == target
@@ -293,7 +296,7 @@ mod halt_reforce_tests {
 /// mutation-halt branch to defer to the strategist after a thin report.
 pub(super) fn critic_veto_demands_halt(evidence: &str) -> bool {
     let clean = strip_read_bodies_for_markers(evidence);
-    let Some(pos) = clean.rfind("[CRITIC_VETO]") else {
+    let Some(pos) = clean.rfind(crate::evidence_markers::tag::CRITIC_VETO) else {
         return false;
     };
     let tail = clean[pos..].to_ascii_lowercase();
@@ -329,13 +332,13 @@ pub(super) fn rejection_requests_more_evidence(evidence: &str) -> bool {
     let clean = strip_read_bodies_for_markers(evidence);
     let mut last_progress = 0usize;
     for marker in [
-        "[READ_OK]",
-        "[READ_CHUNK_OK]",
-        "[READ_FUNCTION_OK]",
-        "[SEARCH_CODE_OK]",
-        "[SEARCH_CHECKED_OK]",
-        "[CMD_OK]",
-        "[WRITE_OK]",
+        crate::evidence_markers::tag::READ_OK,
+        crate::evidence_markers::tag::READ_CHUNK_OK,
+        crate::evidence_markers::tag::READ_FUNCTION_OK,
+        crate::evidence_markers::tag::SEARCH_CODE_OK,
+        crate::evidence_markers::tag::SEARCH_CHECKED_OK,
+        crate::evidence_markers::tag::CMD_OK,
+        crate::evidence_markers::tag::WRITE_OK,
     ] {
         if let Some(pos) = clean.rfind(marker) {
             last_progress = last_progress.max(pos + marker.len());
@@ -344,7 +347,8 @@ pub(super) fn rejection_requests_more_evidence(evidence: &str) -> bool {
     let tail = &clean[last_progress..];
     let Some(last) = tail.lines().rev().find(|l| {
         let t = l.trim_start();
-        t.starts_with("[HALT_REJECTED") || t.starts_with("[CRITIC_VETO]")
+        t.starts_with(crate::evidence_markers::tag::HALT_REJECTED_PREFIX)
+            || t.starts_with(crate::evidence_markers::tag::CRITIC_VETO)
     }) else {
         return false;
     };
@@ -370,14 +374,14 @@ pub(super) fn should_reforce_halt_after_rejection(evidence: &str, read_only: boo
     }
     let Some(last) = evidence.lines().rev().find(|l| {
         let t = l.trim_start();
-        t.starts_with("[HALT_REJECTED_REPORT]")
-            || t.starts_with("[HALT_REJECTED_SYMBOLS]")
-            || t.starts_with("[HALT_REJECTED]")
+        t.starts_with(crate::evidence_markers::tag::HALT_REJECTED_REPORT)
+            || t.starts_with(crate::evidence_markers::tag::HALT_REJECTED_SYMBOLS)
+            || t.starts_with(crate::evidence_markers::tag::HALT_REJECTED)
     }) else {
         return false;
     };
     let t = last.trim_start();
-    if t.starts_with("[HALT_REJECTED]") {
+    if t.starts_with(crate::evidence_markers::tag::HALT_REJECTED) {
         return read_only && !t.to_ascii_lowercase().contains("missing search");
     }
     t.contains("cited at lines")
@@ -414,18 +418,24 @@ pub(super) fn halt_rejection_count(evidence: &str) -> usize {
     let mut saw_evidence_since = false;
     for line in clean.lines() {
         let t = line.trim_start();
-        if t.starts_with("[READ_OK]")
-            || t.starts_with("[READ_CHUNK_OK]")
-            || t.starts_with("[SEARCH_CODE_OK]")
-            || t.starts_with("[CMD_OK]")
-            || t.starts_with("[WRITE_OK]")
-            || t.starts_with("[PATCH_FUNCTION_OK]")
-        {
+        if crate::evidence_markers::starts_with_any(
+            t,
+            &[
+                crate::evidence_markers::tag::READ_OK,
+                crate::evidence_markers::tag::READ_CHUNK_OK,
+                crate::evidence_markers::tag::SEARCH_CODE_OK,
+                crate::evidence_markers::tag::CMD_OK,
+                crate::evidence_markers::tag::WRITE_OK,
+                crate::evidence_markers::tag::PATCH_FUNCTION_OK,
+            ],
+        ) {
             saw_evidence_since = true;
             count = 0;
-        } else if t.starts_with("[HALT_REJECTED") && !saw_evidence_since {
+        } else if t.starts_with(crate::evidence_markers::tag::HALT_REJECTED_PREFIX)
+            && !saw_evidence_since
+        {
             count += 1;
-        } else if t.starts_with("[HALT_REJECTED") {
+        } else if t.starts_with(crate::evidence_markers::tag::HALT_REJECTED_PREFIX) {
             // New evidence arrived since last rejection; reset
             count = 1;
             saw_evidence_since = false;
@@ -439,7 +449,7 @@ pub(super) fn halt_rejected_since_last_evidence(evidence: &str) -> bool {
     let mut last_ok: Option<usize> = None;
     for (i, l) in evidence.lines().enumerate() {
         let t = l.trim_start();
-        if t.starts_with("[HALT_REJECTED") {
+        if t.starts_with(crate::evidence_markers::tag::HALT_REJECTED_PREFIX) {
             last_reject = Some(i);
         } else if t
             .strip_prefix('[')
@@ -468,20 +478,22 @@ pub(super) fn halt_rejected_since_last_write(evidence: &str) -> bool {
     let mut read_ok_lines: Vec<(usize, String)> = Vec::new();
     for (i, l) in cleaned.lines().enumerate() {
         let t = l.trim_start();
-        if t.starts_with("[HALT_REJECTED") || t.starts_with("[CRITIC_VETO") {
-            last_reject = Some(i);
-        } else if t.starts_with("[WRITE_OK]")
-            || t.starts_with("[PATCH_FUNCTION_OK]")
-            || t.starts_with("[DIFF_PATCH_OK]")
-            || t.starts_with("[REPLACE_LINES_OK]")
+        if t.starts_with(crate::evidence_markers::tag::HALT_REJECTED_PREFIX)
+            || t.starts_with(crate::evidence_markers::tag::CRITIC_VETO)
         {
+            last_reject = Some(i);
+        } else if crate::evidence_markers::starts_with_any(
+            t,
+            &crate::evidence_markers::MUTATION_TAGS,
+        ) {
             last_write = Some(i);
-        } else if let Some(rest) = t.strip_prefix("[VERIFY_READ_PENDING]") {
+        } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::VERIFY_READ_PENDING)
+        {
             let path = rest.trim().to_string();
             if !path.is_empty() {
                 pending_verifies.push((i, path));
             }
-        } else if let Some(rest) = t.strip_prefix("[READ_OK]") {
+        } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::READ_OK) {
             let path = rest.trim().to_string();
             if !path.is_empty() {
                 read_ok_lines.push((i, path));
@@ -733,11 +745,8 @@ pub fn auto_halt_report_aggregated(evidence: &str) -> String {
     // Gate: only extract symbols when source-level reads or searches occurred.
     // Command-only evidence ([CMD_OK]) must not emit "Key symbols" —
     // matches report_with_no_read_evidence_has_no_symbols.
-    let has_source_evidence = evidence.contains("[READ_OK]")
-        || evidence.contains("[READ_CHUNK_OK]")
-        || evidence.contains("[READ_FUNCTION_OK]")
-        || evidence.contains("[SEARCH_CODE_OK]")
-        || evidence.contains("[SEARCH_MEMORY_OK]");
+    let has_source_evidence =
+        crate::evidence_markers::SOURCE_RECON_TAGS.iter().any(|m| evidence.contains(m));
 
     // ---- 2. Collect candidate identifiers (byte-level, no regex)
     let mut candidates: Vec<String> = Vec::new();
@@ -874,15 +883,16 @@ No claims are made about unread ranges or files outside the acquired corpus.\n",
             capture_search_body = 0;
             continue;
         }
-        if let Some(rest) =
-            t.strip_prefix("[SEARCH_CODE_OK]").or_else(|| t.strip_prefix("[SEARCH_MEMORY_OK]"))
+        if let Some(rest) = t
+            .strip_prefix(crate::evidence_markers::tag::SEARCH_CODE_OK)
+            .or_else(|| t.strip_prefix(crate::evidence_markers::tag::SEARCH_MEMORY_OK))
         {
             let rest = rest.trim();
             if !rest.is_empty() {
                 search_findings.push(rest.to_string());
             }
             capture_search_body = 2;
-        } else if let Some(rest) = t.strip_prefix("[PROPOSITION]") {
+        } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::PROPOSITION) {
             capture_search_body = 0;
             let rest = rest.trim();
             if !rest.is_empty() {
@@ -950,23 +960,23 @@ fn is_ident_byte(b: u8) -> bool {
 pub(crate) fn auto_halt_report_gate_pass(evidence: &str) -> String {
     fn is_evidence_boundary(t: &str) -> bool {
         if [
-            "[READ_OK]",
-            "[READ_CHUNK_OK]",
-            "[READ_FUNCTION_OK]",
-            "[CMD_OK]",
-            "[CMD_ERROR]",
-            "[SEARCH_CODE_OK]",
-            "[SEARCH_CHECKED_OK]",
-            "[WRITE_OK]",
-            "[WRITE_NOOP]",
-            "[WRITE_ACCEPTED]",
-            "[WRITE_CONFORMANCE_",
-            "[PROPOSITION]",
-            "[CRITIC_VETO]",
-            "[HALT_REJECTED",
-            "[AUTO_HALT_REJECT]",
-            "[COVERAGE",
-            "[PARSE_FAULT]",
+            crate::evidence_markers::tag::READ_OK,
+            crate::evidence_markers::tag::READ_CHUNK_OK,
+            crate::evidence_markers::tag::READ_FUNCTION_OK,
+            crate::evidence_markers::tag::CMD_OK,
+            crate::evidence_markers::tag::CMD_ERR,
+            crate::evidence_markers::tag::SEARCH_CODE_OK,
+            crate::evidence_markers::tag::SEARCH_CHECKED_OK,
+            crate::evidence_markers::tag::WRITE_OK,
+            crate::evidence_markers::tag::WRITE_NOOP,
+            crate::evidence_markers::tag::WRITE_ACCEPTED,
+            crate::evidence_markers::tag::WRITE_CONFORMANCE_PREFIX,
+            crate::evidence_markers::tag::PROPOSITION,
+            crate::evidence_markers::tag::CRITIC_VETO,
+            crate::evidence_markers::tag::HALT_REJECTED_PREFIX,
+            crate::evidence_markers::tag::AUTO_HALT_REJECT,
+            crate::evidence_markers::tag::COVERAGE_PREFIX,
+            crate::evidence_markers::tag::PARSE_FAULT,
         ]
         .iter()
         .any(|m| t.starts_with(m))
@@ -1012,7 +1022,7 @@ pub(crate) fn auto_halt_report_gate_pass(evidence: &str) -> String {
 
     for line in evidence.lines() {
         let t = line.trim_start();
-        if let Some(rest) = t.strip_prefix("[READ_OK]") {
+        if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::READ_OK) {
             in_body = false;
             let p = rest.trim().to_string();
             if !p.is_empty() {
@@ -1023,7 +1033,7 @@ pub(crate) fn auto_halt_report_gate_pass(evidence: &str) -> String {
             }
             continue;
         }
-        if let Some(rest) = t.strip_prefix("[READ_CHUNK_OK]") {
+        if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::READ_CHUNK_OK) {
             in_body = false;
             let p = rest
                 .trim()
@@ -1097,8 +1107,8 @@ pub(crate) fn auto_halt_report_gate_pass(evidence: &str) -> String {
     let mut commands: Vec<(String, String)> = Vec::new();
     for (i, line) in ev.iter().enumerate() {
         let t = line.trim_start();
-        if t.starts_with("[SEARCH_CODE_OK]") {
-            let label = t.trim_start_matches("[SEARCH_CODE_OK]").trim();
+        if t.starts_with(crate::evidence_markers::tag::SEARCH_CODE_OK) {
+            let label = t.trim_start_matches(crate::evidence_markers::tag::SEARCH_CODE_OK).trim();
             let detail = ev
                 .get(i + 1)
                 .map(|l| l.trim().chars().take(100).collect::<String>())
@@ -1107,14 +1117,16 @@ pub(crate) fn auto_halt_report_gate_pass(evidence: &str) -> String {
             if !searches.contains(&entry) {
                 searches.push(entry);
             }
-        } else if let Some(rest) = t.strip_prefix("[CMD_OK]") {
+        } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::CMD_OK) {
             let cmd = rest.trim().chars().take(110).collect::<String>();
             if !cmd.is_empty() && !commands.iter().any(|(c, _)| c == &cmd) {
                 let mut in_stdout = false;
                 let mut out_lines: Vec<String> = Vec::new();
                 for nxt in ev.iter().skip(i + 1) {
                     let nt = nxt.trim_start();
-                    if is_evidence_boundary(nt) && !nt.starts_with("[CMD_HASH]") {
+                    if is_evidence_boundary(nt)
+                        && !nt.starts_with(crate::evidence_markers::tag::CMD_HASH)
+                    {
                         break;
                     }
                     if nt.starts_with("STDERR:") {
@@ -1251,7 +1263,7 @@ fn auto_halt_report(evidence: &str) -> String {
                 failures.push(f);
             }
         }
-        if t.starts_with("[CMD_OK] Command:") {
+        if crate::evidence_markers::parse_cmd_ok_command(t).is_some() {
             if let Some(b) = cur.take() {
                 blocks.push(b);
             }
@@ -1260,7 +1272,7 @@ fn auto_halt_report(evidence: &str) -> String {
         } else if let Some(b) = cur.as_mut() {
             if let Some(s) = t.strip_prefix("Status:") {
                 b.0 = s.trim().to_string();
-            } else if let Some(h) = t.strip_prefix("[CMD_HASH]") {
+            } else if let Some(h) = t.strip_prefix(crate::evidence_markers::tag::CMD_HASH) {
                 b.1 = h.trim().to_string();
             } else if t == "STDOUT:" || t == "STDERR:" {
                 /* STDERR-IN-REPORT */
@@ -1546,9 +1558,10 @@ pub(crate) fn is_citation_verify_recon_action(
         return false;
     }
     let cleaned = strip_read_bodies_for_markers(&session.local_evidence);
-    let since = cleaned.rfind("[WRITE_OK]").unwrap_or(0);
+    let since = cleaned.rfind(crate::evidence_markers::tag::WRITE_OK).unwrap_or(0);
     let tail = &cleaned[since..];
-    let has_fb = tail.contains("[WRITE_TRUNCATION]") || tail.contains("[CRITIC_VETO]");
+    let has_fb = tail.contains(crate::evidence_markers::tag::WRITE_TRUNCATION)
+        || tail.contains(crate::evidence_markers::tag::CRITIC_VETO);
     has_fb
         && match action {
             AgentAction::ReadFile { _thought_process: None, .. }
@@ -1802,11 +1815,7 @@ pub(super) fn is_locked_artifact_verify_read(
         .enumerate()
         .filter_map(|(idx, line)| {
             let t = line.trim_start();
-            let rest = t.strip_prefix("[WRITE_OK]")?.trim();
-            let p = rest
-                .strip_prefix("Successfully synthesized and wrote report to ")
-                .unwrap_or(rest)
-                .trim();
+            let p = crate::evidence_markers::parse_write_ok_path(t)?;
             if crate::evidence_paths::paths_equivalent(p, target) {
                 Some(idx)
             } else {
@@ -1818,12 +1827,11 @@ pub(super) fn is_locked_artifact_verify_read(
         return false;
     };
     let has_read_since_write = stripped.lines().skip(w + 1).any(|line| {
-        line.trim_start()
-            .strip_prefix("[READ_OK]")
-            .is_some_and(|rest| crate::evidence_paths::paths_equivalent(rest.trim(), target))
+        crate::evidence_markers::parse_read_ok_path(line)
+            .is_some_and(|p| crate::evidence_paths::paths_equivalent(p, target))
     });
     !has_read_since_write
-        && (stripped.contains("[VERIFY_READ_PENDING]")
+        && (stripped.contains(crate::evidence_markers::tag::VERIFY_READ_PENDING)
             || target.ends_with(".md")
             || target.ends_with(".txt"))
 }

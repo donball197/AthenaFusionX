@@ -855,18 +855,7 @@ fn inherit_physical_evidence(evidence: &str) -> (String, InheritStats) {
     // were silently filtered out of inherited lineage evidence.
     // [WRITE_NOOP] is included for symmetry with [WRITE_OK]: both
     // prove the requested end-state exists on disk.
-    const KEEP: [&str; 10] = [
-        "[READ_OK]",
-        "[READ_CHUNK_OK]",
-        "[SEARCH_CODE_OK]",
-        "[CMD_OK]",
-        "[WRITE_OK]",
-        "[WRITE_NOOP]",
-        "[PATCH_FUNCTION_OK]",
-        "[PATCH_IDEMPOTENT_OK]",
-        "[DIFF_PATCH_OK]",
-        "[REPLACE_LINES_OK]",
-    ];
+    use crate::evidence_markers::LINEAGE_KEEP_TAGS as KEEP;
     // Uppercase-only bracket tags are harness markers; "[dependencies]" etc. are file content.
     fn is_marker(t: &str) -> bool {
         t.starts_with('[')
@@ -1019,18 +1008,7 @@ pub(crate) fn filter_claim_bound_lineage(
         }
     }
 
-    const HEADERS: [&str; 10] = [
-        "[READ_OK]",
-        "[READ_CHUNK_OK]",
-        "[SEARCH_CODE_OK]",
-        "[CMD_OK]",
-        "[WRITE_OK]",
-        "[WRITE_NOOP]",
-        "[PATCH_FUNCTION_OK]",
-        "[PATCH_IDEMPOTENT_OK]",
-        "[DIFF_PATCH_OK]",
-        "[REPLACE_LINES_OK]",
-    ];
+    use crate::evidence_markers::LINEAGE_KEEP_TAGS as HEADERS;
 
     let mut blocks: Vec<Vec<&str>> = Vec::new();
     let mut cur: Option<Vec<&str>> = None;
@@ -1076,7 +1054,7 @@ pub(crate) fn filter_claim_bound_lineage(
 
     let block_overlaps = |header: &str| -> bool {
         let h = header.trim_start();
-        if let Some(rest) = h.strip_prefix("[CMD_OK]") {
+        if let Some(rest) = h.strip_prefix(crate::evidence_markers::tag::CMD_OK) {
             let cmd = rest.trim().strip_prefix("Command:").unwrap_or(rest).trim();
             let stripped_cd = crate::cmd_match::strip_workspace_cd_prefix(cmd);
             let norm = crate::cmd_match::normalize_cmd(stripped_cd);
@@ -1092,7 +1070,7 @@ pub(crate) fn filter_claim_bound_lineage(
             }
             return pure_synthesis_node || (has_write_deliverable && claimed_cmds.is_empty());
         }
-        if let Some(rest) = h.strip_prefix("[SEARCH_CODE_OK]") {
+        if let Some(rest) = h.strip_prefix(crate::evidence_markers::tag::SEARCH_CODE_OK) {
             if pure_synthesis_node {
                 return true;
             }
@@ -1112,16 +1090,11 @@ pub(crate) fn filter_claim_bound_lineage(
             }) || local_lower.contains(&search_path.to_ascii_lowercase());
         }
 
-        let block_path = if let Some(r) = h.strip_prefix("[READ_OK]") {
-            r.trim()
-        } else if let Some(r) = h.strip_prefix("[READ_CHUNK_OK] File:") {
-            r.split(" | ").next().unwrap_or("").trim()
-        } else if let Some(r) = h.strip_prefix("[WRITE_OK]") {
-            let r = r.trim();
-            r.strip_prefix("Successfully synthesized and wrote report to")
-                .map(str::trim)
-                .unwrap_or(r)
-        } else if let Some(r) = h.strip_prefix("[WRITE_NOOP]") {
+        let block_path = if let Some(p) = crate::evidence_markers::parse_read_path(h) {
+            p
+        } else if let Some(p) = crate::evidence_markers::parse_write_ok_path(h) {
+            p
+        } else if let Some(r) = h.strip_prefix(crate::evidence_markers::tag::WRITE_NOOP) {
             r.trim()
                 .strip_suffix("-- content identical to existing file")
                 .map(str::trim_end)
@@ -1147,9 +1120,8 @@ pub(crate) fn filter_claim_bound_lineage(
                     || local_lower.contains(&fname_lower)
             })
             .unwrap_or(false);
-        let is_read_evidence = h.starts_with("[READ_OK]")
-            || h.starts_with("[READ_CHUNK_OK]")
-            || h.starts_with("[READ_FUNCTION_OK]");
+        let is_read_evidence =
+            crate::evidence_markers::starts_with_any(h, &crate::evidence_markers::READ_TAGS);
         claimed_paths.iter().any(|cp| {
             crate::evidence_paths::paths_equivalent(block_path, cp)
                 || crate::evidence_paths::normalize_path(block_path)

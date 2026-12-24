@@ -7,19 +7,19 @@
 /// ancestor's write is not this node's write (the verifier strips lineage the
 /// same way).
 pub(crate) fn own_evidence(evidence: &str) -> std::borrow::Cow<'_, str> {
-    if !evidence.contains("[DAG LINEAGE INHERITED EVIDENCE") {
+    if !evidence.contains(tag::DAG_LINEAGE_INHERITED_PREFIX) {
         return std::borrow::Cow::Borrowed(evidence);
     }
     let mut out = String::with_capacity(evidence.len());
     let mut depth: usize = 0;
     for line in evidence.lines() {
         let t = line.trim_start();
-        if t.starts_with("[DAG LINEAGE INHERITED EVIDENCE") {
+        if t.starts_with(tag::DAG_LINEAGE_INHERITED_PREFIX) {
             depth += 1;
             continue;
         }
         if depth > 0 {
-            if t.starts_with("[DAG LINEAGE COMPLETE") {
+            if t.starts_with(tag::DAG_LINEAGE_COMPLETE_PREFIX) {
                 depth -= 1;
             }
             continue;
@@ -42,7 +42,7 @@ pub(crate) fn is_marker_line(line: &str) -> bool {
     if !t.starts_with('[') {
         return false;
     }
-    if t.starts_with("[DAG LINEAGE") || t.starts_with("[CMD_HASH") {
+    if t.starts_with(tag::DAG_LINEAGE_PREFIX) || t.starts_with("[CMD_HASH") {
         return true;
     }
     match t.find(']') {
@@ -78,12 +78,7 @@ pub(crate) fn defang_markers(text: &str) -> std::borrow::Cow<'_, str> {
 /// Successful substrate mutation markers produced by the executor.
 /// Inherited DAG-lineage blocks are ignored.
 pub fn has_mutation_marker(evidence: &str) -> bool {
-    own_evidence(evidence).lines().any(|l| {
-        l.starts_with("[WRITE_OK]")
-            || l.starts_with("[PATCH_FUNCTION_OK]")
-            || l.starts_with("[REPLACE_LINES_OK]")
-            || l.starts_with("[DIFF_PATCH_OK]")
-    })
+    own_evidence(evidence).lines().any(|l| starts_with_any(l, &MUTATION_TAGS))
 }
 
 /// True when `evidence` holds a line-anchored success record for writing `path`:
@@ -97,29 +92,29 @@ pub fn write_path_satisfied(evidence: &str, path: &str) -> bool {
     let target = path.trim();
     let synthesized = format!("Successfully synthesized and wrote report to {}", target);
     evidence.lines().any(|l| {
-        if let Some(rest) = l.strip_prefix("[WRITE_OK]") {
+        if let Some(rest) = l.strip_prefix(tag::WRITE_OK) {
             let rest = rest.trim();
             // Accept exact match OR the shared absolute/relative equivalence,
             // mirroring ReadPathAcquired so the two cannot diverge again.
             rest == target
                 || rest == synthesized
                 || crate::evidence_paths::paths_equivalent(rest, target)
-        } else if let Some(rest) = l.strip_prefix("[WRITE_NOOP]") {
+        } else if let Some(rest) = l.strip_prefix(tag::WRITE_NOOP) {
             let rest = rest.trim();
             let rest = rest
                 .strip_suffix("-- content identical to existing file")
                 .map(str::trim_end)
                 .unwrap_or(rest);
             rest == target || crate::evidence_paths::paths_equivalent(rest, target)
-        } else if let Some(rest) = l.strip_prefix("[DIFF_PATCH_OK]") {
+        } else if let Some(rest) = l.strip_prefix(tag::DIFF_PATCH_OK) {
             let rest = rest.trim();
             let p = rest.strip_prefix("Applied changes to ").unwrap_or(rest).trim();
             p == target || crate::evidence_paths::paths_equivalent(p, target)
-        } else if let Some(rest) = l.strip_prefix("[REPLACE_LINES_OK]") {
+        } else if let Some(rest) = l.strip_prefix(tag::REPLACE_LINES_OK) {
             let rest = rest.trim();
             let p = rest.rsplit_once(" in ").map(|(_, after)| after).unwrap_or(rest).trim();
             p == target || crate::evidence_paths::paths_equivalent(p, target)
-        } else if let Some(rest) = l.strip_prefix("[PATCH_FUNCTION_OK]") {
+        } else if let Some(rest) = l.strip_prefix(tag::PATCH_FUNCTION_OK) {
             let rest = rest.trim();
             let p = if let Some((_, after)) = rest.rsplit_once(" in ") {
                 after.trim()
@@ -250,7 +245,7 @@ pub fn search_checked_satisfied(evidence: &str, expected: &str) -> bool {
     let mut i = 0usize;
 
     while i < lines.len() {
-        let Some(header_body) = lines[i].trim_start().strip_prefix("[SEARCH_CODE_OK]") else {
+        let Some(header_body) = lines[i].trim_start().strip_prefix(tag::SEARCH_CODE_OK) else {
             i += 1;
             continue;
         };
@@ -335,20 +330,14 @@ pub fn search_checked_satisfied(evidence: &str, expected: &str) -> bool {
                     continue;
                 }
                 if in_read_body {
-                    if t.starts_with("[PROPOSITION]")
-                        || t.starts_with("[READ_OK]")
-                        || t.starts_with("[READ_CHUNK_OK]")
-                        || t.starts_with("[WRITE_OK]")
-                        || t.starts_with("[CMD_OK]")
-                        || t.starts_with("[SEARCH_CODE_OK]")
-                    {
+                    if starts_with_any(t, &READ_BODY_RESET_TAGS) {
                         in_read_body = false;
                     } else {
                         idx += 1;
                         continue;
                     }
                 }
-                if let Some(cmd_raw) = t.strip_prefix("[CMD_OK] Command:") {
+                if let Some(cmd_raw) = parse_cmd_ok_command(t) {
                     let cmd_lower = cmd_raw.trim().to_lowercase();
                     let is_discovery = cmd_lower.contains("find ")
                         || cmd_lower.starts_with("ls ")
@@ -408,13 +397,7 @@ pub fn search_checked_satisfied(evidence: &str, expected: &str) -> bool {
                 continue;
             }
             if in_read_body {
-                if t.starts_with("[PROPOSITION]")
-                    || t.starts_with("[READ_OK]")
-                    || t.starts_with("[READ_CHUNK_OK]")
-                    || t.starts_with("[WRITE_OK]")
-                    || t.starts_with("[CMD_OK]")
-                    || t.starts_with("[SEARCH_CODE_OK]")
-                {
+                if starts_with_any(t, &READ_BODY_RESET_TAGS) {
                     in_read_body = false;
                 } else {
                     continue;
@@ -486,7 +469,7 @@ pub fn search_term_satisfied(evidence: &str, expected: &str) -> bool {
     let lines: Vec<&str> = evidence.lines().collect();
     let mut i = 0usize;
     while i < lines.len() {
-        let Some(header_body) = lines[i].trim_start().strip_prefix("[SEARCH_CODE_OK]") else {
+        let Some(header_body) = lines[i].trim_start().strip_prefix(tag::SEARCH_CODE_OK) else {
             i += 1;
             continue;
         };
@@ -552,7 +535,7 @@ pub fn read_function_marker_satisfies(
     }
 
     evidence.lines().any(|line| {
-        let Some(record) = line.trim_start().strip_prefix("[READ_FUNCTION_OK]") else {
+        let Some(record) = line.trim_start().strip_prefix(tag::READ_FUNCTION_OK) else {
             return false;
         };
 
@@ -567,13 +550,7 @@ pub fn read_function_marker_satisfies(
 }
 
 pub fn has_recon_marker(evidence: &str) -> bool {
-    evidence.lines().any(|l| {
-        l.starts_with("[READ_OK]")
-            || l.starts_with("[READ_FUNCTION_OK]")
-            || l.starts_with("[READ_CHUNK_OK]")
-            || l.starts_with("[SEARCH_CODE_OK]")
-            || l.starts_with("[CMD_OK]")
-    })
+    evidence.lines().any(|l| RECON_TAGS.iter().any(|m| l.starts_with(m)))
 }
 
 /// Returns true when a PATCH_FUNCTION contract has been physically satisfied.
@@ -581,12 +558,7 @@ pub fn has_recon_marker(evidence: &str) -> bool {
 /// PATCH_IDEMPOTENT_OK means the requested transformation was already present,
 /// so it satisfies the patch contract without representing a new mutation.
 pub fn has_patch_satisfied_marker(evidence: &str) -> bool {
-    evidence.lines().any(|l| {
-        l.starts_with("[PATCH_FUNCTION_OK]")
-            || l.starts_with("[PATCH_IDEMPOTENT_OK]")
-            || l.starts_with("[DIFF_PATCH_OK]")
-            || l.starts_with("[REPLACE_LINES_OK]")
-    })
+    evidence.lines().any(|l| PATCH_SATISFIED_TAGS.iter().any(|m| l.starts_with(m)))
 }
 
 /// Record-scoped, kind-specific patch evidence check.
@@ -626,7 +598,7 @@ pub fn patch_path_satisfied(
 
     match kind {
         "DIFF_PATCH_OK" => evidence.lines().any(|l| {
-            if let Some(rest) = l.strip_prefix("[DIFF_PATCH_OK]") {
+            if let Some(rest) = l.strip_prefix(tag::DIFF_PATCH_OK) {
                 let rest = rest.trim();
                 let path_part = rest.strip_prefix("Applied changes to ").unwrap_or(rest).trim();
                 norm_path(path_part) == target
@@ -635,7 +607,7 @@ pub fn patch_path_satisfied(
             }
         }),
         "REPLACE_LINES_OK" => evidence.lines().any(|l| {
-            if let Some(rest) = l.strip_prefix("[REPLACE_LINES_OK]") {
+            if let Some(rest) = l.strip_prefix(tag::REPLACE_LINES_OK) {
                 let rest = rest.trim();
                 match rest.rfind(" in ") {
                     Some(i) => norm_path(&rest[i + 4..]) == target,
@@ -646,9 +618,9 @@ pub fn patch_path_satisfied(
             }
         }),
         "PATCH_FUNCTION_OK" => evidence.lines().any(|l| {
-            let rest = if let Some(r) = l.strip_prefix("[PATCH_FUNCTION_OK]") {
+            let rest = if let Some(r) = l.strip_prefix(tag::PATCH_FUNCTION_OK) {
                 r
-            } else if let Some(r) = l.strip_prefix("[PATCH_IDEMPOTENT_OK]") {
+            } else if let Some(r) = l.strip_prefix(tag::PATCH_IDEMPOTENT_OK) {
                 r
             } else {
                 return false;
@@ -941,20 +913,21 @@ pub fn has_artifact_write(evidence: &str, target_path_substr: &str) -> bool {
     // spoofing vector. The SynthesizeReport emission shape
     // ("[WRITE_OK] Successfully synthesized and wrote report to <path>")
     // still starts with "[WRITE_OK]", so it is unaffected.
-    let anchored_markers = [
-        "[write_ok]",
-        "[diff_patch_ok]",
-        "[patch_function_ok]",
-        "[patch_idempotent_ok]",
-        "[replace_lines_ok]",
-        "[write_noop]",
-    ];
     let own = own_evidence(evidence);
     for line in own.lines() {
-        let t = line.trim_start().to_lowercase();
-        if !anchored_markers.iter().any(|m| t.starts_with(m)) {
+        let raw_trimmed = line.trim_start();
+        let has_marker = WRITE_OR_PATCH_TAGS
+            .iter()
+            .chain(std::iter::once(&tag::PATCH_IDEMPOTENT_OK))
+            .any(|m| {
+                raw_trimmed
+                    .get(..m.len())
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(m))
+            });
+        if !has_marker {
             continue;
         }
+        let t = raw_trimmed.to_lowercase();
         if path_component_match(&t, &target_lower, target_basename) {
             return true;
         }
@@ -1407,27 +1380,185 @@ mod absence_proof_tests {
 }
 
 pub mod tag {
+    pub const ACTION_FAILED: &str = "[ACTION FAILED]";
+    pub const ACTION_GATE_SECURITY_VIOLATION: &str = "[ACTION_GATE_SECURITY_VIOLATION]";
+    pub const ANTI_LOOP: &str = "[ANTI-LOOP]";
     pub const ATOMIC_PATCH_OK: &str = "[ATOMIC_PATCH_OK]";
+    pub const AUTO_HALT_REJECT: &str = "[AUTO_HALT_REJECT]";
+    pub const AUTO_VERIFY_READ: &str = "[AUTO_VERIFY_READ]";
+    pub const CMD_ERR: &str = "[CMD_ERR]";
+    pub const CMD_HASH: &str = "[CMD_HASH]";
     pub const CMD_OK: &str = "[CMD_OK]";
+    pub const CODER_RECOVERY: &str = "[CODER_RECOVERY]";
+    pub const COMPILE_FAIL: &str = "[COMPILE_FAIL]";
     pub const COMPILE_OK: &str = "[COMPILE_OK]";
+    pub const CONFORMANCE_EDIT_NOTE: &str = "[CONFORMANCE_EDIT_NOTE]";
+    pub const CONFORMANCE_FILE_SLICE: &str = "[CONFORMANCE_FILE_SLICE]";
+    pub const CONFORMANCE_PASSED: &str = "[CONFORMANCE_PASSED]";
+    pub const CONFORMANCE_PROGRESS_STEP: &str = "[CONFORMANCE_PROGRESS_STEP]";
+    pub const CONTENT_TRUNCATED_PREFIX: &str = "[CONTENT TRUNCATED";
+    pub const COVERAGE_PREFIX: &str = "[COVERAGE";
+    pub const CRITIC_REPEAT_VETO: &str = "[CRITIC_REPEAT_VETO]";
     pub const CRITIC_VETO: &str = "[CRITIC_VETO]";
+    pub const DAG_LINEAGE_COMPLETE_PREFIX: &str = "[DAG LINEAGE COMPLETE";
+    pub const DAG_LINEAGE_INHERITED_PREFIX: &str = "[DAG LINEAGE INHERITED EVIDENCE";
+    pub const DAG_LINEAGE_PREFIX: &str = "[DAG LINEAGE";
     pub const DIFF_PATCH_OK: &str = "[DIFF_PATCH_OK]";
+    pub const DIFF_PATCH_REJECTED: &str = "[DIFF_PATCH_REJECTED]";
+    pub const END_CONFORMANCE_FILE_SLICE: &str = "[END_CONFORMANCE_FILE_SLICE]";
+    pub const EXPECTED_COMPILE_ERROR: &str = "[EXPECTED_COMPILE_ERROR]";
     pub const HALT: &str = "[HALT]";
+    pub const HALT_DETERMINISTIC_OK: &str = "[HALT] Deterministic contract is satisfied.";
+    pub const HALT_REJECTED: &str = "[HALT_REJECTED]";
+    pub const HALT_REJECTED_PREFIX: &str = "[HALT_REJECTED";
+    pub const HALT_REJECTED_REPORT: &str = "[HALT_REJECTED_REPORT]";
+    pub const HALT_REJECTED_SUMMARY_MISMATCH: &str = "[HALT_REJECTED_SUMMARY_MISMATCH]";
+    pub const HALT_REJECTED_SYMBOLS: &str = "[HALT_REJECTED_SYMBOLS]";
+    pub const LOOP_VETO: &str = "[LOOP_VETO]";
+    pub const MIRROR_DELEGATION_REQUESTED: &str = "[MIRROR_DELEGATION_REQUESTED]";
+    pub const NODE_PHASE: &str = "[NODE PHASE]";
+    pub const PARSE_FAULT: &str = "[PARSE_FAULT]";
     pub const PATCH_FUNCTION_OK: &str = "[PATCH_FUNCTION_OK]";
     pub const PATCH_IDEMPOTENT_OK: &str = "[PATCH_IDEMPOTENT_OK]";
     pub const PATCH_OK: &str = "[PATCH_OK]";
+    pub const PATH_DOES_NOT_EXIST: &str = "[PATH_DOES_NOT_EXIST]";
+    pub const PRIOR_CONFORMANCE_FAILED: &str = "[PRIOR_CONFORMANCE_FAILED]";
+    pub const PROPOSITION: &str = "[PROPOSITION]";
     pub const READ_CHUNK_OK: &str = "[READ_CHUNK_OK]";
     pub const READ_FUNCTION_OK: &str = "[READ_FUNCTION_OK]";
     pub const READ_OK: &str = "[READ_OK]";
+    pub const READ_ONLY_VIOLATION: &str = "[READ_ONLY_VIOLATION]";
+    pub const REFUSAL_HALT_EMITTED: &str = "[REFUSAL_HALT_EMITTED]";
     pub const REPLACE_LINES_OK: &str = "[REPLACE_LINES_OK]";
+    pub const REPLACE_LINES_REJECTED: &str = "[REPLACE_LINES_REJECTED]";
     pub const RUN_TESTS_OK: &str = "[RUN_TESTS_OK]";
     pub const SEARCH_CHECKED_OK: &str = "[SEARCH_CHECKED_OK]";
     pub const SEARCH_CODE_OK: &str = "[SEARCH_CODE_OK]";
     pub const SEARCH_MEMORY_OK: &str = "[SEARCH_MEMORY_OK]";
     pub const SEARCH_OK: &str = "[SEARCH_OK]";
+    pub const STRATEGY_VIOLATION: &str = "[STRATEGY_VIOLATION]";
+    pub const STUCK_FORCED_REREAD: &str = "[STUCK_FORCED_REREAD]";
+    pub const STUCK_HALT_INJECTED: &str = "[STUCK_HALT_INJECTED]";
     pub const TEST_OK: &str = "[TEST_OK]";
     pub const VERIFY_OK: &str = "[VERIFY_OK]";
+    pub const VERIFY_READ_PENDING: &str = "[VERIFY_READ_PENDING]";
+    pub const WRITE_ACCEPTED: &str = "[WRITE_ACCEPTED]";
     pub const WRITE_CONFORMANCE_FAILED: &str = "[WRITE_CONFORMANCE_FAILED]";
+    pub const WRITE_CONFORMANCE_PREFIX: &str = "[WRITE_CONFORMANCE_";
     pub const WRITE_NOOP: &str = "[WRITE_NOOP]";
     pub const WRITE_OK: &str = "[WRITE_OK]";
+    pub const WRITE_REWRITE_REQUIRED: &str = "[WRITE_REWRITE_REQUIRED]";
+    pub const WRITE_TRUNCATION: &str = "[WRITE_TRUNCATION]";
+}
+
+pub const MUTATION_TAGS: [&str; 4] = [
+    tag::WRITE_OK,
+    tag::PATCH_FUNCTION_OK,
+    tag::REPLACE_LINES_OK,
+    tag::DIFF_PATCH_OK,
+];
+
+pub const WRITE_OR_PATCH_TAGS: [&str; 5] = [
+    tag::WRITE_OK,
+    tag::WRITE_NOOP,
+    tag::DIFF_PATCH_OK,
+    tag::REPLACE_LINES_OK,
+    tag::PATCH_FUNCTION_OK,
+];
+
+pub const PATCH_SATISFIED_TAGS: [&str; 4] = [
+    tag::PATCH_FUNCTION_OK,
+    tag::PATCH_IDEMPOTENT_OK,
+    tag::DIFF_PATCH_OK,
+    tag::REPLACE_LINES_OK,
+];
+
+pub const RECON_TAGS: [&str; 5] = [
+    tag::READ_OK,
+    tag::READ_FUNCTION_OK,
+    tag::READ_CHUNK_OK,
+    tag::SEARCH_CODE_OK,
+    tag::CMD_OK,
+];
+
+pub const READ_TAGS: [&str; 3] = [
+    tag::READ_OK,
+    tag::READ_CHUNK_OK,
+    tag::READ_FUNCTION_OK,
+];
+
+pub const SOURCE_RECON_TAGS: [&str; 5] = [
+    tag::READ_OK,
+    tag::READ_CHUNK_OK,
+    tag::READ_FUNCTION_OK,
+    tag::SEARCH_CODE_OK,
+    tag::SEARCH_MEMORY_OK,
+];
+
+pub const LINEAGE_KEEP_TAGS: [&str; 10] = [
+    tag::READ_OK,
+    tag::READ_CHUNK_OK,
+    tag::SEARCH_CODE_OK,
+    tag::CMD_OK,
+    tag::WRITE_OK,
+    tag::WRITE_NOOP,
+    tag::PATCH_FUNCTION_OK,
+    tag::PATCH_IDEMPOTENT_OK,
+    tag::DIFF_PATCH_OK,
+    tag::REPLACE_LINES_OK,
+];
+
+const READ_BODY_RESET_TAGS: [&str; 6] = [
+    tag::PROPOSITION,
+    tag::READ_OK,
+    tag::READ_CHUNK_OK,
+    tag::WRITE_OK,
+    tag::CMD_OK,
+    tag::SEARCH_CODE_OK,
+];
+
+#[inline]
+pub fn starts_with_any(line: &str, tags: &[&str]) -> bool {
+    let t = line.trim_start();
+    tags.iter().any(|m| t.starts_with(m))
+}
+
+pub fn parse_read_ok_path(line: &str) -> Option<&str> {
+    let p = line.trim_start().strip_prefix(tag::READ_OK)?.trim();
+    (!p.is_empty()).then_some(p)
+}
+
+pub fn parse_read_chunk_path(line: &str) -> Option<&str> {
+    let rest = line.trim_start().strip_prefix(tag::READ_CHUNK_OK)?.trim();
+    let p = rest.strip_prefix("File:")?.split('|').next().unwrap_or("").trim();
+    (!p.is_empty()).then_some(p)
+}
+
+pub fn parse_read_path(line: &str) -> Option<&str> {
+    parse_read_ok_path(line).or_else(|| parse_read_chunk_path(line))
+}
+
+pub fn parse_write_ok_path(line: &str) -> Option<&str> {
+    let rest = line.trim_start().strip_prefix(tag::WRITE_OK)?.trim();
+    let p = rest.strip_prefix("Successfully synthesized and wrote report to ").unwrap_or(rest).trim();
+    (!p.is_empty()).then_some(p)
+}
+
+pub fn parse_cmd_ok_command(line: &str) -> Option<&str> {
+    let rest = line.trim_start().strip_prefix(tag::CMD_OK)?.trim_start();
+    rest.strip_prefix("Command:").map(str::trim_start)
+}
+
+pub fn has_read_ok_for_path(evidence: &str, path: &str) -> bool {
+    let target = path.trim();
+    evidence
+        .lines()
+        .any(|l| parse_read_ok_path(l).is_some_and(|p| crate::evidence_paths::paths_equivalent(p, target)))
+}
+
+pub fn has_read_for_path(evidence: &str, path: &str) -> bool {
+    let target = path.trim();
+    evidence
+        .lines()
+        .any(|l| parse_read_path(l).is_some_and(|p| crate::evidence_paths::paths_equivalent(p, target)))
 }
