@@ -47,6 +47,8 @@ mod strategize_halt_fast;
 mod strategize_unread;
 #[path = "strategize_locked_hint.rs"]
 mod strategize_locked_hint;
+#[path = "strategize_needs_read.rs"]
+mod strategize_needs_read;
 
 impl CorticalLoop {
     pub(super) async fn handle_strategize(
@@ -1188,48 +1190,10 @@ later line fails; batch `diff_patch` or use `patch_function`."
         // auto-halt overwrite the strategist's correct read_file/write_file
         // proposals with 1 of 8 files read. Extract required paths and
         // require evidence for each before allowing auto-halt.
-        let still_needs_read = {
-            let obj = session.contract.objective.to_lowercase();
-            if !obj.contains("read_file") {
-                false
-            } else {
-                let required: Vec<&str> = session
-                    .contract
-                    .objective
-                    .lines()
-                    .filter_map(|line| {
-                        let t = line
-                            .trim()
-                            .trim_start_matches(['-', '*', '`'])
-                            .trim_end_matches('`')
-                            .trim();
-                        if t.contains('/')
-                            && t.contains('.')
-                            && !t.contains(' ')
-                            && !t.contains('(')
-                            && (t.ends_with(".rs")
-                                || t.ends_with(".toml")
-                                || t.ends_with(".md")
-                                || t.ends_with(".json")
-                                || t.ends_with(".yaml")
-                                || t.ends_with(".yml"))
-                        {
-                            Some(t)
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-                if required.is_empty() {
-                    !session.local_evidence.contains("[READ_")
-                } else {
-                    required.iter().any(|path| {
-                        !session.local_evidence.contains(&format!("[READ_OK] {}", path))
-                            && !session.local_evidence.contains(&format!("File: {}", path))
-                    })
-                }
-            }
-        };
+        let still_needs_read = strategize_needs_read::still_needs_read(
+            &session.contract.objective,
+            &session.local_evidence,
+        );
 
         // Auto-halt is suppressed when the proposal failed to parse: parse-fault recovery must run so the model's intent (e.g. a leaked execute_command) is recovered on the next turn.
         if !extract_failed
