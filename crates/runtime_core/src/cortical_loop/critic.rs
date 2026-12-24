@@ -1697,6 +1697,52 @@ impl CorticalLoop {
         // the exact batch that would otherwise cross the critic boundary.
         // action_key() is the canonical action identity, including the
         // PatchFunction new_body where applicable.
+        {
+            use crate::cortical::compile_gate::{compile_gate, rust_parses, Gate, Proposal};
+            let (repairing, proposed) = match actions.as_slice() {
+                [AgentAction::WriteFile { path, content, .. }] if path.ends_with(".rs") => {
+                    let disk = std::fs::read_to_string(path).ok();
+                    let broken = disk.as_deref().and_then(rust_parses) == Some(false);
+                    let required = session.contract.required_artifact_paths.iter().any(|a| {
+                        crate::evidence_paths::paths_equivalent(&a.path, path)
+                    });
+                    let p = match rust_parses(content) {
+                        Some(parses) => Proposal::Write {
+                            parses,
+                            changed: disk.as_deref() != Some(content.as_str()),
+                        },
+                        None => Proposal::Other,
+                    };
+                    let active = session.compile_remediation.is_active();
+                    (active && broken && required, p)
+                }
+                [AgentAction::PatchFunction { path, .. }] if path.ends_with(".rs") => {
+                    let disk = std::fs::read_to_string(path).ok();
+                    let p = match disk.as_deref().and_then(rust_parses) {
+                        Some(false) => Proposal::Patch { disk_parses: false },
+                        _ => Proposal::Other,
+                    };
+                    (false, p)
+                }
+                _ => (false, Proposal::Other),
+            };
+            match compile_gate(repairing, proposed) {
+                Gate::Approve => {
+                    self.log(">> [COMPILE GATE] Repair parses; critic skipped.".to_string());
+                    session.last_critic_rejected_actions = None;
+                    return Ok(CortexState::Execute { actions, proposal, belief });
+                }
+                Gate::Reject(why) => {
+                    self.log(format!(">> [COMPILE GATE] Rejected: {}", why));
+                    session
+                        .local_evidence
+                        .push_str(&format!("[CRITIC_VETO] {}\n", why));
+                    return Ok(CortexState::Strategize);
+                }
+                Gate::AskCritic => {}
+            }
+        }
+
         let current_action_keys =
             actions.iter().map(crate::cortical::action_identity::action_key).collect::<Vec<_>>();
 

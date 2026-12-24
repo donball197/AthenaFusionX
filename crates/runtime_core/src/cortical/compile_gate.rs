@@ -1,0 +1,81 @@
+//! Deterministic verdict for Rust writes, ahead of the LLM critic.
+
+#[derive(Debug, PartialEq)]
+pub enum Gate {
+    Approve,
+    Reject(&'static str),
+    AskCritic,
+}
+
+pub enum Proposal {
+    /// Full-file write to the .rs target.
+    Write { parses: bool, changed: bool },
+    /// Function patch to the .rs target.
+    Patch { disk_parses: bool },
+    /// Anything else, including multi-action batches.
+    Other,
+}
+
+pub fn compile_gate(compile_failing: bool, p: Proposal) -> Gate {
+    match p {
+        Proposal::Write { parses: false, .. } => Gate::Reject("content does not parse"),
+        Proposal::Write { changed: false, .. } if compile_failing => {
+            Gate::Reject("content is unchanged")
+        }
+        Proposal::Write { .. } if compile_failing => Gate::Approve,
+        Proposal::Patch { disk_parses: false } => {
+            Gate::Reject("file is unparseable: use write_file")
+        }
+        _ => Gate::AskCritic,
+    }
+}
+
+/// None if rustfmt could not be run.
+pub fn rust_parses(src: &str) -> Option<bool> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("rustfmt")
+        .args(["--edition", "2021", "--emit", "stdout"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    child.stdin.take()?.write_all(src.as_bytes()).ok()?;
+    Some(child.wait().ok()?.success())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rustfmt_detects_truncation() {
+        assert_eq!(rust_parses("pub fn f() {"), Some(false));
+        assert_eq!(rust_parses("pub fn f() {}"), Some(true));
+    }
+
+    #[test]
+    fn repair_write_skips_critic() {
+        let p = Proposal::Write { parses: true, changed: true };
+        assert_eq!(compile_gate(true, p), Gate::Approve);
+    }
+
+    #[test]
+    fn truncated_first_write_is_rejected() {
+        let p = Proposal::Write { parses: false, changed: true };
+        assert!(matches!(compile_gate(false, p), Gate::Reject(_)));
+    }
+
+    #[test]
+    fn patch_on_broken_file_is_rejected() {
+        let p = Proposal::Patch { disk_parses: false };
+        assert!(matches!(compile_gate(true, p), Gate::Reject(_)));
+    }
+
+    #[test]
+    fn healthy_write_still_reviewed() {
+        let p = Proposal::Write { parses: true, changed: true };
+        assert_eq!(compile_gate(false, p), Gate::AskCritic);
+    }
+}
