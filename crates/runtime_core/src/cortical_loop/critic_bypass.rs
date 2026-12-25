@@ -29,7 +29,9 @@ pub(super) fn deterministic_bypass(
     });
 
     let json_write = actions.iter().any(|a| {
-        matches!(a, AgentAction::WriteFile { path, .. } if path.ends_with(".json"))
+        matches!(a, AgentAction::WriteFile { path, content, .. }
+            if path.ends_with(".json")
+                && !is_grounded_first_write(path, content, &session.contract.objective))
     });
 
     if !semantic_report_write
@@ -206,5 +208,32 @@ mod retry_streak_tests {
         assert_eq!(path_patch_reject_streak(ev, "b.json"), 1);
         let ev2 = format!("{}[DIFF_PATCH_REJECTED] b.json\n", ev);
         assert_eq!(path_patch_reject_streak(&ev2, "b.json"), 2);
+    }
+}
+
+/// First creation of a file whose content the objective quotes verbatim.
+fn is_grounded_first_write(path: &str, content: &str, objective: &str) -> bool {
+    let body = content.trim();
+    body.len() >= 4
+        && matches!(std::path::Path::new(path).try_exists(), Ok(false))
+        && objective.contains(body)
+}
+
+#[cfg(test)]
+mod json_first_write_tests {
+    use super::is_grounded_first_write as ok;
+
+    #[test]
+    fn json_first_write() {
+        let obj = r#"create config.json containing {"retries": 3}."#;
+        let p = std::env::temp_dir().join(format!("gfw_{}.json", std::process::id()));
+        let p = p.to_str().unwrap();
+        let _ = std::fs::remove_file(p);
+        assert!(ok(p, r#"{"retries": 3}"#, obj));
+        assert!(!ok(p, r#"{"retries": 5}"#, obj));
+        assert!(!ok(p, "[1,2,3]", obj));
+        std::fs::write(p, "x").unwrap();
+        assert!(!ok(p, r#"{"retries": 3}"#, obj));
+        std::fs::remove_file(p).unwrap();
     }
 }
