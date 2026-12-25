@@ -1088,6 +1088,7 @@ impl RoboticExecutor {
                     "-C",
                     "2",
                     "-i",
+                    "-F",
                     "-e",
                     query.as_str(),
                     p_str,
@@ -1126,7 +1127,7 @@ impl RoboticExecutor {
                         "--exclude-dir=fixtures",
                     ]);
                 }
-                grep_args.extend_from_slice(&["-iE", "-e", query.as_str(), p_str]);
+                grep_args.extend_from_slice(&["-iF", "-e", query.as_str(), p_str]);
 
                 // rg first. Any rg failure (binary missing, exit>=2) or
                 // empty output falls through to grep. grep's failure is

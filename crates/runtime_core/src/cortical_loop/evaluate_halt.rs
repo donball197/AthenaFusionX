@@ -593,7 +593,7 @@ verification: {}. Rewrite the complete artifact before halting.\n",
 
         let _ = halt_summary_mismatch;
 
-        let (det_artifacts_verified, det_defects) =
+        let (det_artifacts_verified, mut det_defects) =
             verify_halt_deterministic_artifacts(session, executed_action);
         let det_checks_passed = deterministic_checks_pass(
             !session.contract.required_artifact_paths.is_empty(),
@@ -603,6 +603,11 @@ verification: {}. Rewrite the complete artifact before halting.\n",
             compile_remediation_resolved,
             has_unread_gap,
         );
+
+        det_defects.extend(crate::cortical::halt_claims::pass_count_conflicts(
+            executed_action,
+            &session.local_evidence,
+        ));
 
         if !det_defects.is_empty() {
             let msg = det_defects.join(" | ");

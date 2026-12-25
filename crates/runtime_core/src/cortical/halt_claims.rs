@@ -2905,3 +2905,57 @@ pub fn get_ready_tasks() {}
         assert!(report_defects(rpt, &corpus).is_empty(), "{:?}", report_defects(rpt, &corpus));
     }
 }
+
+fn passed_counts(text: &str) -> Vec<u64> {
+    let lower = text.to_ascii_lowercase();
+    let w: Vec<&str> = lower
+        .split_whitespace()
+        .map(|t| t.trim_matches(|c: char| !c.is_ascii_alphanumeric()))
+        .collect();
+    let mut out = Vec::new();
+    for i in 1..w.len() {
+        if w[i] == "passed" {
+            out.extend(w[i - 1].parse::<u64>().ok());
+        }
+        if i >= 2 && w[i - 2] == "pass" && w[i - 1] == "count" {
+            out.extend(w[i].parse::<u64>().ok());
+        }
+    }
+    out
+}
+
+/// Pass counts claimed in `report` that no command output in `evidence` shows.
+pub fn pass_count_conflicts(report: &str, evidence: &str) -> Vec<String> {
+    let mut real = Vec::new();
+    let mut in_cmd = false;
+    for line in evidence.lines() {
+        if line.starts_with('[') && !line.starts_with("[CMD_HASH]") {
+            in_cmd = line.starts_with("[CMD_OK]") || line.starts_with("[CMD_FAILED]");
+        }
+        if in_cmd && line.trim_start().starts_with("test result:") {
+            real.extend(passed_counts(line));
+        }
+    }
+    if real.is_empty() {
+        return Vec::new();
+    }
+    let sum: u64 = real.iter().sum();
+    passed_counts(report)
+        .into_iter()
+        .filter(|n| *n != sum && !real.contains(n))
+        .map(|n| format!("claimed {n} passed, command output shows {real:?}"))
+        .collect()
+}
+
+#[cfg(test)]
+mod pass_count_tests {
+    use super::pass_count_conflicts;
+
+    #[test]
+    fn pass_count_must_match_command_output() {
+        let ev = "[CMD_OK] Command: x\n[CMD_HASH] ab\nSTDOUT:\ntest result: ok. 1 passed; 0 failed\n[HALT] y\ntest result: ok. 3 passed;";
+        assert!(!pass_count_conflicts("Pass count: 3", ev).is_empty());
+        assert!(!pass_count_conflicts("3 tests ran and 3 passed.", ev).is_empty());
+        assert!(pass_count_conflicts("1 passed", ev).is_empty());
+    }
+}
