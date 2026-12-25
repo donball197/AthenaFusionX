@@ -40,6 +40,31 @@ mod recovery_gates;
 pub(crate) mod strategize;
 mod write_gate;
 
+/// Recalled experience describes past runs, not current files.
+fn context_without_recall(chunks: &[String]) -> String {
+    chunks
+        .iter()
+        .filter(|c| !c.starts_with("\n[RECALLED EXPERIENCE"))
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[cfg(test)]
+mod recall_filter_tests {
+    #[test]
+    fn recall_filter() {
+        let chunks = vec![
+            "workspace".to_string(),
+            "\n[RECALLED EXPERIENCE — ADVISORY ONLY]\n{\"retries\": 5}\n".to_string(),
+            "\n[ANCESTOR NODE EVIDENCE]\nok".to_string(),
+        ];
+        let out = super::context_without_recall(&chunks);
+        assert!(!out.contains("retries"));
+        assert!(out.contains("workspace") && out.contains("ANCESTOR"));
+    }
+}
+
 #[cfg(test)]
 mod incident_regressions;
 
@@ -377,6 +402,10 @@ impl CorticalLoop {
         }
         let world_context =
             crate::cortical::util::compress_context(&context_chunks.join("\n"), 6000);
+        let critic_context = crate::cortical::util::compress_context(
+            &context_without_recall(&context_chunks),
+            6000,
+        );
 
         if let Some(evidence) = ancestor_evidence {
             if !evidence.trim().is_empty() {
@@ -686,7 +715,7 @@ impl CorticalLoop {
                         turn,
                         &mut session,
                         mission,
-                        &world_context,
+                        &critic_context,
                         CriticInput { actions, proposal, belief },
                     )
                     .await?
