@@ -370,6 +370,24 @@ impl CorticalLoop {
             return Ok(state);
         }
 
+        if actions.iter().any(|a| matches!(a, AgentAction::Halt { .. })) {
+            let reports: Vec<String> = session
+                .contract
+                .required_artifact_paths
+                .iter()
+                .filter_map(|a| std::fs::read_to_string(&a.path).ok())
+                .collect();
+            if let Some(why) = crate::cortical::terminal_gate::missing_first_error_line(
+                &session.contract.objective,
+                &session.local_evidence,
+                &reports,
+            ) {
+                self.log(format!(">> [ERROR LINE GATE] {}", why));
+                session.local_evidence.push_str(&format!("[CRITIC_VETO] {}\n", why));
+                return Ok(CortexState::Strategize);
+            }
+        }
+
         if let Some(message) = critic_bypass::deterministic_bypass(session, &actions) {
             self.log(message.to_string());
             session.last_critic_rejected_actions = None;

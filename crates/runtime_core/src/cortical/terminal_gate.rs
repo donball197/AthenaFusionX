@@ -224,9 +224,40 @@ impl TerminalGate {
     }
 }
 
+/// Veto text when the objective asks for the first compiler error line and no
+/// report on disk quotes it.
+pub fn missing_first_error_line(
+    objective: &str,
+    evidence: &str,
+    reports: &[String],
+) -> Option<String> {
+    if !objective.to_ascii_lowercase().contains("first error line") {
+        return None;
+    }
+    let (_, stderr) = evidence.split_once("STDERR:")?;
+    let line = stderr
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("error[") || l.starts_with("error:"))?;
+    if reports.is_empty() || reports.iter().any(|r| r.contains(line)) {
+        return None;
+    }
+    Some(format!("report must quote the first compiler error line verbatim: {line}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_must_quote_first_error_line() {
+        let obj = "report the first error line";
+        let ev = "STDERR:\nerror[E0308]: mismatched types\n --> a.rs:1:26\n";
+        let bad = vec!["Code: error[E0308]".to_string()];
+        let good = vec!["`error[E0308]: mismatched types`".to_string()];
+        assert!(missing_first_error_line(obj, ev, &bad).is_some());
+        assert!(missing_first_error_line(obj, ev, &good).is_none());
+    }
     use crate::completion_engine::{ArtifactSpec, CompletionCondition};
 
     #[test]
