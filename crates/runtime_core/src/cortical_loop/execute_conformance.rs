@@ -363,7 +363,7 @@ impl CorticalLoop {
             let mut pruned = String::new();
             let mut in_slice = false;
             for line in session.local_evidence.lines() {
-                if line.starts_with("[CONFORMANCE_FILE_SLICE] ") {
+                if line.strip_prefix(crate::evidence_markers::tag::CONFORMANCE_FILE_SLICE).is_some_and(|r| r.starts_with(' ')) {
                     in_slice = true;
                     continue;
                 }
@@ -431,7 +431,7 @@ impl CorticalLoop {
                 .map(|i| failed_ids(&session.local_evidence[i..]))
                 .unwrap_or_default();
             if before_failing.is_empty() {
-                if let Some(pos) = session.local_evidence.rfind("[CONFORMANCE_PROGRESS]") {
+                if let Some(pos) = session.local_evidence.rfind(crate::evidence_markers::tag::CONFORMANCE_PROGRESS) {
                     let line = session.local_evidence[pos..].lines().next().unwrap_or("");
                     if let Some(rest) = line.split("failing now:").nth(1) {
                         let part = rest.split(';').next().unwrap_or("").trim();
@@ -454,7 +454,7 @@ impl CorticalLoop {
             let mut in_old_block = false;
             let mut in_old_progress = false;
             for line in session.local_evidence.lines() {
-                if line.starts_with("[CONFORMANCE_PROGRESS]") {
+                if line.starts_with(crate::evidence_markers::tag::CONFORMANCE_PROGRESS) {
                     in_old_progress = true;
                     continue;
                 }
@@ -489,21 +489,21 @@ impl CorticalLoop {
                     collapsed.push('\n');
                     continue;
                 }
-                if line.starts_with("[CONFORMANCE_PROGRESS]") {
+                if line.starts_with(crate::evidence_markers::tag::CONFORMANCE_PROGRESS) {
                     continue;
                 }
-                if line.starts_with("[PARSE_FAULT]") {
+                if line.starts_with(crate::evidence_markers::tag::PARSE_FAULT) {
                     in_old_block = true;
                     let hash_tag = line
-                        .find("[PARSE_FAULT_HASH:")
+                        .find(crate::evidence_markers::tag::PARSE_FAULT_HASH_PREFIX)
                         .and_then(|i| line[i..].find(']').map(|j| &line[i..i + j + 1]))
                         .unwrap_or("[PARSE_FAULT_HASH:none]");
                     collapsed.push_str(&format!("[PRIOR_PARSE_FAULT] {}\n", hash_tag));
                     continue;
                 }
-                if line.starts_with("[PARSE_FAULT_ACTION]")
-                    || line.starts_with("[PARSE_FAULT_ITEM]")
-                    || line.starts_with("[PARSE_FAULT_SCHEMA]")
+                if line.starts_with(crate::evidence_markers::tag::PARSE_FAULT_ACTION)
+                    || line.starts_with(crate::evidence_markers::tag::PARSE_FAULT_ITEM)
+                    || line.starts_with(crate::evidence_markers::tag::PARSE_FAULT_SCHEMA)
                 {
                     in_old_block = false;
                     continue;
@@ -647,15 +647,15 @@ impl CorticalLoop {
             .iter()
             .rposition(|l| {
                 let t = l.trim_start();
-                t.starts_with("[CONFORMANCE_PROGRESS_STEP]")
-                    || t.starts_with("[CODER_RECOVERY]")
-                    || t.starts_with("[CONFORMANCE_PASSED]")
+                t.starts_with(crate::evidence_markers::tag::CONFORMANCE_PROGRESS_STEP)
+                    || t.starts_with(crate::evidence_markers::tag::CODER_RECOVERY)
+                    || t.starts_with(crate::evidence_markers::tag::CONFORMANCE_PASSED)
             })
             .map(|idx| idx + 1)
             .unwrap_or(0);
         let is_fail_line = |l: &&str| {
             l.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
-                || l.starts_with("[PRIOR_CONFORMANCE_FAILED]")
+                || l.starts_with(crate::evidence_markers::tag::PRIOR_CONFORMANCE_FAILED)
         };
         let stalled_conformance_fails =
             ev_lines[last_progress_idx..].iter().filter(|l| is_fail_line(l)).count();
@@ -689,7 +689,7 @@ impl CorticalLoop {
             let mut cleaned_lines = Vec::new();
             let mut in_slice = false;
             for line in session.local_evidence.lines() {
-                if line.starts_with("[CONFORMANCE_FILE_SLICE] ") {
+                if line.strip_prefix(crate::evidence_markers::tag::CONFORMANCE_FILE_SLICE).is_some_and(|r| r.starts_with(' ')) {
                     in_slice = true;
                     continue;
                 }
@@ -700,15 +700,15 @@ impl CorticalLoop {
                     continue;
                 }
                 if line.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
-                    || line.starts_with("[PRIOR_CONFORMANCE_FAILED]")
-                    || line.starts_with("[CONFORMANCE_PROGRESS]")
-                    || line.starts_with("[PARSE_FAULT]")
-                    || line.starts_with("[PRIOR_PARSE_FAULT]")
-                    || line.starts_with("[PARSE_FAULT_ACTION]")
-                    || line.starts_with("[PARSE_FAULT_ITEM]")
-                    || line.starts_with("[PARSE_FAULT_SCHEMA]")
-                    || line.starts_with("[CONFORMANCE_EDIT_NOTE]")
-                    || line.starts_with("[CONF_STATE_HASH:")
+                    || line.starts_with(crate::evidence_markers::tag::PRIOR_CONFORMANCE_FAILED)
+                    || line.starts_with(crate::evidence_markers::tag::CONFORMANCE_PROGRESS)
+                    || line.starts_with(crate::evidence_markers::tag::PARSE_FAULT)
+                    || line.starts_with(crate::evidence_markers::tag::PRIOR_PARSE_FAULT)
+                    || line.starts_with(crate::evidence_markers::tag::PARSE_FAULT_ACTION)
+                    || line.starts_with(crate::evidence_markers::tag::PARSE_FAULT_ITEM)
+                    || line.starts_with(crate::evidence_markers::tag::PARSE_FAULT_SCHEMA)
+                    || line.starts_with(crate::evidence_markers::tag::CONFORMANCE_EDIT_NOTE)
+                    || line.starts_with(crate::evidence_markers::tag::CONF_STATE_HASH_PREFIX)
                 {
                     continue;
                 }

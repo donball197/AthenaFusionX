@@ -561,7 +561,7 @@ impl CorticalLoop {
                     || t.starts_with(crate::evidence_markers::tag::DIFF_PATCH_OK)
                     || t.starts_with(crate::evidence_markers::tag::REPLACE_LINES_OK)
                     || t.starts_with(crate::evidence_markers::tag::RUN_TESTS_OK)
-                    || t.starts_with("[ACTION FAILED]")
+                    || t.starts_with(crate::evidence_markers::tag::ACTION_FAILED)
             })
         });
         if session.last_critic_rejected_actions.as_ref() == Some(current_action_keys)
@@ -584,7 +584,7 @@ impl CorticalLoop {
                 let mut n = 0usize;
                 for l in clean.lines() {
                     let t = l.trim_start();
-                    if t.starts_with("[CRITIC_REPEAT_VETO]") {
+                    if t.starts_with(crate::evidence_markers::tag::CRITIC_REPEAT_VETO) {
                         n += 1;
                     } else if t
                         .strip_prefix('[')
@@ -924,7 +924,7 @@ impl CorticalLoop {
                 let stalled_tag = format!("[AST_TARGET_STALLED]:{}:{}", p, fn_name);
                 let since_edit = session
                     .local_evidence
-                    .rfind("[CONFORMANCE_EDIT_NOTE]")
+                    .rfind(crate::evidence_markers::tag::CONFORMANCE_EDIT_NOTE)
                     .map(|i| &session.local_evidence[i..])
                     .unwrap_or(&session.local_evidence);
                 if !since_edit.contains(&stalled_tag) {
@@ -1009,7 +1009,7 @@ impl CorticalLoop {
                 let mutation_succeeded = scope.contains(crate::evidence_markers::tag::REPLACE_LINES_OK)
                     || scope.contains(crate::evidence_markers::tag::DIFF_PATCH_OK)
                     || scope.contains(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
-                    || scope.contains("[CONFORMANCE_EDIT_NOTE]");
+                    || scope.contains(crate::evidence_markers::tag::CONFORMANCE_EDIT_NOTE);
                 std::path::Path::new(path).exists()
                     && !slice_covers_path
                     && (!has_physical_read_in_own_evidence(&session.local_evidence, path)
