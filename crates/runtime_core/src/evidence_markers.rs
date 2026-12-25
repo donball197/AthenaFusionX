@@ -1383,6 +1383,8 @@ pub mod tag {
     pub const ACTION_FAILED: &str = "[ACTION FAILED]";
     pub const ACTION_GATE_SECURITY_VIOLATION: &str = "[ACTION_GATE_SECURITY_VIOLATION]";
     pub const ANTI_LOOP: &str = "[ANTI-LOOP]";
+    pub const AST_TARGET_STALLED: &str = "[AST_TARGET_STALLED]";
+    pub const AST_TARGET_STALLED_PREFIX: &str = "[AST_TARGET_STALLED]:";
     pub const ATOMIC_PATCH_OK: &str = "[ATOMIC_PATCH_OK]";
     pub const AUTO_HALT_REJECT: &str = "[AUTO_HALT_REJECT]";
     pub const AUTO_VERIFY_READ: &str = "[AUTO_VERIFY_READ]";
@@ -1393,6 +1395,7 @@ pub mod tag {
     pub const COMPILE_FAIL: &str = "[COMPILE_FAIL]";
     pub const COMPILE_OK: &str = "[COMPILE_OK]";
     pub const CONF_STATE_HASH_PREFIX: &str = "[CONF_STATE_HASH:";
+    pub const CONF_STATE_PREFIX: &str = "[CONF_STATE_";
     pub const CONF_STATE_REASON_PREFIX: &str = "[CONF_STATE_REASON:";
     pub const CONFORMANCE_EDIT_NOTE: &str = "[CONFORMANCE_EDIT_NOTE]";
     pub const CONFORMANCE_FILE_SLICE: &str = "[CONFORMANCE_FILE_SLICE]";
@@ -1420,6 +1423,7 @@ pub mod tag {
     pub const HALT_REJECTED_SUMMARY_MISMATCH: &str = "[HALT_REJECTED_SUMMARY_MISMATCH]";
     pub const HALT_REJECTED_SYMBOLS: &str = "[HALT_REJECTED_SYMBOLS]";
     pub const HALT_REJECTED_VERIFY_READ: &str = "[HALT_REJECTED_VERIFY_READ]";
+    pub const INHERITED_EVIDENCE_BODY_PREFIX: &str = "[INHERITED_EVIDENCE_BODY_";
     pub const LOOP_VETO: &str = "[LOOP_VETO]";
     pub const MIRROR_DELEGATION_REQUESTED: &str = "[MIRROR_DELEGATION_REQUESTED]";
     pub const NODE_PHASE: &str = "[NODE PHASE]";
@@ -1430,6 +1434,7 @@ pub mod tag {
     pub const PARSE_FAULT_SCHEMA: &str = "[PARSE_FAULT_SCHEMA]";
     pub const PATCH_FUNCTION_OK: &str = "[PATCH_FUNCTION_OK]";
     pub const PATCH_IDEMPOTENT_OK: &str = "[PATCH_IDEMPOTENT_OK]";
+    pub const PATCH_MUTATION_VERIFIED: &str = "[PATCH_MUTATION_VERIFIED]";
     pub const PATCH_OK: &str = "[PATCH_OK]";
     pub const PATH_DOES_NOT_EXIST: &str = "[PATH_DOES_NOT_EXIST]";
     pub const PRIOR_CONFORMANCE_FAILED: &str = "[PRIOR_CONFORMANCE_FAILED]";
