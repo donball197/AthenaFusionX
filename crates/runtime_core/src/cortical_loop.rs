@@ -30,6 +30,8 @@ use crate::world_model::WorldModel;
 
 mod critic;
 mod evaluate;
+mod evaluate_calibration;
+mod evaluate_halt;
 mod execute;
 mod parse_recovery;
 mod phase_transition;
