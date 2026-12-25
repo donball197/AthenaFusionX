@@ -336,6 +336,16 @@ impl CorticalLoop {
                     session
                         .local_evidence
                         .push_str(&format!("[CRITIC_VETO] {}\n", why));
+                    let detail = match actions.as_slice() {
+                        [AgentAction::WriteFile { content, .. }] => {
+                            crate::cortical::compile_gate::rust_parse_error(content)
+                        }
+                        _ => None,
+                    };
+                    if let Some(err) = detail {
+                        self.log(err.clone());
+                        session.local_evidence.push_str(&format!("{}\n", err));
+                    }
                     return Ok(CortexState::Strategize);
                 }
                 Gate::AskCritic => {}
