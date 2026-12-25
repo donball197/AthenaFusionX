@@ -9,6 +9,30 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
+/// Drop a leading fence or leaked language label from model-written code.
+fn strip_code_wrapper(path: &str, source: String) -> String {
+    let labels: &[&str] = match Path::new(path).extension().and_then(|e| e.to_str()) {
+        Some("rs") => &["rust", "rs"],
+        Some("ts") => &["typescript", "ts"],
+        Some("js") => &["javascript", "js"],
+        Some("go") => &["go", "golang"],
+        Some("svelte") => &["svelte"],
+        _ => return source,
+    };
+    let mut lines: Vec<&str> = source.trim_end().lines().collect();
+    let wrapped = lines.first().map(|l| l.trim()).is_some_and(|first| {
+        first.starts_with("```") || labels.iter().any(|l| first.eq_ignore_ascii_case(l))
+    });
+    if !wrapped {
+        return source;
+    }
+    lines.remove(0);
+    if lines.last().is_some_and(|l| l.trim() == "```") {
+        lines.pop();
+    }
+    format!("{}\n", lines.join("\n"))
+}
+
 // PYTHON_WRITE_BOUNDARY_GATE_V1
 //
 // Sanitize only known model-output wrappers. Do not rewrite Python source.
@@ -772,7 +796,7 @@ impl RoboticExecutor {
                     validate_python_write_source(&path, &sanitized).await?;
                     sanitized
                 } else {
-                    content
+                    strip_code_wrapper(&path, content)
                 };
 
                 let workspace_root = resolve_workspace_root()?;
@@ -2202,5 +2226,18 @@ mod venv_pytest_tests {
         assert_eq!(resolve_venv_pytest_command(chained), chained);
         let explicit = ".venv/bin/python -m pytest -q a.py";
         assert_eq!(resolve_venv_pytest_command(explicit), explicit);
+    }
+}
+
+#[cfg(test)]
+mod code_wrapper_tests {
+    use super::strip_code_wrapper as f;
+
+    #[test]
+    fn strips_wrappers_only() {
+        assert_eq!(f("a.ts", "typescript\nlet a = 1;\n".into()), "let a = 1;\n");
+        assert_eq!(f("a.rs", "```rust\nfn a() {}\n```".into()), "fn a() {}\n");
+        assert_eq!(f("a.go", "package main\n".into()), "package main\n");
+        assert_eq!(f("a.md", "```rust\n```\n".into()), "```rust\n```\n");
     }
 }

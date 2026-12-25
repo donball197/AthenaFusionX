@@ -210,11 +210,10 @@ pub(super) fn strip_outer_markdown_fence(raw: &str) -> String {
 
 pub(super) fn strip_code_fences(raw: &str) -> String {
     let t = raw.trim();
-    let t = t
-        .strip_prefix("```python")
-        .or_else(|| t.strip_prefix("```py"))
-        .or_else(|| t.strip_prefix("```"))
-        .unwrap_or(t);
+    let t = match t.strip_prefix("```") {
+        Some(rest) => rest.split_once('\n').map_or(rest, |(_, body)| body),
+        None => t,
+    };
     let t = t.trim_start_matches(['\r', '\n']);
     let t = if let Some(rest) = t.strip_prefix("python\n").or_else(|| t.strip_prefix("python\r\n"))
     {
@@ -564,5 +563,17 @@ mod still_needs_read_tests {
     fn no_file_list_falls_back_to_any_read() {
         assert!(needs_read("read_file things", ""));
         assert!(!needs_read("read_file things", "[READ_OK] x"));
+    }
+}
+
+#[cfg(test)]
+mod fence_tag_tests {
+    use super::strip_code_fences as f;
+
+    #[test]
+    fn drops_any_language_tag() {
+        assert_eq!(f("```rust\nfn a() {}\n```"), "fn a() {}\n");
+        assert_eq!(f("```typescript\nlet a = 1;\n```"), "let a = 1;\n");
+        assert_eq!(f("package main\n"), "package main\n");
     }
 }

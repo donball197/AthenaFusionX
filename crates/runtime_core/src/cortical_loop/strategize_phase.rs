@@ -517,6 +517,28 @@ impl CorticalLoop {
         scratch.pytest_failure_unresolved,
         scratch.stuck_forced_reread_target.is_some(),
     );
+    {
+        use crate::completion_engine::CompletionCondition as C;
+        let conds = &session.contract.conditions;
+        let command_only = scratch.unwritten_targets.is_empty()
+            && conds.iter().any(|c| matches!(c, C::CommandMarkerAcquired))
+            && conds.iter().all(|c| matches!(c, C::CommandMarkerAcquired | C::HaltDelivered));
+        let last_exit_ok = session
+            .local_evidence
+            .rsplit_once("Status: exit status: ")
+            .is_some_and(|(_, rest)| rest.lines().next().map(str::trim) == Some("0"));
+        if command_only
+            && last_exit_ok
+            && crate::outcome_verifier::OutcomeVerifier::unmet_conditions(
+                &session.local_evidence, 1.0, &[C::CommandMarkerAcquired],
+            )
+            .is_empty()
+        {
+            scratch.active_strategy = "halt".to_string();
+            self.log(">> [CORTEX] Command succeeded; forcing `halt`.".to_string());
+        }
+    }
+
         StrategyPhaseState {
             active_strategy: std::mem::take(&mut scratch.active_strategy),
             unwritten_targets: std::mem::take(&mut scratch.unwritten_targets),
