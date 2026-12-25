@@ -28,7 +28,12 @@ pub(super) fn deterministic_bypass(
         _ => false,
     });
 
+    let json_write = actions.iter().any(|a| {
+        matches!(a, AgentAction::WriteFile { path, .. } if path.ends_with(".json"))
+    });
+
     if !semantic_report_write
+        && !json_write
         && !retry_after_reject
         && crate::contract_status::proposal_advances_contract(
             actions,
