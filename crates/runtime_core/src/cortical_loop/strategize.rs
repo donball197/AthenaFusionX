@@ -71,6 +71,36 @@ impl CorticalLoop {
         mission: &str,
         world_context: &str,
     ) -> Result<CortexState> {
+        let conditions = &session.contract.conditions;
+        let evidence = &session.local_evidence;
+        let retired = session.graph.retire_spent(|content| {
+            use crate::completion_engine::CompletionCondition as C;
+            let Some(path) = content
+                .strip_prefix("read_file:")
+                .or_else(|| content.strip_prefix("write_file:"))
+            else {
+                return false;
+            };
+            let mut mine = conditions
+                .iter()
+                .filter(|c| {
+                    matches!(c, C::ReadPathAcquired { path: p } | C::WritePathAcquired { path: p }
+                        if p.as_str() == path)
+                })
+                .peekable();
+            mine.peek().is_some()
+                && mine.all(|c| {
+                    crate::outcome_verifier::OutcomeVerifier::mission_completion_authorized(
+                        evidence,
+                        1.0,
+                        std::slice::from_ref(c),
+                    )
+                })
+        });
+        if retired > 0 {
+            self.log(format!(">> [CORTEX] Retired {} finished hypotheses.", retired));
+        }
+
         let best_node = match session.graph.select_best_hypothesis().cloned() {
             Some(node) => node,
             None => {

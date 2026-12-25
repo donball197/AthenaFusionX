@@ -161,6 +161,24 @@ impl CognitiveGraph {
             })
     }
 
+    /// Zero finished hypotheses, but only while unfinished ones remain.
+    pub fn retire_spent(&mut self, is_spent: impl Fn(&str) -> bool) -> usize {
+        let live = |n: &CognitiveNode| {
+            matches!(n.kind, NodeKind::Hypothesis) && n.belief_score >= SELECT_FLOOR
+        };
+        if !self.nodes.values().any(|n| live(n) && !is_spent(&n.content)) {
+            return 0;
+        }
+        let mut retired = 0;
+        for n in self.nodes.values_mut() {
+            if live(n) && is_spent(&n.content) {
+                n.belief_score = 0.0;
+                retired += 1;
+            }
+        }
+        retired
+    }
+
     /// Count Hypothesis nodes currently selectable (>= SELECT_FLOOR).
     pub fn live_hypothesis_count(&self) -> usize {
         self.nodes
