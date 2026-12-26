@@ -288,9 +288,10 @@ async fn plan_and_preflight(
             n.success_criteria.iter().any(|c| {
                 let t = c.trim();
                 if let Some(p) = t.strip_prefix("WRITE_OK:") {
-                    return crate::evidence_paths::paths_equivalent(
+                    return crate::deliverable_match::deliverable_matches(
                         p.trim(),
                         expected_path.as_str(),
+                        raw_directive,
                     );
                 }
                 if let Some(rest) = t
@@ -300,7 +301,11 @@ async fn plan_and_preflight(
                 {
                     let p = rest.split(':').next().unwrap_or("").trim();
                     return !p.is_empty()
-                        && crate::evidence_paths::paths_equivalent(p, expected_path.as_str());
+                        && crate::deliverable_match::deliverable_matches(
+                            p,
+                            expected_path.as_str(),
+                            raw_directive,
+                        );
                 }
                 false
             })

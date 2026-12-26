@@ -94,6 +94,7 @@ pub mod episodic;
 pub mod journal;
 
 pub mod autofix;
+pub mod deliverable_match;
 pub mod literal_content;
 #[cfg(test)]
 mod report_readonly_dryrun;
