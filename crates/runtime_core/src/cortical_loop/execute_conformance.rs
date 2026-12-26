@@ -37,6 +37,27 @@ impl CorticalLoop {
         mutation_paths: &[String],
     ) -> Vec<String> {
         let mut failures: Vec<String> = Vec::new();
+        let mut literal_paths: Vec<String> =
+            session.contract.required_artifact_paths.iter().map(|a| a.path.clone()).collect();
+        for p in mutation_paths {
+            if !literal_paths.contains(p) {
+                literal_paths.push(p.clone());
+            }
+        }
+        for p in &literal_paths {
+            let Some(want) = crate::literal_content::declared_literal(objective, p) else {
+                continue;
+            };
+            match tokio::fs::read_to_string(p).await {
+                Ok(c) if c.trim_end() != want.trim_end() => {
+                    failures.push(format!("`{p}`: content must be exactly `{want}`"))
+                }
+                Ok(_) => {}
+                // Not written yet: WritePathAcquired already covers it.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => failures.push(format!("`{p}`: literal check could not read file: {e}")),
+            }
+        }
         for p in mutation_paths.iter().filter(|p| {
             p.ends_with(".py") || p.ends_with(".rs") || p.ends_with(".ts") || p.ends_with(".js")
         }) {
