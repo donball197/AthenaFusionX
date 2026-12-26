@@ -7,7 +7,6 @@
 use crate::cognition::epistemic_session::EpistemicSession;
 use crate::cortical_loop::CorticalLoop;
 
-
 /// Cap mutation strategies for completed patch targets.
 ///
 /// A completed target must not regain priority through a different
@@ -19,10 +18,8 @@ fn cap_completed_patch_targets(
     let (mut done, mut unmet) = (Vec::new(), Vec::new());
 
     for condition in session.contract.conditions.iter() {
-        if let crate::completion_engine::CompletionCondition::PatchPathAcquired {
-            path,
-            ..
-        } = condition
+        if let crate::completion_engine::CompletionCondition::PatchPathAcquired { path, .. } =
+            condition
         {
             if crate::cortical::contract_advance::condition_is_met(
                 condition,
@@ -38,9 +35,7 @@ fn cap_completed_patch_targets(
     // If any condition for an equivalent path remains unmet,
     // do not cap that target yet.
     done.retain(|path| {
-        !unmet.iter().any(|unmet_path| {
-            crate::evidence_paths::paths_equivalent(path, unmet_path)
-        })
+        !unmet.iter().any(|unmet_path| crate::evidence_paths::paths_equivalent(path, unmet_path))
     });
 
     session.graph.cap_matching(
@@ -52,9 +47,7 @@ fn cap_completed_patch_targets(
                     (path, true)
                 } else if let Some(rest) = strategy.strip_prefix("patch_function:") {
                     // The function suffix is not part of the file path.
-                    let path = rest.split_once(':')
-                        .map(|(path, _function)| path)
-                        .unwrap_or(rest);
+                    let path = rest.split_once(':').map(|(path, _function)| path).unwrap_or(rest);
                     (path, true)
                 } else {
                     ("", false)
@@ -62,10 +55,7 @@ fn cap_completed_patch_targets(
 
             recognized
                 && done.iter().any(|completed_path| {
-                    crate::evidence_paths::paths_equivalent(
-                        completed_path,
-                        strategy_path,
-                    )
+                    crate::evidence_paths::paths_equivalent(completed_path, strategy_path)
                 })
         },
         0.10,
@@ -201,7 +191,9 @@ impl CorticalLoop {
         // so strict action_matches_strategy does not reject mutation proposals
         // while active_strategy is still read_file.
         {
-            let read_ok_done = session.local_evidence.contains(crate::evidence_markers::tag::READ_OK)
+            let read_ok_done = session
+                .local_evidence
+                .contains(crate::evidence_markers::tag::READ_OK)
                 || session.local_evidence.contains(crate::evidence_markers::tag::READ_FUNCTION_OK)
                 || session.local_evidence.contains(crate::evidence_markers::tag::READ_CHUNK_OK);
             // FOREVER FIX: only real source-patch conditions arm the pivot.
@@ -244,7 +236,9 @@ impl CorticalLoop {
             }
             let patch_marker_needed = has_source_patch_condition
                 || (mission_asks_source_mutation && !session.contract.read_only);
-            let already_mutated = session.local_evidence.contains(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
+            let already_mutated = session
+                .local_evidence
+                .contains(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
                 || session.local_evidence.contains(crate::evidence_markers::tag::DIFF_PATCH_OK)
                 || session.local_evidence.contains(crate::evidence_markers::tag::REPLACE_LINES_OK)
                 || session.local_evidence.contains(crate::evidence_markers::tag::WRITE_OK);
@@ -304,13 +298,17 @@ impl CorticalLoop {
                             target_path = Some(p.to_string());
                             break;
                         }
-                    } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::READ_FUNCTION_OK) {
+                    } else if let Some(rest) =
+                        t.strip_prefix(crate::evidence_markers::tag::READ_FUNCTION_OK)
+                    {
                         let p = rest.trim().split(':').next().unwrap_or("").trim();
                         if !p.is_empty() && p.ends_with(".rs") {
                             target_path = Some(p.to_string());
                             break;
                         }
-                    } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::READ_CHUNK_OK) {
+                    } else if let Some(rest) =
+                        t.strip_prefix(crate::evidence_markers::tag::READ_CHUNK_OK)
+                    {
                         let p = rest.split_whitespace().next().unwrap_or("").trim();
                         if !p.is_empty() && p.ends_with(".rs") {
                             target_path = Some(p.to_string());
@@ -348,7 +346,10 @@ impl CorticalLoop {
                         }
                         if func_from_strategy.is_none() {
                             for line in session.local_evidence.lines().rev() {
-                                if let Some(rest) = line.trim().strip_prefix(crate::evidence_markers::tag::READ_FUNCTION_OK) {
+                                if let Some(rest) = line
+                                    .trim()
+                                    .strip_prefix(crate::evidence_markers::tag::READ_FUNCTION_OK)
+                                {
                                     let f = rest.trim().split(':').nth(1).unwrap_or("").trim();
                                     if !f.is_empty() {
                                         func_from_strategy = Some(f.to_string());
@@ -424,7 +425,9 @@ impl CorticalLoop {
                         let mut strats: Vec<String> = Vec::new();
                         for (kind, contract_path, fn_opt) in &typed_patch_requirements {
                             let strat = match kind.as_str() {
-                                "DIFF_PATCH_OK" | "ANY_PATCH" => format!("diff_patch:{}", contract_path),
+                                "DIFF_PATCH_OK" | "ANY_PATCH" => {
+                                    format!("diff_patch:{}", contract_path)
+                                }
                                 "REPLACE_LINES_OK" => format!("replace_lines:{}", contract_path),
                                 "PATCH_FUNCTION_OK" => match fn_opt.as_ref().or(fn_name.as_ref()) {
                                     Some(f) => format!("patch_function:{}:{}", contract_path, f),
@@ -1582,7 +1585,6 @@ mod contract_first_cmd_guard_tests {
     }
 }
 
-
 #[cfg(test)]
 mod target_drift_tests {
     use super::*;
@@ -1602,43 +1604,26 @@ mod target_drift_tests {
         strategy: &str,
         belief: f32,
     ) -> uuid::Uuid {
-        session.graph.add_node(
-            NodeKind::Hypothesis,
-            strategy,
-            belief,
-            100,
-        )
+        session.graph.add_node(NodeKind::Hypothesis, strategy, belief, 100)
     }
 
     #[test]
     fn completed_target_caps_all_mutation_strategies_but_preserves_unmet_target() {
         let mut session =
-            crate::cognition::epistemic_session::EpistemicSession::new(
-                "edit two files",
-            );
+            crate::cognition::epistemic_session::EpistemicSession::new("edit two files");
 
-        session.contract.conditions = vec![
-            patch("a.toml"),
-            patch("b.json"),
-        ];
+        session.contract.conditions = vec![patch("a.toml"), patch("b.json")];
 
         // The verifier must recognize the ./ path variant.
-        session.local_evidence =
-            "[DIFF_PATCH_OK] Applied changes to ./a.toml\n".to_string();
+        session.local_evidence = "[DIFF_PATCH_OK] Applied changes to ./a.toml\n".to_string();
 
-        let done_diff =
-            add_strategy(&mut session, "diff_patch:a.toml", 0.97);
-        let done_replace =
-            add_strategy(&mut session, "replace_lines:./a.toml", 0.91);
-        let done_function =
-            add_strategy(&mut session, "patch_function:a.toml:init", 0.88);
+        let done_diff = add_strategy(&mut session, "diff_patch:a.toml", 0.97);
+        let done_replace = add_strategy(&mut session, "replace_lines:./a.toml", 0.91);
+        let done_function = add_strategy(&mut session, "patch_function:a.toml:init", 0.88);
 
-        let todo_diff =
-            add_strategy(&mut session, "diff_patch:b.json", 0.56);
-        let todo_replace =
-            add_strategy(&mut session, "replace_lines:b.json", 0.57);
-        let todo_function =
-            add_strategy(&mut session, "patch_function:b.json:init", 0.58);
+        let todo_diff = add_strategy(&mut session, "diff_patch:b.json", 0.56);
+        let todo_replace = add_strategy(&mut session, "replace_lines:b.json", 0.57);
+        let todo_function = add_strategy(&mut session, "patch_function:b.json:init", 0.58);
 
         cap_completed_patch_targets(&mut session);
 
@@ -1654,9 +1639,7 @@ mod target_drift_tests {
     #[test]
     fn absolute_and_relative_paths_match_for_completed_target() {
         let mut session =
-            crate::cognition::epistemic_session::EpistemicSession::new(
-                "edit one file",
-            );
+            crate::cognition::epistemic_session::EpistemicSession::new("edit one file");
 
         let absolute_path = std::env::current_dir()
             .expect("current directory")
@@ -1666,28 +1649,13 @@ mod target_drift_tests {
 
         session.contract.conditions = vec![patch("./a.toml")];
 
-        session.local_evidence = format!(
-            "[DIFF_PATCH_OK] Applied changes to {}\n",
-            absolute_path,
-        );
+        session.local_evidence = format!("[DIFF_PATCH_OK] Applied changes to {}\n", absolute_path,);
 
-        let diff = add_strategy(
-            &mut session,
-            &format!("diff_patch:{}", absolute_path),
-            0.97,
-        );
+        let diff = add_strategy(&mut session, &format!("diff_patch:{}", absolute_path), 0.97);
 
-        let replace = add_strategy(
-            &mut session,
-            "replace_lines:a.toml",
-            0.91,
-        );
+        let replace = add_strategy(&mut session, "replace_lines:a.toml", 0.91);
 
-        let function = add_strategy(
-            &mut session,
-            "patch_function:./a.toml:init",
-            0.88,
-        );
+        let function = add_strategy(&mut session, "patch_function:./a.toml:init", 0.88);
 
         cap_completed_patch_targets(&mut session);
 
@@ -1698,10 +1666,9 @@ mod target_drift_tests {
 
     #[test]
     fn unmet_condition_for_equivalent_path_prevents_premature_capping() {
-        let mut session =
-            crate::cognition::epistemic_session::EpistemicSession::new(
-                "complete both patch requirements",
-            );
+        let mut session = crate::cognition::epistemic_session::EpistemicSession::new(
+            "complete both patch requirements",
+        );
 
         session.contract.conditions = vec![
             patch("a.toml"),
@@ -1715,15 +1682,11 @@ mod target_drift_tests {
         // The DIFF_PATCH_OK requirement is met, but the function-specific
         // requirement for init is not. Equivalent paths share one target,
         // so no mutation strategy for that target may be capped yet.
-        session.local_evidence =
-            "[DIFF_PATCH_OK] Applied changes to a.toml\\n".to_string();
+        session.local_evidence = "[DIFF_PATCH_OK] Applied changes to a.toml\\n".to_string();
 
-        let diff =
-            add_strategy(&mut session, "diff_patch:a.toml", 0.97);
-        let replace =
-            add_strategy(&mut session, "replace_lines:./a.toml", 0.91);
-        let function =
-            add_strategy(&mut session, "patch_function:a.toml:init", 0.88);
+        let diff = add_strategy(&mut session, "diff_patch:a.toml", 0.97);
+        let replace = add_strategy(&mut session, "replace_lines:./a.toml", 0.91);
+        let function = add_strategy(&mut session, "patch_function:a.toml:init", 0.88);
 
         cap_completed_patch_targets(&mut session);
 

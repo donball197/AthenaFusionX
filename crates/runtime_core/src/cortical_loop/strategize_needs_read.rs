@@ -27,9 +27,9 @@ pub(super) fn still_needs_read(objective: &str, local_evidence: &str) -> bool {
             })
             .collect();
         if required.is_empty() {
-            !local_evidence
-                .lines()
-                .any(|l| crate::evidence_markers::starts_with_any(l, &crate::evidence_markers::READ_TAGS))
+            !local_evidence.lines().any(|l| {
+                crate::evidence_markers::starts_with_any(l, &crate::evidence_markers::READ_TAGS)
+            })
         } else {
             required.iter().any(|path| {
                 !crate::evidence_markers::has_read_for_path(local_evidence, path)

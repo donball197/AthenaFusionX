@@ -11,7 +11,8 @@ pub(super) fn evaluator_strategy_label(
     unresolved_pytest: bool,
     mutation_path: Option<&str>,
 ) -> String {
-    let is_read = evidence.contains(crate::evidence_markers::tag::READ_CHUNK_OK) || evidence.contains(crate::evidence_markers::tag::READ_OK);
+    let is_read = evidence.contains(crate::evidence_markers::tag::READ_CHUNK_OK)
+        || evidence.contains(crate::evidence_markers::tag::READ_OK);
     let is_search = evidence.contains(crate::evidence_markers::tag::SEARCH_CODE_OK);
     let is_write = !is_read
         && [
@@ -66,11 +67,18 @@ pub(super) fn apply_error_fallback(
 ) -> (&'static str, f32) {
     use crate::epistemic_engine::CriticResponse;
     let conformance_failed = current_evidence_has_conformance_failure(evidence);
-    let has_compile = evidence.contains(crate::evidence_markers::tag::COMPILE_OK) && !conformance_failed;
-    let has_patch = evidence.contains(crate::evidence_markers::tag::PATCH_FUNCTION_OK) && !conformance_failed;
-    let has_recon = [crate::evidence_markers::tag::READ_CHUNK_OK, crate::evidence_markers::tag::READ_OK, crate::evidence_markers::tag::READ_FUNCTION_OK, crate::evidence_markers::tag::SEARCH_CODE_OK]
-        .iter()
-        .any(|m| evidence.contains(m));
+    let has_compile =
+        evidence.contains(crate::evidence_markers::tag::COMPILE_OK) && !conformance_failed;
+    let has_patch =
+        evidence.contains(crate::evidence_markers::tag::PATCH_FUNCTION_OK) && !conformance_failed;
+    let has_recon = [
+        crate::evidence_markers::tag::READ_CHUNK_OK,
+        crate::evidence_markers::tag::READ_OK,
+        crate::evidence_markers::tag::READ_FUNCTION_OK,
+        crate::evidence_markers::tag::SEARCH_CODE_OK,
+    ]
+    .iter()
+    .any(|m| evidence.contains(m));
 
     let (tag, mod_val, maybe_eval) = if has_compile {
         (
@@ -142,7 +150,6 @@ pub(crate) fn deterministic_checks_pass(
     }
 }
 
-
 impl CorticalLoop {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn calibrate_search_and_progress(
@@ -180,12 +187,8 @@ impl CorticalLoop {
                         .to_string(),
                 );
                 session.record_evidence(evidence, &eval, h_id);
-                let after = session
-                    .graph
-                    .nodes
-                    .get(&h_id)
-                    .map(|n| n.belief_score)
-                    .unwrap_or(belief);
+                let after =
+                    session.graph.nodes.get(&h_id).map(|n| n.belief_score).unwrap_or(belief);
                 append_eval_journal(
                     session.best_hypothesis_id,
                     h_content,
@@ -207,12 +210,8 @@ impl CorticalLoop {
                 }
                 session.record_evidence(evidence, &eval, h_id);
                 Self::floor_hypothesis_belief_after_failure(session, h_id, belief, 0.15);
-                let after = session
-                    .graph
-                    .nodes
-                    .get(&h_id)
-                    .map(|n| n.belief_score)
-                    .unwrap_or(belief);
+                let after =
+                    session.graph.nodes.get(&h_id).map(|n| n.belief_score).unwrap_or(belief);
                 append_eval_journal(
                     session.best_hypothesis_id,
                     h_content,
@@ -231,12 +230,21 @@ impl CorticalLoop {
         //    progress and may not be penalized.
         let mut eval = eval;
         let ev_trim = evidence.trim_start();
-        if (ev_trim.starts_with(crate::evidence_markers::tag::ACTION_FAILED)
+        let is_failed_action_without_ok = (ev_trim
+            .starts_with(crate::evidence_markers::tag::ACTION_FAILED)
             || ev_trim.starts_with(crate::evidence_markers::tag::REPLACE_LINES_REJECTED)
             || ev_trim.starts_with(crate::evidence_markers::tag::DIFF_PATCH_REJECTED)
             || ev_trim.starts_with(crate::evidence_markers::tag::WRITE_NOOP))
-            && !evidence.contains("_OK]")
-            && eval.confidence_modifier > 0.0
+            && !evidence.contains("_OK]");
+        if is_failed_action_without_ok && eval.confidence_modifier > 0.0 {
+            eval.confidence_modifier = 0.0;
+        }
+        let expects_failure = session.contract.conditions.iter().any(|c| {
+            matches!(c, crate::completion_engine::CompletionCondition::ExpectedFailureEvidenced)
+        });
+        if expects_failure
+            && ev_trim.starts_with(crate::evidence_markers::tag::CMD_ERR)
+            && eval.confidence_modifier < 0.0
         {
             eval.confidence_modifier = 0.0;
         }
@@ -251,9 +259,7 @@ impl CorticalLoop {
             ));
             eval.confidence_modifier = 0.15;
         }
-        if current_evidence_has_conformance_failure(evidence)
-            && eval.confidence_modifier > 0.0
-        {
+        if current_evidence_has_conformance_failure(evidence) && eval.confidence_modifier > 0.0 {
             self.log(format!(
                 "\x1b[1;33m>> [EVAL CALIBRATION]\x1b[0m Clamped modifier after conformance failure: {:.2} -> 0.00",
                 eval.confidence_modifier
@@ -296,10 +302,9 @@ impl CorticalLoop {
                     session.local_evidence.clone()
                 }
             };
-            let before = crate::outcome_verifier::OutcomeVerifier::unmet_conditions(
-                &pre_view, 1.0, &conds,
-            )
-            .len();
+            let before =
+                crate::outcome_verifier::OutcomeVerifier::unmet_conditions(&pre_view, 1.0, &conds)
+                    .len();
             let after_current = crate::outcome_verifier::OutcomeVerifier::unmet_conditions(
                 &session.local_evidence,
                 1.0,
@@ -310,14 +315,11 @@ impl CorticalLoop {
                 after_current
             } else {
                 let after_ev = format!("{}\n{}", session.local_evidence, evidence);
-                crate::outcome_verifier::OutcomeVerifier::unmet_conditions(
-                    &after_ev, 1.0, &conds,
-                )
-                .len()
+                crate::outcome_verifier::OutcomeVerifier::unmet_conditions(&after_ev, 1.0, &conds)
+                    .len()
             };
             let after = after_current.min(after_synth);
-            let is_no_match_search =
-                evidence.contains("No code matches found in specified path.");
+            let is_no_match_search = evidence.contains("No code matches found in specified path.");
             // A halt that admits an unmet criterion / gate refusal reaches
             // `after < before` only because HaltDelivered itself became satisfied.
             // That is not progress; do not floor its (negative) modifier.
@@ -342,6 +344,7 @@ impl CorticalLoop {
                 && eval.confidence_modifier < 0.10
                 && !is_no_match_search
                 && !halt_admits_failure
+                && !is_failed_action_without_ok
             {
                 self.log(format!(
                     "\x1b[1;36m>> [PROGRESS FLOOR] unmet {} -> {}; modifier {:.2} -> 0.10\x1b[0m",
@@ -419,7 +422,6 @@ pub(super) fn has_unresolved_conformance_failure(local_evidence: &str) -> bool {
         .facts(None)
         .conformance_currently_failed
 }
-
 
 #[cfg(test)]
 mod eval_calibration_tests {

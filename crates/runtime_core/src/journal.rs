@@ -230,8 +230,7 @@ impl JournalFileLock {
         let mut lock_os = journal_path.as_os_str().to_os_string();
         lock_os.push(".lock");
         let lock_path = std::path::PathBuf::from(lock_os);
-        let file =
-            std::fs::OpenOptions::new()
+        let file = std::fs::OpenOptions::new()
             .create(true)
             .write(true)
             .read(true)

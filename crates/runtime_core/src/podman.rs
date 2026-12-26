@@ -39,10 +39,7 @@ impl PodmanShield {
         Self::execute_with_timeout_capture_status(command, DEFAULT_TIMEOUT)
     }
 
-    pub fn execute_with_timeout_capture_status(
-        command: &str,
-        timeout: Duration,
-    ) -> Result<Output> {
+    pub fn execute_with_timeout_capture_status(command: &str, timeout: Duration) -> Result<Output> {
         if let Err(e) =
             crate::arbiter_agent::ArbiterAgent::validate_action("execute_command", command)
         {

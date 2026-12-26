@@ -369,7 +369,9 @@ fn extract_directive_dir_prefix(directive: &str) -> Option<String> {
         let prep = pair[0].trim_matches(|c: char| !c.is_ascii_alphanumeric()).to_ascii_lowercase();
         if matches!(prep.as_str(), "in" | "under" | "inside") {
             let dir = pair[1]
-                .trim_matches(|c: char| !c.is_alphanumeric() && c != '/' && c != '_' && c != '-' && c != '.')
+                .trim_matches(|c: char| {
+                    !c.is_alphanumeric() && c != '/' && c != '_' && c != '-' && c != '.'
+                })
                 .trim_end_matches('/');
             if !dir.is_empty() && dir.contains('/') && !dir.contains("..") {
                 return Some(dir.to_string());
@@ -438,9 +440,7 @@ fn apply_write_deliverable_criterion(graph: &mut TaskGraph, directive: &str) {
             && (!t.starts_with('/') || crate::executor::is_authorized_external_path_str(t))
             && !targets.iter().any(|e| e == t)
             && !(!t.contains('/')
-                && targets.iter().any(|e| {
-                    e.contains('/') && e.rsplit('/').next() == Some(t)
-                }))
+                && targets.iter().any(|e| e.contains('/') && e.rsplit('/').next() == Some(t)))
         {
             targets.push(t.to_string());
         }
@@ -450,11 +450,16 @@ fn apply_write_deliverable_criterion(graph: &mut TaskGraph, directive: &str) {
     }
     for target in targets {
         let covered = graph.nodes.values().any(|n| {
-            n.objective.contains(target.as_str())
-                || n.success_criteria.iter().any(|c| {
-                    let t = c.trim();
-                    t.starts_with("WRITE_OK:") && t.ends_with(&target)
-                })
+            n.success_criteria.iter().any(|c| {
+                let t = c.trim();
+                if let Some(p) = t.strip_prefix("WRITE_OK:") {
+                    return crate::evidence_paths::paths_equivalent(p.trim(), &target);
+                }
+                if let Some(p) = patch_criterion_target_path(t) {
+                    return crate::evidence_paths::paths_equivalent(p, &target);
+                }
+                false
+            })
         });
         if covered {
             continue;
@@ -468,20 +473,23 @@ fn apply_write_deliverable_criterion(graph: &mut TaskGraph, directive: &str) {
                 .nodes
                 .iter()
                 .filter(|(_, n)| {
-                    n.objective.contains(file_name)
+                    n.objective.contains(&target)
+                        || n.success_criteria.iter().any(|c| c.contains(&target))
+                        || n.objective.contains(file_name)
                         || n.success_criteria.iter().any(|c| c.contains(file_name))
                 })
                 .map(|(id, _)| id.clone())
                 .collect()
         };
         named_nodes.sort_by_key(|id| {
-            (
-                graph.nodes[id]
-                    .success_criteria
-                    .iter()
-                    .any(|c| c.trim().starts_with("COMMAND_OK:")),
-                std::cmp::Reverse(graph.nodes[id].success_criteria.len()),
-            )
+            let n = &graph.nodes[id];
+            let mentions_exact = n.objective.contains(&target)
+                || n.success_criteria.iter().any(|c| c.contains(&target));
+            let is_cmd = n.success_criteria.iter().any(|c| {
+                let ct = c.trim();
+                ct == "CMD_OK" || ct.starts_with("CMD_OK:") || ct.starts_with("COMMAND_OK:")
+            });
+            (!mentions_exact, is_cmd, std::cmp::Reverse(n.success_criteria.len()), id.clone())
         });
 
         let mut sinks: Vec<String> = graph
@@ -3123,6 +3131,61 @@ fn apply_patch_criterion_normalization(graph: &mut TaskGraph, directive: &str) {
     }
 }
 
+#[cfg(test)]
+mod write_deliverable_enforcement_tests {
+    use super::apply_write_deliverable_criterion;
+    use crate::orchestrator_v2::task_graph::{TaskExecutionState, TaskGraph, TaskNode, TaskStatus};
+    use std::collections::HashMap;
+
+    fn mk_node(id: &str, objective: &str, criteria: Vec<&str>) -> TaskNode {
+        TaskNode {
+            id: id.to_string(),
+            deps: vec![],
+            required_agent: "CodeAnalyzer".to_string(),
+            status: TaskStatus::Pending,
+            objective: objective.to_string(),
+            success_criteria: criteria.into_iter().map(str::to_string).collect(),
+            execution_state: TaskExecutionState::default(),
+            output_evidence: None,
+            priority: 1,
+        }
+    }
+
+    #[test]
+    fn injects_write_ok_even_when_objective_mentions_path_with_only_read_ok() {
+        let mut nodes = HashMap::new();
+        nodes.insert(
+            "t1".to_string(),
+            mk_node(
+                "t1",
+                "Create tmp/stress/a1/add.ts with export function add",
+                vec!["READ_OK:tmp/stress/a1/add.ts"],
+            ),
+        );
+        let mut graph = TaskGraph { nodes };
+        apply_write_deliverable_criterion(
+            &mut graph,
+            "Create tmp/stress/a1/add.ts exporting add(a, b)",
+        );
+        assert!(
+            graph.nodes["t1"].success_criteria.iter().any(|c| c == "WRITE_OK:tmp/stress/a1/add.ts"),
+            "expected WRITE_OK injection, got: {:?}",
+            graph.nodes["t1"].success_criteria
+        );
+    }
+
+    #[test]
+    fn does_not_duplicate_existing_write_or_patch_criterion() {
+        let mut nodes = HashMap::new();
+        nodes.insert(
+            "t1".to_string(),
+            mk_node("t1", "Create tmp/stress/a1/add.rs", vec!["WRITE_OK:tmp/stress/a1/add.rs"]),
+        );
+        let mut graph = TaskGraph { nodes };
+        apply_write_deliverable_criterion(&mut graph, "Create tmp/stress/a1/add.rs");
+        assert_eq!(graph.nodes["t1"].success_criteria.len(), 1);
+    }
+}
 
 #[cfg(test)]
 mod expected_failure_tests {

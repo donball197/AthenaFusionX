@@ -15,11 +15,11 @@ pub(crate) use super::preflight::{
     unresolved_pytest_conformance_needs_inspection,
 };
 pub use super::recovery_gates::auto_halt_report_aggregated;
+#[cfg(test)]
+pub(crate) use super::recovery_gates::veto_pivot_strategy;
 pub(crate) use super::recovery_gates::{
     auto_halt_report_gate_pass, strip_read_bodies_for_markers, veto_mandated_pivot_ok,
 };
-#[cfg(test)]
-pub(crate) use super::recovery_gates::veto_pivot_strategy;
 
 #[path = "strategize_codegen.rs"]
 mod strategize_codegen;
@@ -30,38 +30,38 @@ mod strategize_boundary;
 #[path = "strategize_write_gates.rs"]
 mod strategize_write_gates;
 
-#[path = "strategize_halt.rs"]
-mod strategize_halt;
+#[path = "strategize_coder_recovery.rs"]
+mod strategize_coder_recovery;
 #[path = "strategize_coverage.rs"]
 mod strategize_coverage;
 #[path = "strategize_deadlock.rs"]
 mod strategize_deadlock;
-#[path = "strategize_retry.rs"]
-mod strategize_retry;
-#[path = "strategize_source_ref.rs"]
-mod strategize_source_ref;
-#[path = "strategize_coder_recovery.rs"]
-mod strategize_coder_recovery;
+#[path = "strategize_dispatch.rs"]
+mod strategize_dispatch;
+#[path = "strategize_halt.rs"]
+mod strategize_halt;
 #[path = "strategize_halt_fast.rs"]
 mod strategize_halt_fast;
-#[path = "strategize_unread.rs"]
-mod strategize_unread;
 #[path = "strategize_locked_hint.rs"]
 mod strategize_locked_hint;
 #[path = "strategize_needs_read.rs"]
 mod strategize_needs_read;
-#[path = "strategize_parse_fault.rs"]
-mod strategize_parse_fault;
 #[path = "strategize_no_hypothesis.rs"]
 mod strategize_no_hypothesis;
-#[path = "strategize_propose.rs"]
-mod strategize_propose;
-#[path = "strategize_signals.rs"]
-mod strategize_signals;
+#[path = "strategize_parse_fault.rs"]
+mod strategize_parse_fault;
 #[path = "strategize_phase.rs"]
 mod strategize_phase;
-#[path = "strategize_dispatch.rs"]
-mod strategize_dispatch;
+#[path = "strategize_propose.rs"]
+mod strategize_propose;
+#[path = "strategize_retry.rs"]
+mod strategize_retry;
+#[path = "strategize_signals.rs"]
+mod strategize_signals;
+#[path = "strategize_source_ref.rs"]
+mod strategize_source_ref;
+#[path = "strategize_unread.rs"]
+mod strategize_unread;
 
 impl CorticalLoop {
     pub(super) async fn handle_strategize(
@@ -75,9 +75,8 @@ impl CorticalLoop {
         let evidence = &session.local_evidence;
         let retired = session.graph.retire_spent(|content| {
             use crate::completion_engine::CompletionCondition as C;
-            let Some(path) = content
-                .strip_prefix("read_file:")
-                .or_else(|| content.strip_prefix("write_file:"))
+            let Some(path) =
+                content.strip_prefix("read_file:").or_else(|| content.strip_prefix("write_file:"))
             else {
                 return false;
             };
@@ -104,9 +103,7 @@ impl CorticalLoop {
         let best_node = match session.graph.select_best_hypothesis().cloned() {
             Some(node) => node,
             None => {
-                return self
-                    .recover_no_hypothesis(session, mission, world_context)
-                    .await;
+                return self.recover_no_hypothesis(session, mission, world_context).await;
             }
         };
 
@@ -171,26 +168,26 @@ impl CorticalLoop {
         });
         if unbindable {
             let clean_ev = strip_read_bodies_for_markers(&session.local_evidence);
-            let errs = clean_ev.lines().filter(|l| {
-                let t = l.trim_start();
-                crate::evidence_markers::starts_with_any(
-                    t,
-                    &[
-                        crate::evidence_markers::tag::ACTION_FAILED,
-                        crate::evidence_markers::tag::CMD_ERR,
-                        crate::evidence_markers::tag::ACTION_GATE_SECURITY_VIOLATION,
-                        crate::evidence_markers::tag::LOOP_VETO,
-                    ],
-                )
-            }).count();
+            let errs = clean_ev
+                .lines()
+                .filter(|l| {
+                    let t = l.trim_start();
+                    crate::evidence_markers::starts_with_any(
+                        t,
+                        &[
+                            crate::evidence_markers::tag::ACTION_FAILED,
+                            crate::evidence_markers::tag::CMD_ERR,
+                            crate::evidence_markers::tag::ACTION_GATE_SECURITY_VIOLATION,
+                            crate::evidence_markers::tag::LOOP_VETO,
+                        ],
+                    )
+                })
+                .count();
             if errs >= 2 {
-                session.local_evidence.push_str(
-                    "\n[TASK_REFUSED] Unbindable effectful objective.\n",
-                );
-                self.log(
-                    ">> [CORTEX REFUSAL] Unbindable objective; failing."
-                        .to_string(),
-                );
+                session
+                    .local_evidence
+                    .push_str("\n[TASK_REFUSED] Unbindable effectful objective.\n");
+                self.log(">> [CORTEX REFUSAL] Unbindable objective; failing.".to_string());
                 return Ok(CortexState::Fail { belief: current_belief });
             }
         }
@@ -253,18 +250,19 @@ impl CorticalLoop {
             strategize_dispatch::PostProposalOutcome::Return(state) => return Ok(state),
         };
 
-        if let Some(state) = self.enforce_write_gates(
-            session,
-            mission,
-            &h_content,
-            &raw_proposal,
-            &mut phase.active_strategy,
-            current_belief,
-            allow_full_rewrite,
-            used_coder_recovery,
-            &mut actions,
-        )
-        .await
+        if let Some(state) = self
+            .enforce_write_gates(
+                session,
+                mission,
+                &h_content,
+                &raw_proposal,
+                &mut phase.active_strategy,
+                current_belief,
+                allow_full_rewrite,
+                used_coder_recovery,
+                &mut actions,
+            )
+            .await
         {
             return Ok(state);
         }
@@ -283,7 +281,6 @@ impl CorticalLoop {
         session.active_strategy = Some(phase.active_strategy);
         Ok(CortexState::Critique { actions, proposal: raw_proposal, belief: current_belief })
     }
-
 }
 
 fn objective_requires_execute_command_only(objective: &str) -> bool {
@@ -594,9 +591,7 @@ pub(super) fn write_halt_conditions_satisfied(
     });
     ((has_write_condition && no_recon_conditions)
         || SCE::reconnaissance_complete(contract, evidence, 1.0))
-        && crate::cortical::terminal_gate::post_mutation_contracts_satisfied(
-            contract, evidence,
-        )
+        && crate::cortical::terminal_gate::post_mutation_contracts_satisfied(contract, evidence)
 }
 
 #[cfg(test)]
@@ -738,13 +733,15 @@ mod post_write_command_tests {
 
     #[test]
     fn mutation_offset_and_actionable_cmd_failure_checks() {
-        let ev = concat!("[WRITE_OK] a.toml\n[READ_OK] a.toml\n",
-            "[DIFF_PATCH_OK] Applied changes to a.toml\n");
+        let ev = concat!(
+            "[WRITE_OK] a.toml\n[READ_OK] a.toml\n",
+            "[DIFF_PATCH_OK] Applied changes to a.toml\n"
+        );
         let off = super::last_artifact_mutation_offset(ev, "a.toml");
         assert!(ev[off..].starts_with("[DIFF_PATCH_OK]"));
         assert!(!ev[off..].contains("[READ_OK]"));
-        let e127 = concat!("[ACTION FAILED] exit status: 127\n",
-            "execute_command: command not found");
+        let e127 =
+            concat!("[ACTION FAILED] exit status: 127\n", "execute_command: command not found");
         assert!(!super::has_actionable_cmd_failure(e127));
         let e1 = "[ACTION FAILED] exit status: 1\nerror[E0308]";
         assert!(super::has_actionable_cmd_failure(e1));

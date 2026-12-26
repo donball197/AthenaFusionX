@@ -1143,7 +1143,8 @@ pub(crate) fn auto_halt_report_gate_pass(evidence: &str) -> String {
                 let tail_start = out_lines.len().saturating_sub(10);
                 let mut out = out_lines[tail_start..].join("\n");
                 if out.chars().count() > 600 {
-                    out = out.chars().rev().take(600).collect::<Vec<_>>().into_iter().rev().collect();
+                    out =
+                        out.chars().rev().take(600).collect::<Vec<_>>().into_iter().rev().collect();
                 }
                 commands.push((cmd, out));
             }
@@ -1210,7 +1211,11 @@ pub(crate) fn auto_halt_report_gate_pass(evidence: &str) -> String {
         r.push_str("### 4. Recorded Command Checks\n\n");
         for (idx, (cmd, out)) in commands.iter().take(6).enumerate() {
             if out.is_empty() {
-                r.push_str(&format!("- Step {}: executed `{}` with verified output.\n", idx + 1, cmd));
+                r.push_str(&format!(
+                    "- Step {}: executed `{}` with verified output.\n",
+                    idx + 1,
+                    cmd
+                ));
             } else {
                 r.push_str(&format!("- Step {}: executed `{}` — output:\n{}\n", idx + 1, cmd, out));
             }
@@ -1983,11 +1988,10 @@ mod ledger_differential_tests {
                 || t.starts_with("[WRITE_CONFORMANCE_FAILED]")
             {
                 awaiting = true;
-            } else if t.starts_with("[WRITE_OK]") && t.contains(target)
-                && awaiting {
-                    writes += 1;
-                    awaiting = false;
-                }
+            } else if t.starts_with("[WRITE_OK]") && t.contains(target) && awaiting {
+                writes += 1;
+                awaiting = false;
+            }
         }
         writes < 3
     }

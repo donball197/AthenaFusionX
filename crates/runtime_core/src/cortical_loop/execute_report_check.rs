@@ -71,7 +71,9 @@ impl CorticalLoop {
         // PHASE 3: Content-consistency check for written report artifacts.
         // Runs even under `read_only = true` (required report writes are exempted
         // from READ-ONLY VIOLATION and must still be symbol-grounded).
-        if latest_evidence.contains(crate::evidence_markers::tag::WRITE_OK) || latest_evidence.contains(crate::evidence_markers::tag::WRITE_NOOP) {
+        if latest_evidence.contains(crate::evidence_markers::tag::WRITE_OK)
+            || latest_evidence.contains(crate::evidence_markers::tag::WRITE_NOOP)
+        {
             // Prevents fabricated reports from satisfying WritePathAcquired.
             let allow_obj = !session.contract.conditions.iter().any(|c| {
                 use crate::completion_engine::CompletionCondition as CC;
@@ -116,7 +118,8 @@ impl CorticalLoop {
                     self.log(format!("\x1b[1;31m>> [REPORT CONSISTENCY] {}\x1b[0m", msg));
                     let mut kept = String::new();
                     for line in session.local_evidence.lines() {
-                        let drop = ((line.contains(crate::evidence_markers::tag::WRITE_OK) || line.contains(crate::evidence_markers::tag::WRITE_NOOP))
+                        let drop = ((line.contains(crate::evidence_markers::tag::WRITE_OK)
+                            || line.contains(crate::evidence_markers::tag::WRITE_NOOP))
                             && line.contains(p.as_str()))
                             || line.trim() == format!("[WRITE_ACCEPTED] {}", p);
                         if !drop {

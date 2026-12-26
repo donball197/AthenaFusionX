@@ -54,7 +54,8 @@ impl OutcomeVerifier {
             let met = match cond {
                 CompletionCondition::ReadMarkerAcquired => own_evidence.lines().any(|l| {
                     let t = l.trim_start();
-                    t.starts_with(crate::evidence_markers::tag::READ_OK) || t.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
+                    t.starts_with(crate::evidence_markers::tag::READ_OK)
+                        || t.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
                 }),
                 CompletionCondition::ReadPathAcquired { path } => {
                     let expected = path.trim();
@@ -63,9 +64,9 @@ impl OutcomeVerifier {
                             == nexus_evidence_requirements::assessment::Assessment::SC;
                     typed_sc || crate::evidence_paths::read_path_satisfied(local_evidence, expected)
                 }
-                CompletionCondition::SearchMarkerAcquired => {
-                    own_evidence.lines().any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::SEARCH_CODE_OK))
-                }
+                CompletionCondition::SearchMarkerAcquired => own_evidence.lines().any(|l| {
+                    l.trim_start().starts_with(crate::evidence_markers::tag::SEARCH_CODE_OK)
+                }),
                 CompletionCondition::SearchTermAcquired { term } => {
                     // Term matching lives in evidence_markers::search_term_satisfied --
                     // shared with orchestrator_v2/verifier.rs so the two
@@ -75,12 +76,12 @@ impl OutcomeVerifier {
                 CompletionCondition::SearchCheckedAcquired { target } => {
                     crate::evidence_markers::search_checked_satisfied(local_evidence, target)
                 }
-                CompletionCondition::SearchMemoryMarkerAcquired => {
-                    own_evidence.lines().any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::SEARCH_MEMORY_OK))
-                }
-                CompletionCondition::WriteMarkerAcquired => {
-                    own_evidence.lines().any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::WRITE_OK))
-                }
+                CompletionCondition::SearchMemoryMarkerAcquired => own_evidence.lines().any(|l| {
+                    l.trim_start().starts_with(crate::evidence_markers::tag::SEARCH_MEMORY_OK)
+                }),
+                CompletionCondition::WriteMarkerAcquired => own_evidence
+                    .lines()
+                    .any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::WRITE_OK)),
                 CompletionCondition::WritePathAcquired { path } => {
                     let expected = path.trim();
                     // Two emission shapes exist in the executor:
@@ -118,7 +119,8 @@ impl OutcomeVerifier {
                                 || line.starts_with("[CONFORMANCE_PASSED]")
                             {
                                 last_ok = Some(offset);
-                            } else if line.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
+                            } else if line
+                                .starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
                                 || line.starts_with(">> [WRITE CONFORMANCE]")
                             {
                                 last_fail = Some(offset);
@@ -186,8 +188,10 @@ impl OutcomeVerifier {
                             local_evidence[i..].find('\n').map(|j| &local_evidence[i + j + 1..])
                         })
                         .unwrap_or(local_evidence);
-                    let reject_after_ok = match (own.rfind("[HALT_REJECTED"), own.rfind(crate::evidence_markers::tag::CMD_OK))
-                    {
+                    let reject_after_ok = match (
+                        own.rfind("[HALT_REJECTED"),
+                        own.rfind(crate::evidence_markers::tag::CMD_OK),
+                    ) {
                         (Some(r), Some(o)) if r > o => true,
                         (Some(_), None) => true,
                         _ => false,
@@ -200,17 +204,21 @@ impl OutcomeVerifier {
                     // SURGICAL PATCH 2: explicit Command provenance.
                     let cmd_fail = own_evidence.lines().any(|l| {
                         l.trim_start().starts_with("[ACTION FAILED]")
-                            && (l.contains("Command execution error") || l.contains("Command execution completed with status:"))
+                            && (l.contains("Command execution error")
+                                || l.contains("Command execution completed with status:"))
                     });
                     cmd_fail
-                        && crate::orchestrator_v2::verifier::
-                            expected_failure_evidenced(&own_evidence)
+                        && crate::orchestrator_v2::verifier::expected_failure_evidenced(
+                            &own_evidence,
+                        )
                 }
                 CompletionCondition::LineageEvidenceAcquired => {
                     verify_lineage_provenance(local_evidence)
                 }
                 CompletionCondition::HaltDelivered => {
-                    own_evidence.lines().any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::HALT))
+                    own_evidence
+                        .lines()
+                        .any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::HALT))
                         && crate::halt_gate::halt_range_gate(&own_evidence).is_none()
                 }
                 CompletionCondition::ReadFunctionMarkerAcquired { path, function_name } => {
@@ -1106,7 +1114,6 @@ mod p4_search_source_tests {
         assert!(!OutcomeVerifier::mission_completion_authorized(ev, 1.0, &conditions));
     }
 }
-
 
 #[cfg(test)]
 mod expected_failure_provenance_tests {

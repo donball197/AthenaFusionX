@@ -49,7 +49,9 @@ fn distill_to_proposition(raw: &str) -> (String, Option<EpistemicTuple>) {
     let first = lines[0].trim();
 
     // 1. Distill [READ_OK]
-    if first.starts_with(crate::evidence_markers::tag::READ_OK) || first.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK) {
+    if first.starts_with(crate::evidence_markers::tag::READ_OK)
+        || first.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
+    {
         let path = first.split_whitespace().nth(1).unwrap_or("unknown_file");
         let mut key_symbols = Vec::new();
         for l in lines.iter().skip(1) {
@@ -143,7 +145,9 @@ fn distill_to_proposition(raw: &str) -> (String, Option<EpistemicTuple>) {
     }
 
     // 4. Distill [CMD_OK] / [COMPILE_OK]
-    if first.starts_with(crate::evidence_markers::tag::CMD_OK) || first.starts_with(crate::evidence_markers::tag::COMPILE_OK) {
+    if first.starts_with(crate::evidence_markers::tag::CMD_OK)
+        || first.starts_with(crate::evidence_markers::tag::COMPILE_OK)
+    {
         let tuple = EpistemicTuple::new("COMMAND", "status", "SUCCESS", first, 1.0);
         return (first.to_string(), Some(tuple));
     }

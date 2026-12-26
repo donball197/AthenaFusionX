@@ -151,12 +151,16 @@ impl Verifier {
             } else if let Some(target) = criterion.strip_prefix("SEARCH_CHECKED_OK:") {
                 crate::evidence_markers::search_checked_satisfied(evidence, target)
             } else if criterion == "ANALYSIS_OK" {
-                own_evidence.lines().any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::HALT))
+                own_evidence
+                    .lines()
+                    .any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::HALT))
                     && crate::halt_gate::halt_range_gate(&own_evidence).is_none()
             } else if criterion == "CMD_FAIL_OK" {
                 expected_failure_evidenced(&own_evidence)
             } else if criterion == "SEARCH_MEMORY_OK" {
-                own_evidence.lines().any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::SEARCH_MEMORY_OK))
+                own_evidence.lines().any(|l| {
+                    l.trim_start().starts_with(crate::evidence_markers::tag::SEARCH_MEMORY_OK)
+                })
             } else if let Some(path) = criterion.strip_prefix("WRITE_OK:") {
                 let target = path.trim();
                 crate::evidence_markers::write_path_satisfied(&own_evidence, target)
@@ -197,7 +201,10 @@ impl Verifier {
                     .rfind("[DAG LINEAGE COMPLETE sha256:")
                     .and_then(|i| evidence[i..].find('\n').map(|j| &evidence[i + j + 1..]))
                     .unwrap_or(evidence);
-                let reject_after_ok = match (own.rfind("[HALT_REJECTED"), own.rfind(crate::evidence_markers::tag::CMD_OK)) {
+                let reject_after_ok = match (
+                    own.rfind("[HALT_REJECTED"),
+                    own.rfind(crate::evidence_markers::tag::CMD_OK),
+                ) {
                     (Some(r), Some(o)) if r > o => true,
                     (Some(_), None) => true,
                     _ => false,
@@ -206,7 +213,8 @@ impl Verifier {
             } else if criterion == "PATCH_FUNCTION_OK" {
                 own_evidence.lines().any(|l| {
                     let t = l.trim_start();
-                    t.starts_with(crate::evidence_markers::tag::PATCH_FUNCTION_OK) || t.starts_with(crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK)
+                    t.starts_with(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
+                        || t.starts_with(crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK)
                 })
             } else if let Some(func) = criterion.strip_prefix("PATCH_FUNCTION_OK:") {
                 let mut parts = func.splitn(2, ':');
@@ -221,13 +229,16 @@ impl Verifier {
                     // not satisfy this criterion.
                     evidence.lines().any(|l| {
                         let t = l.trim_start();
-                        let rest = match t.strip_prefix(crate::evidence_markers::tag::PATCH_FUNCTION_OK) {
-                            Some(r) => r,
-                            None => match t.strip_prefix(crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK) {
+                        let rest =
+                            match t.strip_prefix(crate::evidence_markers::tag::PATCH_FUNCTION_OK) {
                                 Some(r) => r,
-                                None => return false,
-                            },
-                        };
+                                None => match t
+                                    .strip_prefix(crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK)
+                                {
+                                    Some(r) => r,
+                                    None => return false,
+                                },
+                            };
                         rest.contains(path_or_name)
                     })
                 } else {
@@ -241,11 +252,15 @@ impl Verifier {
                     )
                 }
             } else if criterion == "DIFF_PATCH_OK" {
-                own_evidence.lines().any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::DIFF_PATCH_OK))
+                own_evidence.lines().any(|l| {
+                    l.trim_start().starts_with(crate::evidence_markers::tag::DIFF_PATCH_OK)
+                })
             } else if let Some(path) = criterion.strip_prefix("DIFF_PATCH_OK:") {
                 crate::evidence_markers::patch_path_satisfied(evidence, "DIFF_PATCH_OK", path, None)
             } else if criterion == "REPLACE_LINES_OK" {
-                own_evidence.lines().any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::REPLACE_LINES_OK))
+                own_evidence.lines().any(|l| {
+                    l.trim_start().starts_with(crate::evidence_markers::tag::REPLACE_LINES_OK)
+                })
             } else if let Some(path) = criterion.strip_prefix("REPLACE_LINES_OK:") {
                 crate::evidence_markers::patch_path_satisfied(
                     evidence,
@@ -506,10 +521,8 @@ mod tests {
     #[test]
     fn write_ok_fails_closed_on_unterminated_inherited_lineage() {
         let criteria = vec!["WRITE_OK:out.md".to_string()];
-        let evidence = concat!(
-            "[DAG LINEAGE INHERITED EVIDENCE sha256:deadbeef]\n",
-            "[WRITE_OK] out.md\n",
-        );
+        let evidence =
+            concat!("[DAG LINEAGE INHERITED EVIDENCE sha256:deadbeef]\n", "[WRITE_OK] out.md\n",);
 
         assert!(matches!(
             Verifier::verify_contract("child", evidence, &criteria),
@@ -668,7 +681,6 @@ mod read_chunk_verifier_tests {
     }
 }
 
-
 /// True if the node's own evidence holds a command that genuinely ran and
 /// failed: nonzero exit other than 126/127 (not executable / not found) with
 /// non-empty STDERR. Used for objectives that expect a command to fail.
@@ -680,8 +692,7 @@ pub(crate) fn expected_failure_evidenced(own: &str) -> bool {
             continue;
         }
         let Some(pos) = t.find("exit status: ") else { continue };
-        let code: String =
-            t[pos + 13..].chars().take_while(|c| c.is_ascii_digit()).collect();
+        let code: String = t[pos + 13..].chars().take_while(|c| c.is_ascii_digit()).collect();
         let Ok(code) = code.parse::<i32>() else { continue };
         if code == 0 || code == 126 || code == 127 {
             continue;

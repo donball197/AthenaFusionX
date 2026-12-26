@@ -60,57 +60,48 @@ impl CorticalLoop {
         let event_action_key = || {
             actions
                 .first()
-                .map(|action| {
-                    format!(
-                        "{:?}",
-                        crate::cortical::action_identity::action_key(action)
-                    )
-                })
+                .map(|action| format!("{:?}", crate::cortical::action_identity::action_key(action)))
                 .unwrap_or_default()
         };
 
-        let (event, log_message, evidence_message) =
-            if confidence_modifier <= -0.25
-                && (unread_read_target || diagnostic_repair_read)
-                && critic_veto_is_redundancy
-            {
-                (
+        let (event, log_message, evidence_message) = if confidence_modifier <= -0.25
+            && (unread_read_target || diagnostic_repair_read)
+            && critic_veto_is_redundancy
+        {
+            (
                     "critic_override:unread_read",
                     ">> [CRITIC FACT OVERRIDE] read action preserved; target path has not been physically read in this node's evidence.",
                     "[CRITIC_FACT_OVERRIDE] read preserved; target path has not been physically read in this node's local evidence.\n",
                 )
-            } else if confidence_modifier <= -0.25
-                && action_is_search
-                && strategy_is_search
-                && critic_veto_is_redundancy
-            {
-                (
+        } else if confidence_modifier <= -0.25
+            && action_is_search
+            && strategy_is_search
+            && critic_veto_is_redundancy
+        {
+            (
                     "critic_override:search_code",
                     ">> [CRITIC FACT OVERRIDE] search_code action preserved despite anti-redundant-READ veto; a search is a distinct operation from a file read.",
                     "[CRITIC_FACT_OVERRIDE] search_code preserved; anti-redundant-READ rule does not apply to search actions.\n",
                 )
-            } else if confidence_modifier <= -0.25
-                && action_is_write
-                && strategy_is_write
-                && critic_veto_is_pre_recon
-            {
-                (
+        } else if confidence_modifier <= -0.25
+            && action_is_write
+            && strategy_is_write
+            && critic_veto_is_pre_recon
+        {
+            (
                     "critic_override:write_file",
                     ">> [CRITIC FACT OVERRIDE] write_file preserved; active strategy is authoritative and context is self-contained.",
                     "[CRITIC_FACT_OVERRIDE] write_file action preserved against pre-recon veto; active strategy is authoritative.\n",
                 )
-            } else if confidence_modifier <= -0.25
-                && patch_mutation_verified
-                && critic_claims_noop
-            {
-                (
+        } else if confidence_modifier <= -0.25 && patch_mutation_verified && critic_claims_noop {
+            (
                     "critic_override:ast_noop",
                     ">> [CRITIC FACT OVERRIDE] Deterministic AST validation proves the patch is a real source mutation; ignoring the critic's no-op veto.",
                     "[CRITIC_FACT_OVERRIDE] PATCH_FUNCTION mutation verified by ReplaceFunctionBody; critic no-op classification rejected.\n",
                 )
-            } else {
-                return false;
-            };
+        } else {
+            return false;
+        };
 
         self.log(format!("\x1b[1;36m{}\x1b[0m", log_message));
         session.local_evidence.push_str(evidence_message);
@@ -377,83 +368,76 @@ mod critic_hardening_tests {
     }
 }
 
-
 pub(super) fn critic_override_signals(
     session: &EpistemicSession,
     actions: &[AgentAction],
     h_content: &str,
     critic_text: &str,
 ) -> (bool, bool, bool, bool, bool, bool, bool, bool, bool) {
-        let critic_claims_noop = critic_text.contains("no-op")
-            || critic_text.contains("no op")
-            || critic_text.contains("noop")
-            || critic_text.contains("identical")
-            || critic_text.contains("unchanged")
-            || critic_text.contains("same implementation");
+    let critic_claims_noop = critic_text.contains("no-op")
+        || critic_text.contains("no op")
+        || critic_text.contains("noop")
+        || critic_text.contains("identical")
+        || critic_text.contains("unchanged")
+        || critic_text.contains("same implementation");
 
-        // A search_code action is not a read_file action, even if
-        // the same file was previously read. The critic's
-        // anti-redundant-READ rule is written for read_file and
-        // must not be applied to a search: a mandatory
-        // SEARCH_CODE_OK criterion requires a physical
-        // search_code execution, and the file being already
-        // read does not satisfy that criterion. Confirmed root
-        // cause of the audit mission's turn-14 abort, where the
-        // critic hallucinated a search_code proposal as a
-        // read_file and vetoed it as redundant.
-        let action_is_search = matches!(
-            actions.first(),
-            Some(AgentAction::SearchCode { _thought_process: None, .. })
-        );
-        let strategy_is_search = h_content.starts_with("search_code:");
-        let critic_veto_is_redundancy = critic_text.contains("redundant")
-            || critic_text.contains("anti-redundant")
-            || critic_text.contains("already read")
-            || critic_text.contains("already been read")
-            || critic_text.contains("already contains")
-            || critic_text.contains("already exists")
-            || critic_text.contains("already available")
-            || critic_text.contains("unnecessary")
-            || critic_text.contains("won't advance")
-            || critic_text.contains("wrong action")
-            || critic_text.contains("not reading")
-            || critic_text.contains("re-reading")
-            || critic_text.contains("proceed immediately to writing")
-            || critic_text.contains("proceed immediately to patching");
+    // A search_code action is not a read_file action, even if
+    // the same file was previously read. The critic's
+    // anti-redundant-READ rule is written for read_file and
+    // must not be applied to a search: a mandatory
+    // SEARCH_CODE_OK criterion requires a physical
+    // search_code execution, and the file being already
+    // read does not satisfy that criterion. Confirmed root
+    // cause of the audit mission's turn-14 abort, where the
+    // critic hallucinated a search_code proposal as a
+    // read_file and vetoed it as redundant.
+    let action_is_search =
+        matches!(actions.first(), Some(AgentAction::SearchCode { _thought_process: None, .. }));
+    let strategy_is_search = h_content.starts_with("search_code:");
+    let critic_veto_is_redundancy = critic_text.contains("redundant")
+        || critic_text.contains("anti-redundant")
+        || critic_text.contains("already read")
+        || critic_text.contains("already been read")
+        || critic_text.contains("already contains")
+        || critic_text.contains("already exists")
+        || critic_text.contains("already available")
+        || critic_text.contains("unnecessary")
+        || critic_text.contains("won't advance")
+        || critic_text.contains("wrong action")
+        || critic_text.contains("not reading")
+        || critic_text.contains("re-reading")
+        || critic_text.contains("proceed immediately to writing")
+        || critic_text.contains("proceed immediately to patching");
 
-        let unread_read_target = match actions.first() {
-            Some(
-                AgentAction::ReadFile { _thought_process: None, path, .. }
-                | AgentAction::ReadFileChunk { _thought_process: None, path, .. },
-            ) => !has_physical_read_in_own_evidence(&session.local_evidence, path),
-            Some(AgentAction::ExecuteCommand {
-                _thought_process: None, command, ..
-            }) => readonly_cat_target(command).is_some_and(|cat_path| {
+    let unread_read_target = match actions.first() {
+        Some(
+            AgentAction::ReadFile { _thought_process: None, path, .. }
+            | AgentAction::ReadFileChunk { _thought_process: None, path, .. },
+        ) => !has_physical_read_in_own_evidence(&session.local_evidence, path),
+        Some(AgentAction::ExecuteCommand { _thought_process: None, command, .. }) => {
+            readonly_cat_target(command).is_some_and(|cat_path| {
                 !has_physical_read_in_own_evidence(&session.local_evidence, &cat_path)
-            }),
-            _ => false,
-        };
+            })
+        }
+        _ => false,
+    };
 
-        let action_is_write = matches!(
-            actions.first(),
-            Some(AgentAction::WriteFile { _thought_process: None, .. })
-        );
-        let strategy_is_write = h_content.starts_with("write_file:");
-        let critic_veto_is_pre_recon = is_pre_recon_override(critic_text);
+    let action_is_write =
+        matches!(actions.first(), Some(AgentAction::WriteFile { _thought_process: None, .. }));
+    let strategy_is_write = h_content.starts_with("write_file:");
+    let critic_veto_is_pre_recon = is_pre_recon_override(critic_text);
 
-        let diagnostic_repair_read =
-            super::strategize::unresolved_pytest_conformance_failure(
-                &session.local_evidence,
-            ) && match actions.first() {
+    let diagnostic_repair_read =
+        super::strategize::unresolved_pytest_conformance_failure(&session.local_evidence)
+            && match actions.first() {
                 Some(AgentAction::ReadFileChunk {
                     _thought_process: None,
                     path,
                     start_line,
                     ..
                 }) => {
-                    let cleaned = super::strategize::strip_read_bodies_for_markers(
-                        &session.local_evidence,
-                    );
+                    let cleaned =
+                        super::strategize::strip_read_bodies_for_markers(&session.local_evidence);
                     cleaned.rfind("[WRITE_CONFORMANCE_FAILED]").is_none_or(|pos| {
                         let tail = &cleaned[pos..];
                         !tail.contains(&format!(

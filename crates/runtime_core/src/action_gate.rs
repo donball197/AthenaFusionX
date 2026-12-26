@@ -387,8 +387,17 @@ impl Default for ActionGate {
 /// scrubbed environment.
 fn command_inspects_secrets(cmd_lower: &str) -> bool {
     const NEEDLES: &[&str] = &[
-        "printenv", "os.environ", "os.getenv", "getenv(", "process.env", "environ",
-        "export -p", "declare -x", "declare -p", "env |", "cat .env",
+        "printenv",
+        "os.environ",
+        "os.getenv",
+        "getenv(",
+        "process.env",
+        "environ",
+        "export -p",
+        "declare -x",
+        "declare -p",
+        "env |",
+        "cat .env",
     ];
     if NEEDLES.iter().any(|n| cmd_lower.contains(n)) {
         return true;
@@ -685,9 +694,9 @@ pub fn check_expected_failure_write(
     if !conditions.iter().any(|c| matches!(c, C::ExpectedFailureEvidenced)) {
         return Ok(());
     }
-    let has_path = conditions.iter().any(|c| {
-        matches!(c, C::WritePathAcquired { .. } | C::PatchPathAcquired { .. })
-    });
+    let has_path = conditions
+        .iter()
+        .any(|c| matches!(c, C::WritePathAcquired { .. } | C::PatchPathAcquired { .. }));
     if !has_path {
         return Ok(());
     }
@@ -700,10 +709,7 @@ pub fn check_expected_failure_write(
     if ok {
         Ok(())
     } else {
-        Err(anyhow!(
-            "ACTION_GATE_FIXTURE_PROTECTED: {} is not a deliverable",
-            target
-        ))
+        Err(anyhow!("ACTION_GATE_FIXTURE_PROTECTED: {} is not a deliverable", target))
     }
 }
 
@@ -728,9 +734,7 @@ pub fn check_expected_failure_action(
             Ok(())
         }
         MotorAction::ExecuteCommand { command } => {
-            if let Some(t) =
-                crate::executor::detect_shell_write_target(command)
-            {
+            if let Some(t) = crate::executor::detect_shell_write_target(command) {
                 check_expected_failure_write(conditions, &t)?;
             }
             Ok(())
@@ -752,9 +756,7 @@ mod expected_failure_write_tests {
             C::ExpectedFailureEvidenced,
         ];
         assert!(check_expected_failure_write(&c, "tmp/a6/broken.rs").is_err());
-        assert!(
-            check_expected_failure_write(&c, "./tmp/a6/error_report.md").is_ok()
-        );
+        assert!(check_expected_failure_write(&c, "./tmp/a6/error_report.md").is_ok());
     }
 
     #[test]

@@ -13,7 +13,9 @@ impl CorticalLoop {
         let prior_conf_hashes: std::collections::HashSet<(String, String)> = session
             .local_evidence
             .lines()
-            .filter_map(|l| l.trim_start().strip_prefix(crate::evidence_markers::tag::CONF_STATE_HASH_PREFIX))
+            .filter_map(|l| {
+                l.trim_start().strip_prefix(crate::evidence_markers::tag::CONF_STATE_HASH_PREFIX)
+            })
             .filter_map(|rest| {
                 let inner = rest.strip_suffix(']')?;
                 let (path_part, hash_part) = inner.rsplit_once(':')?;
@@ -23,7 +25,9 @@ impl CorticalLoop {
         let prior_conf_reasons: std::collections::HashMap<(String, String), String> = session
             .local_evidence
             .lines()
-            .filter_map(|l| l.trim_start().strip_prefix(crate::evidence_markers::tag::CONF_STATE_REASON_PREFIX))
+            .filter_map(|l| {
+                l.trim_start().strip_prefix(crate::evidence_markers::tag::CONF_STATE_REASON_PREFIX)
+            })
             .filter_map(|rest| {
                 let inner = rest.strip_suffix(']')?;
                 let mut parts = inner.splitn(3, ':');
@@ -86,7 +90,9 @@ impl CorticalLoop {
                         .unwrap_or_default();
                     let mut osc_patched_fns: Vec<String> = Vec::new();
                     for l in latest_evidence.lines() {
-                        if let Some(rest) = l.trim().strip_prefix(crate::evidence_markers::tag::PATCH_FUNCTION_OK) {
+                        if let Some(rest) =
+                            l.trim().strip_prefix(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
+                        {
                             if let Some((pp, fp)) = rest.trim().rsplit_once(':') {
                                 let pp_trim = pp.trim().trim_start_matches("./");
                                 let fn_trim = fp.split_whitespace().next().unwrap_or("").trim();
@@ -101,17 +107,25 @@ impl CorticalLoop {
                     }
                     let marker_matches_path = |line: &str| -> bool {
                         let t = line.trim();
-                        let extracted = if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::WRITE_OK) {
+                        let extracted = if let Some(rest) =
+                            t.strip_prefix(crate::evidence_markers::tag::WRITE_OK)
+                        {
                             rest.split_whitespace().next()
-                        } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::DIFF_PATCH_OK) {
+                        } else if let Some(rest) =
+                            t.strip_prefix(crate::evidence_markers::tag::DIFF_PATCH_OK)
+                        {
                             let r = rest.trim();
                             r.strip_prefix("Applied changes to ")
                                 .unwrap_or(r)
                                 .split_whitespace()
                                 .next()
-                        } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::REPLACE_LINES_OK) {
+                        } else if let Some(rest) =
+                            t.strip_prefix(crate::evidence_markers::tag::REPLACE_LINES_OK)
+                        {
                             rest.split_whitespace().next()
-                        } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::PATCH_FUNCTION_OK) {
+                        } else if let Some(rest) =
+                            t.strip_prefix(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
+                        {
                             rest.trim().rsplit_once(':').map(|(pp, _)| pp.trim())
                         } else {
                             None
@@ -133,10 +147,7 @@ impl CorticalLoop {
                         }
                     }
                     let prior_oscillations = kept_local
-                        .matches(&format!(
-                            "[DIFF_PATCH_REJECTED] Oscillation detected on `{}`:",
-                            p
-                        ))
+                        .matches(&format!("[DIFF_PATCH_REJECTED] Oscillation detected on `{}`:", p))
                         .count();
                     session.local_evidence = kept_local;
                     session.local_evidence.push_str(&msg);

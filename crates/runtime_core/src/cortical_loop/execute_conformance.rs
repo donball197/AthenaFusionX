@@ -18,17 +18,14 @@ impl CorticalLoop {
                 || latest_evidence.contains(crate::evidence_markers::tag::REPLACE_LINES_OK))
         {
             let objective = session.contract.objective.clone();
-            let failures = self
-                .collect_conformance_failures(session, &objective, mutation_paths)
-                .await;
+            let failures =
+                self.collect_conformance_failures(session, &objective, mutation_paths).await;
             if !failures.is_empty() {
                 return Some(
-                    self.record_conformance_failures(session, &failures, latest_evidence)
-                        .await,
+                    self.record_conformance_failures(session, &failures, latest_evidence).await,
                 );
             }
-            self.record_conformance_passed(session, mutation_paths, latest_evidence)
-                .await;
+            self.record_conformance_passed(session, mutation_paths, latest_evidence).await;
         }
         None
     }
@@ -64,42 +61,47 @@ impl CorticalLoop {
                 if let Some(err) = python_syntax_error(p).await {
                     defects.push(format!("syntax error: {}", err));
                 }
-                defects.extend(
-                    crate::cortical::python_conformance::python_test_reference_defects(
-                        objective, p, &content,
-                    ),
-                );
+                defects.extend(crate::cortical::python_conformance::python_test_reference_defects(
+                    objective, p, &content,
+                ));
                 if defects.is_empty()
                     && crate::cortical::python_conformance::is_python_test_file(p)
                     && !objective.to_ascii_lowercase().contains("failing test")
                     && !objective.to_ascii_lowercase().contains("xfail")
                 {
-                    let delegated_res = if crate::cortical::python_conformance::allows_plain_assert_python_script(objective)
-                        && !content.contains("def test_")
-                    {
-                        None
-                    } else {
-                        let use_lf = crate::cortical_loop::strategize::should_use_pytest_last_failed(
-                            &session.local_evidence,
-                        );
-                        crate::cortical_loop::strategize::run_delegated_python_test_check_with_lf(p, use_lf)
+                    let delegated_res =
+                        if crate::cortical::python_conformance::allows_plain_assert_python_script(
+                            objective,
+                        ) && !content.contains("def test_")
+                        {
+                            None
+                        } else {
+                            let use_lf =
+                                crate::cortical_loop::strategize::should_use_pytest_last_failed(
+                                    &session.local_evidence,
+                                );
+                            crate::cortical_loop::strategize::run_delegated_python_test_check_with_lf(p, use_lf)
                             .await
-                    };
+                        };
                     match delegated_res {
                         Some(Err(raw)) => defects.push(format!(
                             "pytest check failed: {}",
                             crate::cortical_loop::strategize::condense_pytest_output(&raw, 16000)
                         )),
-                        Some(Ok(())) => session
-                            .local_evidence
-                            .push_str(&format!("\n[PYTEST_PASSED] {}\n", p)),
+                        Some(Ok(())) => {
+                            session.local_evidence.push_str(&format!("\n[PYTEST_PASSED] {}\n", p))
+                        }
                         None => {
-                            match crate::cortical_loop::preflight::run_direct_python_test_check(p, &content)
-                                .await
+                            match crate::cortical_loop::preflight::run_direct_python_test_check(
+                                p, &content,
+                            )
+                            .await
                             {
                                 Some(Err(raw)) => defects.push(format!(
                                     "pytest check failed: {}",
-                                    crate::cortical_loop::strategize::condense_pytest_output(&raw, 16000)
+                                    crate::cortical_loop::strategize::condense_pytest_output(
+                                        &raw, 16000
+                                    )
                                 )),
                                 Some(Ok(())) => session
                                     .local_evidence
@@ -183,10 +185,11 @@ impl CorticalLoop {
                 continue;
             }
 
-            let report_defects =
-                crate::cortical::halt_claims::halt_defects_for_objective(
-                    &content, &session.local_evidence, &session.contract.objective,
-                );
+            let report_defects = crate::cortical::halt_claims::halt_defects_for_objective(
+                &content,
+                &session.local_evidence,
+                &session.contract.objective,
+            );
             if !report_defects.is_empty() {
                 failures.push(format!(
                     "`{}`: report verification: {}",
@@ -210,10 +213,7 @@ impl CorticalLoop {
         let mut any_existing_multiline = false;
         for fail in failures {
             let path_part = fail.split(':').next().unwrap_or("").trim().trim_matches('`');
-            if path_part.is_empty()
-                || path_part.ends_with(".md")
-                || path_part.ends_with(".txt")
-            {
+            if path_part.is_empty() || path_part.ends_with(".md") || path_part.ends_with(".txt") {
                 continue;
             }
             if let Ok(disk_content) = tokio::fs::read_to_string(path_part).await {
@@ -223,8 +223,7 @@ impl CorticalLoop {
                 if !reason.is_empty() {
                     conf_state_reasons.push((path_part.to_string(), h, reason));
                 }
-                let non_empty =
-                    disk_content.lines().filter(|l| !l.trim().is_empty()).count();
+                let non_empty = disk_content.lines().filter(|l| !l.trim().is_empty()).count();
                 if non_empty >= 10 {
                     any_existing_multiline = true;
                     let base_numbered =
@@ -279,7 +278,9 @@ impl CorticalLoop {
             let mut idempotent_fns: Vec<String> = Vec::new();
             for line in latest_evidence.lines() {
                 let t = line.trim();
-                if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK) {
+                if let Some(rest) =
+                    t.strip_prefix(crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK)
+                {
                     if let Some((p_part, fn_part)) = rest.trim().rsplit_once(':') {
                         let p_trim = p_part.trim().trim_start_matches("./");
                         let fn_trim = fn_part.trim();
@@ -299,8 +300,8 @@ impl CorticalLoop {
             }
             let mut kept = String::new();
             for line in session.local_evidence.lines() {
-                let matches_path = line.contains(path_part)
-                    || (!norm_part.is_empty() && line.contains(norm_part));
+                let matches_path =
+                    line.contains(path_part) || (!norm_part.is_empty() && line.contains(norm_part));
                 let drop = ((line.contains(crate::evidence_markers::tag::WRITE_OK)
                     || line.contains(crate::evidence_markers::tag::WRITE_NOOP)
                     || line.contains(crate::evidence_markers::tag::DIFF_PATCH_OK)
@@ -319,12 +320,15 @@ impl CorticalLoop {
                 || latest_evidence.contains(crate::evidence_markers::tag::DIFF_PATCH_OK)
                 || latest_evidence.contains(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
             {
-                let file_wide_edit = latest_evidence.contains(crate::evidence_markers::tag::REPLACE_LINES_OK)
+                let file_wide_edit = latest_evidence
+                    .contains(crate::evidence_markers::tag::REPLACE_LINES_OK)
                     || latest_evidence.contains(crate::evidence_markers::tag::DIFF_PATCH_OK);
                 let mut patched_fns: Vec<String> = Vec::new();
                 if !file_wide_edit {
                     for line in latest_evidence.lines() {
-                        if let Some(rest) = line.trim().strip_prefix(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
+                        if let Some(rest) = line
+                            .trim()
+                            .strip_prefix(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
                         {
                             if let Some((p_part, fn_part)) = rest.trim().rsplit_once(':') {
                                 let p_trim = p_part.trim().trim_start_matches("./");
@@ -363,7 +367,10 @@ impl CorticalLoop {
             let mut pruned = String::new();
             let mut in_slice = false;
             for line in session.local_evidence.lines() {
-                if line.strip_prefix(crate::evidence_markers::tag::CONFORMANCE_FILE_SLICE).is_some_and(|r| r.starts_with(' ')) {
+                if line
+                    .strip_prefix(crate::evidence_markers::tag::CONFORMANCE_FILE_SLICE)
+                    .is_some_and(|r| r.starts_with(' '))
+                {
                     in_slice = true;
                     continue;
                 }
@@ -431,7 +438,9 @@ impl CorticalLoop {
                 .map(|i| failed_ids(&session.local_evidence[i..]))
                 .unwrap_or_default();
             if before_failing.is_empty() {
-                if let Some(pos) = session.local_evidence.rfind(crate::evidence_markers::tag::CONFORMANCE_PROGRESS) {
+                if let Some(pos) =
+                    session.local_evidence.rfind(crate::evidence_markers::tag::CONFORMANCE_PROGRESS)
+                {
                     let line = session.local_evidence[pos..].lines().next().unwrap_or("");
                     if let Some(rest) = line.split("failing now:").nth(1) {
                         let part = rest.split(';').next().unwrap_or("").trim();
@@ -523,16 +532,10 @@ impl CorticalLoop {
                 && (now_failing.len() < before_failing.len()
                     || before_failing.iter().any(|b| !now_failing.contains(b)));
             if !before_failing.is_empty() {
-                let fixed: Vec<String> = before_failing
-                    .iter()
-                    .filter(|b| !now_failing.contains(b))
-                    .cloned()
-                    .collect();
-                let broken: Vec<String> = now_failing
-                    .iter()
-                    .filter(|n| !before_failing.contains(n))
-                    .cloned()
-                    .collect();
+                let fixed: Vec<String> =
+                    before_failing.iter().filter(|b| !now_failing.contains(b)).cloned().collect();
+                let broken: Vec<String> =
+                    now_failing.iter().filter(|n| !before_failing.contains(n)).cloned().collect();
                 let show = |v: &Vec<String>| {
                     if v.is_empty() {
                         "none".to_string()
@@ -583,8 +586,7 @@ impl CorticalLoop {
                             pe
                         ),
                     };
-                    sites_txt
-                        .push_str(&format!("- {} @ {} :: {} [{}]\n", name, loc, err, tag));
+                    sites_txt.push_str(&format!("- {} @ {} :: {} [{}]\n", name, loc, err, tag));
                 }
                 if made_progress {
                     session.local_evidence.push_str(&format!(
@@ -618,7 +620,8 @@ impl CorticalLoop {
         session.local_evidence.push('\n');
         // LEARNING LOOP: record genuine non-progress stalls under the real strategy
         if !made_progress {
-            let strat_label = if latest_evidence.contains(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
+            let strat_label = if latest_evidence
+                .contains(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
                 || latest_evidence.contains(crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK)
             {
                 "patch_function"
@@ -688,8 +691,13 @@ impl CorticalLoop {
         if mutation_paths.iter().any(|p| checked(p)) {
             let mut cleaned_lines = Vec::new();
             let mut in_slice = false;
+            let mut in_conf_reason = false;
             for line in session.local_evidence.lines() {
-                if line.strip_prefix(crate::evidence_markers::tag::CONFORMANCE_FILE_SLICE).is_some_and(|r| r.starts_with(' ')) {
+                let ts = line.trim_start();
+                if line
+                    .strip_prefix(crate::evidence_markers::tag::CONFORMANCE_FILE_SLICE)
+                    .is_some_and(|r| r.starts_with(' '))
+                {
                     in_slice = true;
                     continue;
                 }
@@ -698,6 +706,26 @@ impl CorticalLoop {
                         in_slice = false;
                     }
                     continue;
+                }
+                if ts.starts_with(crate::evidence_markers::tag::CONF_STATE_REASON_PREFIX) {
+                    in_conf_reason = true;
+                    continue;
+                }
+                if in_conf_reason {
+                    let is_tag = ts.starts_with('[')
+                        && ts.find(']').is_some_and(|i| {
+                            i >= 3
+                                && ts[1..i].chars().all(|c| {
+                                    c.is_ascii_uppercase()
+                                        || c.is_ascii_digit()
+                                        || matches!(c, '_' | ' ' | '-' | ':')
+                                })
+                        });
+                    if is_tag {
+                        in_conf_reason = false;
+                    } else {
+                        continue;
+                    }
                 }
                 if line.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
                     || line.starts_with(crate::evidence_markers::tag::PRIOR_CONFORMANCE_FAILED)
@@ -709,6 +737,7 @@ impl CorticalLoop {
                     || line.starts_with(crate::evidence_markers::tag::PARSE_FAULT_SCHEMA)
                     || line.starts_with(crate::evidence_markers::tag::CONFORMANCE_EDIT_NOTE)
                     || line.starts_with(crate::evidence_markers::tag::CONF_STATE_HASH_PREFIX)
+                    || ts.starts_with(crate::evidence_markers::tag::AST_TARGET_STALLED)
                 {
                     continue;
                 }
@@ -718,13 +747,9 @@ impl CorticalLoop {
             if !session.local_evidence.is_empty() {
                 session.local_evidence.push('\n');
             }
-            let py_paths: Vec<&str> = mutation_paths
-                .iter()
-                .filter(|p| checked(p))
-                .map(|s| s.as_str())
-                .collect();
-            let next_cmd = session.contract.conditions.iter().find_map(|c| {
-                match c {
+            let py_paths: Vec<&str> =
+                mutation_paths.iter().filter(|p| checked(p)).map(|s| s.as_str()).collect();
+            let next_cmd = session.contract.conditions.iter().find_map(|c| match c {
                 crate::completion_engine::CompletionCondition::CommandExecutionVerified {
                     command,
                 }
@@ -738,7 +763,6 @@ impl CorticalLoop {
                     Some(command.clone())
                 }
                 _ => None,
-            }
             });
             let next_instruction = match next_cmd {
                 Some(cmd) => format!(
@@ -754,15 +778,16 @@ impl CorticalLoop {
             ));
             let conds: Vec<String> =
                 session.contract.conditions.iter().map(|c| format!("{:?}", c)).collect();
-            let pass_strat = if latest_evidence.contains(crate::evidence_markers::tag::PATCH_FUNCTION_OK) {
-                "patch_function"
-            } else if latest_evidence.contains(crate::evidence_markers::tag::DIFF_PATCH_OK) {
-                "diff_patch"
-            } else if latest_evidence.contains(crate::evidence_markers::tag::REPLACE_LINES_OK) {
-                "replace_lines"
-            } else {
-                "write_file"
-            };
+            let pass_strat =
+                if latest_evidence.contains(crate::evidence_markers::tag::PATCH_FUNCTION_OK) {
+                    "patch_function"
+                } else if latest_evidence.contains(crate::evidence_markers::tag::DIFF_PATCH_OK) {
+                    "diff_patch"
+                } else if latest_evidence.contains(crate::evidence_markers::tag::REPLACE_LINES_OK) {
+                    "replace_lines"
+                } else {
+                    "write_file"
+                };
             crate::episodic::record_outcome_with_signature(
                 &self.client,
                 "http://127.0.0.1:9380/v1/embeddings",

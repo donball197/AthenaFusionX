@@ -30,7 +30,10 @@ pub(in crate::cortical_loop) async fn py_ast_check(code: &str) -> Result<(), Str
 
 pub(in crate::cortical_loop) fn should_use_pytest_last_failed(evidence: &str) -> bool {
     let clean = strip_read_bodies_for_markers(evidence);
-    let episode = clean.rfind(crate::evidence_markers::tag::CONFORMANCE_PASSED).map(|i| &clean[i..]).unwrap_or(&clean);
+    let episode = clean
+        .rfind(crate::evidence_markers::tag::CONFORMANCE_PASSED)
+        .map(|i| &clean[i..])
+        .unwrap_or(&clean);
     let Some(pos) = episode.rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED) else {
         return false;
     };
@@ -174,7 +177,10 @@ fn is_valid_py_ident(s: &str) -> bool {
         && !s.chars().next().unwrap().is_ascii_digit()
 }
 
-pub(in crate::cortical_loop) fn path_matches_python_target(fpath: &str, target_path: Option<&str>) -> bool {
+pub(in crate::cortical_loop) fn path_matches_python_target(
+    fpath: &str,
+    target_path: Option<&str>,
+) -> bool {
     let f = fpath.trim().trim_start_matches("./");
     if !f.ends_with(".py") {
         return false;
@@ -345,8 +351,10 @@ pub(crate) fn is_deliverable_alias(candidate: &str, target: &str) -> bool {
 }
 
 fn pytest_failure_body(cleaned_ev: &str) -> &str {
-    let tail =
-        cleaned_ev.rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED).map(|p| &cleaned_ev[p..]).unwrap_or("");
+    let tail = cleaned_ev
+        .rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
+        .map(|p| &cleaned_ev[p..])
+        .unwrap_or("");
     let end = [
         crate::evidence_markers::tag::CONFORMANCE_FILE_SLICE,
         crate::evidence_markers::tag::CONF_STATE_PREFIX,
@@ -420,8 +428,10 @@ pub(in crate::cortical_loop) fn has_mostly_passing_episode(cleaned_ev: &str) -> 
     {
         return true;
     }
-    let episode =
-        cleaned_ev.rfind(crate::evidence_markers::tag::CONFORMANCE_PASSED).map(|i| &cleaned_ev[i..]).unwrap_or(cleaned_ev);
+    let episode = cleaned_ev
+        .rfind(crate::evidence_markers::tag::CONFORMANCE_PASSED)
+        .map(|i| &cleaned_ev[i..])
+        .unwrap_or(cleaned_ev);
     let mut best_passed = 0usize;
     for line in episode.lines() {
         if let Some((f, p)) = parse_pytest_counts_line(line) {
@@ -464,7 +474,9 @@ fn parse_pytest_counts_line(line: &str) -> Option<(usize, usize)> {
     }
 }
 
-pub(in crate::cortical_loop) fn latest_pytest_pass_fail(cleaned_ev: &str) -> Option<(usize, usize)> {
+pub(in crate::cortical_loop) fn latest_pytest_pass_fail(
+    cleaned_ev: &str,
+) -> Option<(usize, usize)> {
     let tail = cleaned_ev
         .rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
         .map(|i| &cleaned_ev[i..])
@@ -500,7 +512,9 @@ pub(crate) fn stalled_python_repair_symbols(
             }
             continue;
         }
-        if t.starts_with(crate::evidence_markers::tag::CODER_RECOVERY) || t.starts_with(crate::evidence_markers::tag::CONFORMANCE_PASSED) {
+        if t.starts_with(crate::evidence_markers::tag::CODER_RECOVERY)
+            || t.starts_with(crate::evidence_markers::tag::CONFORMANCE_PASSED)
+        {
             stalled.clear();
             persistent_stalled.clear();
             unproductive_edits.clear();
@@ -610,7 +624,9 @@ pub(crate) fn stalled_python_repair_symbols(
                 pending_patched.clear();
                 recent_mutated_fn = None;
             }
-        } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::AST_TARGET_STALLED_PREFIX) {
+        } else if let Some(rest) =
+            t.strip_prefix(crate::evidence_markers::tag::AST_TARGET_STALLED_PREFIX)
+        {
             if let Some((p, fn_name)) = rest.rsplit_once(':') {
                 if target_path.is_none_or(|tp| {
                     path_matches_python_target(p, Some(tp)) || tp.trim() == p.trim()
@@ -619,7 +635,8 @@ pub(crate) fn stalled_python_repair_symbols(
                     stalled.insert(fn_name.trim().to_string());
                 }
             }
-        } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK) {
+        } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK)
+        {
             if let Some((p, fn_name)) = rest.trim().rsplit_once(':') {
                 if target_path.is_none_or(|tp| {
                     path_matches_python_target(p, Some(tp)) || tp.trim() == p.trim()
@@ -642,7 +659,9 @@ pub(crate) fn stalled_python_repair_symbols(
                 }
                 search = after;
             }
-        } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::PATCH_MUTATION_VERIFIED) {
+        } else if let Some(rest) =
+            t.strip_prefix(crate::evidence_markers::tag::PATCH_MUTATION_VERIFIED)
+        {
             if let Some((_p, fn_name)) = rest.trim().rsplit_once(':') {
                 let fn_trim = fn_name.split_whitespace().next().unwrap_or("").trim();
                 if is_valid_py_ident(fn_trim) {
@@ -674,7 +693,9 @@ pub(crate) fn unresolved_pytest_conformance_needs_inspection(evidence: &str) -> 
     let mut last_progress: Option<usize> = None;
     for (i, line) in cleaned.lines().enumerate() {
         let t = line.trim_start();
-        if t.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED) && t.contains("pytest check failed:") {
+        if t.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
+            && t.contains("pytest check failed:")
+        {
             last_pytest_fail = Some(i);
         } else if t.starts_with(crate::evidence_markers::tag::READ_OK)
             || t.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
@@ -702,7 +723,9 @@ pub(crate) fn unresolved_pytest_conformance_failure(evidence: &str) -> bool {
     let mut last_mutation: Option<usize> = None;
     for (i, line) in cleaned.lines().enumerate() {
         let t = line.trim_start();
-        if t.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED) && t.contains("pytest check failed:") {
+        if t.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
+            && t.contains("pytest check failed:")
+        {
             last_pytest_fail = Some(i);
         } else if t.starts_with(crate::evidence_markers::tag::WRITE_OK)
             || t.starts_with(crate::evidence_markers::tag::DIFF_PATCH_OK)
@@ -746,7 +769,6 @@ pub(in crate::cortical_loop) fn condense_pytest_output(raw: &str, max_bytes: usi
         &normalized[tail_start..]
     )
 }
-
 
 #[cfg(test)]
 mod phase5_lf_tests {

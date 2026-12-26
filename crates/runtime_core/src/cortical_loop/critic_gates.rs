@@ -6,14 +6,12 @@ fn tail_has_slice_without_mutation(tail: &str, path: &str) -> bool {
     let norm = path.trim_start_matches("./");
     let needle = format!("[CONFORMANCE_FILE_SLICE] {}", norm);
     let alt_needle = format!("[CONFORMANCE_FILE_SLICE] ./{}", norm);
-    tail.rfind(&needle)
-        .or_else(|| tail.rfind(&alt_needle))
-        .is_some_and(|spos| {
-            let after_slice = &tail[spos..];
-            !after_slice.contains(crate::evidence_markers::tag::REPLACE_LINES_OK)
-                && !after_slice.contains(crate::evidence_markers::tag::DIFF_PATCH_OK)
-                && !after_slice.contains(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
-        })
+    tail.rfind(&needle).or_else(|| tail.rfind(&alt_needle)).is_some_and(|spos| {
+        let after_slice = &tail[spos..];
+        !after_slice.contains(crate::evidence_markers::tag::REPLACE_LINES_OK)
+            && !after_slice.contains(crate::evidence_markers::tag::DIFF_PATCH_OK)
+            && !after_slice.contains(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
+    })
 }
 
 impl CorticalLoop {
@@ -150,7 +148,6 @@ impl CorticalLoop {
         None
     }
 
-
     /// REPORT_GROUNDING_GATE — deterministic, runs before LLM critic.
     pub(super) fn report_grounding_gate(
         &self,
@@ -165,28 +162,22 @@ impl CorticalLoop {
         use crate::cortical::halt_claims as hc;
 
         if !hc::is_report_artifact(path)
-            || !(hc::wants_pub_items(&session.contract.objective)
-                || hc::wants_pub_items(mission))
+            || !(hc::wants_pub_items(&session.contract.objective) || hc::wants_pub_items(mission))
         {
             return None;
         }
 
-        let (grounded, ungrounded) =
-            hc::check_pub_claims_for_objective(
-                content,
-                &session.local_evidence,
-                &session.contract.objective,
-            );
+        let (grounded, ungrounded) = hc::check_pub_claims_for_objective(
+            content,
+            &session.local_evidence,
+            &session.contract.objective,
+        );
 
         if ungrounded.is_empty() && !grounded.is_empty() {
             return None;
         }
 
-        let names = ungrounded
-            .iter()
-            .map(|n| format!("`{}`", n))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let names = ungrounded.iter().map(|n| format!("`{}`", n)).collect::<Vec<_>>().join(", ");
 
         let msg = if ungrounded.is_empty() {
             concat!(
@@ -348,8 +339,7 @@ impl CorticalLoop {
                     &session.local_evidence,
                 );
                 let ol = session.contract.objective.to_ascii_lowercase();
-                if !ol.contains("root cause") && !ol.contains("defect")
-                    && !ol.contains("bug") {
+                if !ol.contains("root cause") && !ol.contains("defect") && !ol.contains("bug") {
                     conflicts.retain(|c| !c.starts_with("root-cause symbol "));
                 }
                 if !conflicts.is_empty() {
@@ -999,14 +989,16 @@ impl CorticalLoop {
             AgentAction::ReadFile { _thought_process: None, path, .. } => {
                 let cleaned =
                     super::strategize::strip_read_bodies_for_markers(&session.local_evidence);
-                let latest_fail_tail =
-                    cleaned.rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED).map(|pos| &cleaned[pos..]);
+                let latest_fail_tail = cleaned
+                    .rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
+                    .map(|pos| &cleaned[pos..]);
                 let slice_covers_path = latest_fail_tail
                     .is_some_and(|tail| tail_has_slice_without_mutation(tail, path));
                 // After a successful mutation since the latest conformance failure (or overall
                 // outside conformance recovery), line numbers in evidence are stale — allow re-read.
                 let scope = latest_fail_tail.unwrap_or(cleaned.as_str());
-                let mutation_succeeded = scope.contains(crate::evidence_markers::tag::REPLACE_LINES_OK)
+                let mutation_succeeded = scope
+                    .contains(crate::evidence_markers::tag::REPLACE_LINES_OK)
                     || scope.contains(crate::evidence_markers::tag::DIFF_PATCH_OK)
                     || scope.contains(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
                     || scope.contains(crate::evidence_markers::tag::CONFORMANCE_EDIT_NOTE);
@@ -1018,8 +1010,9 @@ impl CorticalLoop {
             AgentAction::ReadFileChunk { _thought_process: None, path, start_line, .. } => {
                 let cleaned =
                     super::strategize::strip_read_bodies_for_markers(&session.local_evidence);
-                let latest_fail_tail =
-                    cleaned.rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED).map(|pos| &cleaned[pos..]);
+                let latest_fail_tail = cleaned
+                    .rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
+                    .map(|pos| &cleaned[pos..]);
                 let slice_covers_path = latest_fail_tail
                     .is_some_and(|tail| tail_has_slice_without_mutation(tail, path));
                 let norm = path.trim_start_matches("./");
@@ -1097,16 +1090,13 @@ impl CorticalLoop {
                     has_open_gap,
                 );
 
-                unread.iter().any(|u| {
-                    crate::evidence_paths::paths_equivalent(u, path)
-                }) || (targets
-                    .iter()
-                    .any(|t| crate::evidence_paths::paths_equivalent(t, path))
-                    && !crate::cortical::python_conformance::is_python_test_file(path)
-                    && !crate::cortical::source_ref::source_read_satisfied(
-                        &session.local_evidence,
-                        path,
-                    ))
+                unread.iter().any(|u| crate::evidence_paths::paths_equivalent(u, path))
+                    || (targets.iter().any(|t| crate::evidence_paths::paths_equivalent(t, path))
+                        && !crate::cortical::python_conformance::is_python_test_file(path)
+                        && !crate::cortical::source_ref::source_read_satisfied(
+                            &session.local_evidence,
+                            path,
+                        ))
             }
             _ => false,
         }

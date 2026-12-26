@@ -117,7 +117,9 @@ impl CorticalLoop {
                 if is_halt_action
                     && crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
                         .lines()
-                        .any(|line| line.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED))
+                        .any(|line| {
+                            line.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
+                        })
                 {
                     self.log(
                         "\x1b[1;33m>> [CORTEX] HALT rejected: unresolved deliverable write-conformance failure.\x1b[0m"

@@ -53,7 +53,9 @@ pub(super) fn consecutive_parse_faults(evidence: &str) -> usize {
     let mut n = 0usize;
     for l in clean.lines() {
         let t = l.trim_start();
-        if t.starts_with(crate::evidence_markers::tag::PARSE_FAULT) || t.starts_with(crate::evidence_markers::tag::PRIOR_PARSE_FAULT) {
+        if t.starts_with(crate::evidence_markers::tag::PARSE_FAULT)
+            || t.starts_with(crate::evidence_markers::tag::PRIOR_PARSE_FAULT)
+        {
             n += 1;
         } else if t
             .strip_prefix('[')
@@ -111,7 +113,8 @@ pub(super) fn format_deliverable_evidence(raw: &str, max_chars: usize) -> String
             }
             in_keep = true;
             next_line = None;
-            pending_body = ts.starts_with(crate::evidence_markers::tag::READ_OK) || ts.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK);
+            pending_body = ts.starts_with(crate::evidence_markers::tag::READ_OK)
+                || ts.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK);
             if ts.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK) {
                 next_line = Some(parse_chunk_start_line(ts));
             } else if ts.starts_with(crate::evidence_markers::tag::READ_OK) {
@@ -144,7 +147,9 @@ pub(super) fn format_deliverable_evidence(raw: &str, max_chars: usize) -> String
             }
             continue;
         }
-        if ts.starts_with(crate::evidence_markers::tag::CONTENT_TRUNCATED_PREFIX) || ts.starts_with(crate::evidence_markers::tag::INHERITED_EVIDENCE_BODY_PREFIX) {
+        if ts.starts_with(crate::evidence_markers::tag::CONTENT_TRUNCATED_PREFIX)
+            || ts.starts_with(crate::evidence_markers::tag::INHERITED_EVIDENCE_BODY_PREFIX)
+        {
             next_line = None;
         }
         if let Some(n) = next_line {
@@ -272,7 +277,11 @@ pub(super) fn grep_evidence_present(evidence: &str) -> bool {
     // `[CMD_OK] Command: grep -n` line cannot satisfy the check.
     let clean = strip_read_bodies_for_markers(evidence);
     clean.lines().any(|line| {
-        let Some(cmd) = line.trim_start().strip_prefix(crate::evidence_markers::tag::CMD_OK).and_then(|r| r.strip_prefix(" Command: ")) else {
+        let Some(cmd) = line
+            .trim_start()
+            .strip_prefix(crate::evidence_markers::tag::CMD_OK)
+            .and_then(|r| r.strip_prefix(" Command: "))
+        else {
             return false;
         };
         // The executor logs `cd <workspace> && <cmd>`; judge each pipeline
@@ -287,7 +296,6 @@ pub(super) fn grep_evidence_present(evidence: &str) -> bool {
         })
     })
 }
-
 
 #[cfg(test)]
 mod proposal_sanity_tests {

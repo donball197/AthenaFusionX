@@ -34,9 +34,7 @@ pub(super) fn build_compound_contract(
         || classify_text.contains("not full rewrite")
         || classify_text.contains("not a full rewrite");
     let has_patch = has_targeted
-        || any_word_unnegated(
-            classify_text, &["patch", "apply", "fix", "remediate", "mutate"]
-        );
+        || any_word_unnegated(classify_text, &["patch", "apply", "fix", "remediate", "mutate"]);
 
     let has_write = any_word_unnegated(
         classify_text,

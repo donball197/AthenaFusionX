@@ -2,10 +2,7 @@
 
 use super::*;
 
-pub(super) fn build_critic_evidence(
-    session: &EpistemicSession,
-    actions: &[AgentAction],
-) -> String {
+pub(super) fn build_critic_evidence(session: &EpistemicSession, actions: &[AgentAction]) -> String {
     // NEXUS_FIX_LEDGER_NOTE: deterministic read ledger as authoritative fact for the critic
     let mut condensed_evidence = condense_critic_evidence(&session.local_evidence);
     let overwrite_targets: Vec<&str> = actions
@@ -21,11 +18,12 @@ pub(super) fn build_critic_evidence(
         let mut i = 0usize;
         while i < lines.len() {
             let line = lines[i];
-            if let Some(rest) = line.strip_prefix(crate::evidence_markers::tag::READ_OK).and_then(|r| r.strip_prefix(' ')) {
+            if let Some(rest) = line
+                .strip_prefix(crate::evidence_markers::tag::READ_OK)
+                .and_then(|r| r.strip_prefix(' '))
+            {
                 let key = rest.trim();
-                if overwrite_targets
-                    .iter()
-                    .any(|t| crate::evidence_paths::paths_equivalent(t, key))
+                if overwrite_targets.iter().any(|t| crate::evidence_paths::paths_equivalent(t, key))
                 {
                     let mut j = i + 1;
                     while j < lines.len() && !critic_marker_line(lines[j]) {
@@ -261,7 +259,9 @@ pub(super) fn post_failure_code_repair_pending(evidence: &str, path: &str) -> bo
 
         if is_mutation {
             last_mutation = Some(idx);
-        } else if t.contains(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED) && mentions_path(t) {
+        } else if t.contains(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
+            && mentions_path(t)
+        {
             last_conformance_fail = Some(idx);
         } else if t.starts_with(crate::evidence_markers::tag::ACTION_FAILED)
             && !t.contains("PATH_NOT_FOUND")
@@ -380,7 +380,11 @@ pub(crate) fn condense_critic_evidence(evidence: &str) -> String {
                 ),
             );
             if span.end < lines.len()
-                && lines[span.end].starts_with(&format!("{} {} ->", crate::evidence_markers::tag::PROPOSITION, span.key))
+                && lines[span.end].starts_with(&format!(
+                    "{} {} ->",
+                    crate::evidence_markers::tag::PROPOSITION,
+                    span.key
+                ))
             {
                 elide.insert(
                     span.end,
@@ -705,7 +709,11 @@ pub(crate) fn is_write_phase_citation_lookup(
                         || lc.contains(" rg ")
                         || lc.starts_with("nl ")
                         || lc.starts_with("sed -n"))
-                    && !session.local_evidence.contains(&format!("{} Command: {}", crate::evidence_markers::tag::CMD_OK, cmd))
+                    && !session.local_evidence.contains(&format!(
+                        "{} Command: {}",
+                        crate::evidence_markers::tag::CMD_OK,
+                        cmd
+                    ))
             }
             _ => false,
         }

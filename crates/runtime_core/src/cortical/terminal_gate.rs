@@ -31,9 +31,7 @@ fn mutation_line_matches_path(line: &str, target: &str) -> bool {
     let t = line.trim_start();
     let cand = if let Some(r) = t.strip_prefix(crate::evidence_markers::tag::WRITE_OK) {
         let r = r.trim();
-        r.strip_prefix("Successfully synthesized and wrote report to ")
-            .unwrap_or(r)
-            .trim()
+        r.strip_prefix("Successfully synthesized and wrote report to ").unwrap_or(r).trim()
     } else if let Some(r) = t.strip_prefix(crate::evidence_markers::tag::DIFF_PATCH_OK) {
         let r = r.trim();
         r.strip_prefix("Applied changes to ").unwrap_or(r).trim()
@@ -49,10 +47,7 @@ fn mutation_line_matches_path(line: &str, target: &str) -> bool {
     crate::evidence_paths::paths_equivalent(cand, target)
 }
 
-pub fn post_mutation_contracts_satisfied(
-    contract: &SubgoalContract,
-    evidence: &str,
-) -> bool {
+pub fn post_mutation_contracts_satisfied(contract: &SubgoalContract, evidence: &str) -> bool {
     let ol = contract
         .objective
         .split("\nROOT DIRECTIVE CONTEXT:")
@@ -62,23 +57,18 @@ pub fn post_mutation_contracts_satisfied(
         .next()
         .unwrap_or(&contract.objective)
         .to_ascii_lowercase();
-    let needs_rb = ol.contains("read back")
-        || ol.contains("read both back")
-        || ol.contains("re-read");
+    let needs_rb =
+        ol.contains("read back") || ol.contains("read both back") || ol.contains("re-read");
     if !needs_rb {
         return true;
     }
-    let ev_clean =
-        crate::cortical::util::strip_read_bodies_for_markers(evidence);
+    let ev_clean = crate::cortical::util::strip_read_bodies_for_markers(evidence);
     for cond in &contract.conditions {
         let path = match cond {
-            crate::completion_engine::CompletionCondition::WritePathAcquired {
-                path,
+            crate::completion_engine::CompletionCondition::WritePathAcquired { path }
+            | crate::completion_engine::CompletionCondition::PatchPathAcquired { path, .. } => {
+                path.trim()
             }
-            | crate::completion_engine::CompletionCondition::PatchPathAcquired {
-                path,
-                ..
-            } => path.trim(),
             _ => continue,
         };
         if crate::cortical::halt_claims::is_report_artifact(path) {
@@ -110,9 +100,7 @@ pub fn has_pending_verify_read(evidence: &str) -> bool {
         if let Some(p) = t.strip_prefix("[VERIFY_READ_PENDING]") {
             let p = p.trim().to_string();
             if !p.is_empty()
-                && !pending
-                    .iter()
-                    .any(|q| crate::evidence_paths::paths_equivalent(q, &p))
+                && !pending.iter().any(|q| crate::evidence_paths::paths_equivalent(q, &p))
             {
                 pending.push(p);
             }
@@ -139,14 +127,12 @@ impl TerminalGate {
     pub fn evaluate(session: &EpistemicSession, belief: f32) -> Self {
         use crate::completion_engine as ce;
         let archetype = classify_archetype(&session.contract);
-        let contract_satisfied = ce::SubgoalCompletionEngine::evaluate(
-            &session.contract,
-            &session.local_evidence,
-            belief,
-        ) && post_mutation_contracts_satisfied(
-            &session.contract,
-            &session.local_evidence,
-        );
+        let contract_satisfied =
+            ce::SubgoalCompletionEngine::evaluate(
+                &session.contract,
+                &session.local_evidence,
+                belief,
+            ) && post_mutation_contracts_satisfied(&session.contract, &session.local_evidence);
         let compile_remediation_resolved = !session.compile_remediation.is_active();
         let is_command_only = session.contract.conditions.len() == 1
             && matches!(
@@ -160,7 +146,30 @@ impl TerminalGate {
             .largest_interior_gap()
             .or_else(|| session.coverage.largest_gap())
             .is_some();
-        let has_pending_verify_read = has_pending_verify_read(&session.local_evidence);
+        let needs_doc_readback = session.contract.required_artifact_paths.iter().any(|a| {
+            let p = a.path.as_str();
+            if !(p.ends_with(".md") || p.ends_with(".txt"))
+                || !crate::evidence_markers::has_artifact_write(&session.local_evidence, p)
+            {
+                return false;
+            }
+            let mut last_mut = 0usize;
+            let mut off = 0usize;
+            for line in session.local_evidence.split_inclusive('\n') {
+                let t = line.trim_start();
+                if crate::evidence_markers::starts_with_any(
+                    t,
+                    &crate::evidence_markers::MUTATION_TAGS,
+                ) && line.contains(p)
+                {
+                    last_mut = off;
+                }
+                off += line.len();
+            }
+            !crate::evidence_markers::has_read_ok_for_path(&session.local_evidence[last_mut..], p)
+        });
+        let has_pending_verify_read =
+            has_pending_verify_read(&session.local_evidence) || needs_doc_readback;
 
         Self {
             archetype,
@@ -338,10 +347,8 @@ mod tests {
         let mut s = EpistemicSession::new("Run count.py and write result.txt");
         s.contract.read_only = false;
         s.contract.is_mutation_task = true;
-        s.contract.required_artifact_paths = vec![ArtifactSpec {
-            path: "result.txt".into(),
-            reason: "output".into(),
-        }];
+        s.contract.required_artifact_paths =
+            vec![ArtifactSpec { path: "result.txt".into(), reason: "output".into() }];
         s.contract.conditions = vec![
             CompletionCondition::WritePathAcquired { path: "result.txt".into() },
             CompletionCondition::CommandExecutionVerified { command: "python3 count.py".into() },

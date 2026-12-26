@@ -62,6 +62,19 @@ impl CorticalLoop {
             // EXCEPTION — active compile remediation:
             // While a retention episode is open, the on-disk source is
             // known to have changed since the previously-recorded attempt.
+            if let AgentAction::DiffPatch { path, search, replace, .. } = &action {
+                if patch_already_applied(path, search, replace, &session.local_evidence) {
+                    self.log(format!(">> [ANTI-LOOP] Patch already applied to {}; dropped.", path));
+                    session.local_evidence.push_str(&format!(
+                        "\n{} diff_patch already applied to {}; do not repeat it.\n",
+                        crate::evidence_markers::tag::ANTI_LOOP,
+                        path
+                    ));
+                    vetoed_keys.push(action_key);
+                    continue;
+                }
+            }
+
             let bypass_antiloop_for_retention = session.compile_remediation.is_active()
                 && matches!(
                     action,
@@ -285,13 +298,19 @@ impl CorticalLoop {
                     .matches("[STUCK_FORCED_REREAD]")
                     .count();
                     if reread_count < 2
-                        && session.local_evidence.contains(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
+                        && session
+                            .local_evidence
+                            .contains(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
                     {
                         let failing_path = session
                             .local_evidence
                             .lines()
                             .rev()
-                            .find(|l| l.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED))
+                            .find(|l| {
+                                l.starts_with(
+                                    crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED,
+                                )
+                            })
                             .and_then(|l| {
                                 l.find('`').and_then(|i| {
                                     l[i + 1..].find('`').map(|j| l[i + 1..i + 1 + j].to_string())
@@ -336,7 +355,7 @@ impl CorticalLoop {
                     stuck_count
                 ));
                 session.local_evidence.push_str(
-                    "[STUCK_NODE] Repeated duplicate proposals with no new evidence; the objective may be unachievable in this environment (missing dependency or unsupported platform).\n",
+                    "[STUCK_NODE] Repeated duplicate proposals with no new evidence; contract still unmet.\n",
                 );
                 return AntiLoopOutcome::StuckNodeFailed {
                     belief: session.graph.best_hypothesis_belief(),
@@ -441,10 +460,8 @@ fn consecutive_loop_vetoes(evidence: &str) -> usize {
     let mut count = 0usize;
     for l in evidence.lines().rev() {
         if l.strip_prefix(crate::evidence_markers::tag::LOOP_VETO).is_some_and(|r| {
-            r.starts_with(" All proposed actions already attempted")
-                || r.starts_with(" Identical ")
-        })
-        {
+            r.starts_with(" All proposed actions already attempted") || r.starts_with(" Identical ")
+        }) {
             count += 1;
         } else if l
             .trim_start()
@@ -457,6 +474,36 @@ fn consecutive_loop_vetoes(evidence: &str) -> usize {
         }
     }
     count
+}
+
+/// True when this patch's effect is already on disk from an earlier success.
+fn patch_already_applied(path: &str, search: &str, replace: &str, evidence: &str) -> bool {
+    let logged = evidence.lines().any(|l| {
+        l.strip_prefix(crate::evidence_markers::tag::DIFF_PATCH_OK)
+            .and_then(|r| r.strip_prefix(" Applied changes to "))
+            .is_some_and(|p| crate::evidence_paths::paths_equivalent(p.trim(), path))
+    });
+    logged
+        && !replace.is_empty()
+        && std::fs::read_to_string(path)
+            .is_ok_and(|now| now.contains(replace) && !now.contains(search))
+}
+
+#[cfg(test)]
+mod patch_applied_tests {
+    #[test]
+    fn patch_applied() {
+        let p = std::env::temp_dir().join(format!("pa_{}.toml", std::process::id()));
+        std::fs::write(&p, "retries = 5\n").unwrap();
+        let p = p.to_str().unwrap();
+        let ev =
+            format!("{} Applied changes to {p}\n", crate::evidence_markers::tag::DIFF_PATCH_OK);
+        let f = super::patch_already_applied;
+        assert!(f(p, "retries = 3", "retries = 5", &ev));
+        assert!(!f(p, "retries = 3", "retries = 5", ""));
+        assert!(!f(p, "retries = 5", "retries = 7", &ev));
+        std::fs::remove_file(p).unwrap();
+    }
 }
 
 #[cfg(test)]

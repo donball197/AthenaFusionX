@@ -97,7 +97,10 @@ fn test_clone_base_stem(name: &str) -> &str {
 /// Merge coder_write output with the on-disk file.
 /// Any `def test_*` or `def _ref_*` that exists on disk but was dropped
 /// by the model is re-appended so passing tests are not silently deleted.
-pub(in crate::cortical_loop) fn merge_preserving_passing_tests(path: &str, new_code: &str) -> String {
+pub(in crate::cortical_loop) fn merge_preserving_passing_tests(
+    path: &str,
+    new_code: &str,
+) -> String {
     use std::collections::BTreeMap;
 
     fn extract_py_functions(src: &str) -> BTreeMap<String, String> {
@@ -302,7 +305,9 @@ fn extract_py_top_blocks(src: &str) -> Vec<(String, String)> {
     out
 }
 
-pub(in crate::cortical_loop) fn extract_py_preamble_and_names(src: &str) -> (String, String, String) {
+pub(in crate::cortical_loop) fn extract_py_preamble_and_names(
+    src: &str,
+) -> (String, String, String) {
     let (imps, _) = extract_py_top_imports(src);
     let blocks = extract_py_top_blocks(src);
     let mut helpers = Vec::new();
@@ -402,7 +407,6 @@ pub(in crate::cortical_loop) fn extract_min_test_target(defects: &[String]) -> u
     }
     0
 }
-
 
 #[cfg(test)]
 mod strip_output_format_rules_tests {

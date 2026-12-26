@@ -95,17 +95,12 @@ fn action_would_satisfy(
         // which search_checked_satisfied() accepts as proof that
         // SearchCheckedAcquired{target:"<leaf>:<term>"} was checked.
         (A::SearchCode { .. }, C::SearchCheckedAcquired { target })
-        | (
-            A::ExecuteCommand { .. },
-            C::SearchCheckedAcquired { target },
-        ) => crate::cortical::contract_advance::search_action_matches_target(
-            action, target,
-        ),
+        | (A::ExecuteCommand { .. }, C::SearchCheckedAcquired { target }) => {
+            crate::cortical::contract_advance::search_action_matches_target(action, target)
+        }
         (A::SearchCode { .. }, C::SearchMarkerAcquired) => true,
         (A::SearchCode { .. }, C::SearchTermAcquired { term }) => {
-            crate::cortical::contract_advance::search_action_matches_target(
-                action, term,
-            )
+            crate::cortical::contract_advance::search_action_matches_target(action, term)
         }
         (A::SearchMemory { .. }, C::SearchMemoryMarkerAcquired) => true,
         (A::ReadFile { .. }, C::ReadMarkerAcquired)
@@ -138,14 +133,10 @@ fn action_would_satisfy(
             | A::AtomicPatch { .. },
             C::PatchMarkerAcquired,
         ) => true,
-        (
-            A::DiffPatch { search, replace, .. },
-            C::PatchMarkerAcquired,
-        ) => !search.trim().is_empty() && search != replace,
-        (
-            _,
-            C::PatchPathAcquired { kind, path: want, function_name },
-        ) => {
+        (A::DiffPatch { search, replace, .. }, C::PatchMarkerAcquired) => {
+            !search.trim().is_empty() && search != replace
+        }
+        (_, C::PatchPathAcquired { kind, path: want, function_name }) => {
             crate::cortical::contract_advance::patch_action_matches_condition(
                 action,
                 kind,
@@ -198,7 +189,9 @@ fn action_would_satisfy(
         // when the contract is `CommandExecutionVerified` — do not
         // duplicate that logic here.
         (A::ExecuteCommand { command, .. }, C::CommandMarkerAcquired) => !is_noop_command(command),
-        (A::ExecuteCommand { command, .. }, C::ExpectedFailureEvidenced) => !is_noop_command(command),
+        (A::ExecuteCommand { command, .. }, C::ExpectedFailureEvidenced) => {
+            !is_noop_command(command)
+        }
 
         // An ExecuteCommand also satisfies typed command conditions. Without
         // this arm, proposal_advances_contract never recognizes a command as
@@ -228,15 +221,26 @@ pub fn is_noop_command(cmd: &str) -> bool {
 
 /// Placeholder for effectful objectives that name no command. Never matches
 /// real evidence, so the node cannot "succeed" on an unrelated exit-0 command.
-pub const UNBINDABLE_EFFECTFUL_COMMAND: &str =
-    "__EFFECTFUL_OBJECTIVE_NEEDS_EXPLICIT_COMMAND__";
+pub const UNBINDABLE_EFFECTFUL_COMMAND: &str = "__EFFECTFUL_OBJECTIVE_NEEDS_EXPLICIT_COMMAND__";
 
 /// True when the objective asks for a state-changing operation (deploy,
 /// delete, migrate, ...). Token-stem match, so "deploying"/"deleted" count.
 pub fn objective_is_effectful(objective: &str) -> bool {
     const STEMS: &[&str] = &[
-        "deploy", "delet", "drop", "migrat", "publish", "provision", "uninstall",
-        "install", "restart", "rollout", "terminat", "release", "kubectl", "helm",
+        "deploy",
+        "delet",
+        "drop",
+        "migrat",
+        "publish",
+        "provision",
+        "uninstall",
+        "install",
+        "restart",
+        "rollout",
+        "terminat",
+        "release",
+        "kubectl",
+        "helm",
     ];
     objective
         .to_ascii_lowercase()
@@ -397,9 +401,7 @@ mod r1_contract_advance_tests {
     #[test]
     fn find_discovery_advances_search_checked_acquired() {
         let a = cmd("find . -name \"mission_*\" -type f 2>/dev/null");
-        let c = CompletionCondition::SearchCheckedAcquired {
-            target: ".:mission_".into(),
-        };
+        let c = CompletionCondition::SearchCheckedAcquired { target: ".:mission_".into() };
         assert!(action_would_satisfy(&a, &c));
     }
 
@@ -407,44 +409,25 @@ mod r1_contract_advance_tests {
     fn head_windowed_find_does_not_advance_search_checked_acquired() {
         // A head window cannot prove presence or absence of the term.
         let a = cmd("find . -name \"mission_*\" -type f 2>/dev/null | head -50");
-        let c = CompletionCondition::SearchCheckedAcquired {
-            target: ".:mission_".into(),
-        };
+        let c = CompletionCondition::SearchCheckedAcquired { target: ".:mission_".into() };
         assert!(!action_would_satisfy(&a, &c));
     }
 
     #[test]
     fn multi_term_find_advances_each_search_checked_target() {
-        let a = cmd(
-            "find . -name \"*mission_*\" -o -name \"*test_evidence*\"",
-        );
-        let c1 = CompletionCondition::SearchCheckedAcquired {
-            target: ".:mission_".into(),
-        };
-        let c2 = CompletionCondition::SearchCheckedAcquired {
-            target: ".:test_evidence".into(),
-        };
+        let a = cmd("find . -name \"*mission_*\" -o -name \"*test_evidence*\"");
+        let c1 = CompletionCondition::SearchCheckedAcquired { target: ".:mission_".into() };
+        let c2 = CompletionCondition::SearchCheckedAcquired { target: ".:test_evidence".into() };
         assert!(action_would_satisfy(&a, &c1));
         assert!(action_would_satisfy(&a, &c2));
     }
 
     #[test]
     fn unsafe_or_grep_commands_do_not_bypass_critic() {
-        let c = CompletionCondition::SearchCheckedAcquired {
-            target: ".:mission_".into(),
-        };
-        assert!(!action_would_satisfy(
-            &cmd("find . -name \"*mission_*\" -exec rm -rf {} +"),
-            &c,
-        ));
-        assert!(!action_would_satisfy(
-            &cmd("find . -name \"*mission_*\" && rm -rf /tmp/x"),
-            &c,
-        ));
-        assert!(!action_would_satisfy(
-            &cmd("grep -r \"mission_\" ."),
-            &c,
-        ));
+        let c = CompletionCondition::SearchCheckedAcquired { target: ".:mission_".into() };
+        assert!(!action_would_satisfy(&cmd("find . -name \"*mission_*\" -exec rm -rf {} +"), &c,));
+        assert!(!action_would_satisfy(&cmd("find . -name \"*mission_*\" && rm -rf /tmp/x"), &c,));
+        assert!(!action_would_satisfy(&cmd("grep -r \"mission_\" ."), &c,));
     }
 
     #[test]
@@ -485,7 +468,6 @@ mod r1_contract_advance_tests {
         assert!(!action_would_satisfy(&noop_patch, &pc));
     }
 }
-
 
 #[cfg(test)]
 mod placeholder_gate_tests {

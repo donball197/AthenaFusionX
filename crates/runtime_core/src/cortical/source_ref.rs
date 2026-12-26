@@ -759,10 +759,8 @@ pub(crate) fn source_read_satisfied(evidence: &str, expected: &str) -> bool {
             }
         } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::WRITE_OK) {
             let r = rest.trim();
-            let p = r
-                .strip_prefix("Successfully synthesized and wrote report to ")
-                .unwrap_or(r)
-                .trim();
+            let p =
+                r.strip_prefix("Successfully synthesized and wrote report to ").unwrap_or(r).trim();
             if crate::evidence_paths::paths_equivalent(p, expected) {
                 last_mut = Some(idx);
             }
@@ -775,16 +773,12 @@ pub(crate) fn source_read_satisfied(evidence: &str, expected: &str) -> bool {
         } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::REPLACE_LINES_OK) {
             let r = rest.trim();
             let p = r.rfind(" in ").map_or("", |i| r[i + 4..].trim());
-            if !p.is_empty()
-                && crate::evidence_paths::paths_equivalent(p, expected)
-            {
+            if !p.is_empty() && crate::evidence_paths::paths_equivalent(p, expected) {
                 last_mut = Some(idx);
             }
         } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::PATCH_FUNCTION_OK) {
             let p = rest.trim().split_once(':').map_or("", |(p, _)| p.trim());
-            if !p.is_empty()
-                && crate::evidence_paths::paths_equivalent(p, expected)
-            {
+            if !p.is_empty() && crate::evidence_paths::paths_equivalent(p, expected) {
                 last_mut = Some(idx);
             }
         }

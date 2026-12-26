@@ -3,10 +3,7 @@
 use super::*;
 
 impl CorticalLoop {
-    pub(super) fn is_gap_continuation(
-        session: &EpistemicSession,
-        actions: &[AgentAction],
-    ) -> bool {
+    pub(super) fn is_gap_continuation(session: &EpistemicSession, actions: &[AgentAction]) -> bool {
         match actions {
             [AgentAction::ReadFileChunk { _thought_process: None, path, start_line, .. }] => {
                 let gap = session
@@ -90,9 +87,7 @@ impl CorticalLoop {
         // "catastrophic action plan."
         if let Some(AgentAction::Halt { reasoning, .. }) = actions.first() {
             if let Some(removal_msg) =
-                crate::cortical::forbidden_removal::halt_recommends_forbidden_removal(
-                    reasoning,
-                )
+                crate::cortical::forbidden_removal::halt_recommends_forbidden_removal(reasoning)
             {
                 defects.push(format!("Forbidden removal recommendation: the report proposes deleting a protected path ({removal_msg}); remove that recommendation"));
             }
@@ -102,10 +97,7 @@ impl CorticalLoop {
     }
 
     pub(super) fn format_halt_rejection_log(defects: &[String]) -> String {
-        format!(
-            "\x1b[1;31m>> [HALT PRE-GATE] Rejecting halt: {:?}\x1b[0m",
-            defects
-        )
+        format!("\x1b[1;31m>> [HALT PRE-GATE] Rejecting halt: {:?}\x1b[0m", defects)
     }
 
     pub(super) fn format_halt_rejection_evidence(defects: &[String]) -> String {
@@ -129,9 +121,7 @@ impl CorticalLoop {
 
     pub(super) fn halt_pre_gate_hint(defects: &[String]) -> &'static str {
         let joined = defects.join("; ");
-        let hint: &str = if joined
-            .contains("symbols not found in the file content read")
-        {
+        let hint: &str = if joined.contains("symbols not found in the file content read") {
             "[AUTO_HALT_REJECT] [HALT_PRE_GATE_HINT] Your report backticked at least one name that does \
              not appear as a whole word in any [READ_OK]/[READ_CHUNK_OK] block acquired by THIS node. \
              Three remedies: (a) if this node's scope requires that file and you have not read it yet, \
@@ -160,9 +150,7 @@ impl CorticalLoop {
         } else if joined.contains("report appears truncated") {
             "[AUTO_HALT_REJECT] [HALT_PRE_GATE_HINT] The report was cut off mid-sentence. Finish the \
              final sentence.\n"
-        } else if joined.contains("report is only")
-            || joined.contains("report is too short")
-        {
+        } else if joined.contains("report is only") || joined.contains("report is too short") {
             "[AUTO_HALT_REJECT] [HALT_PRE_GATE_HINT] The report is below the minimum length for its \
              evidence corpus. Deliver the full findings, not a summary.\n"
         } else {
@@ -229,7 +217,7 @@ mod terminator_tests {
 
 fn preceded_by_negation(prefix: &str) -> bool {
     let p = prefix.trim_end();
-    [
+    if [
         "no",
         "zero",
         "0",
@@ -245,12 +233,18 @@ fn preceded_by_negation(prefix: &str) -> bool {
     .iter()
     .any(|neg| {
         p.strip_suffix(neg).is_some_and(|before| {
-            before
-                .chars()
-                .next_back()
-                .is_none_or(|c| !c.is_ascii_alphanumeric())
+            before.chars().next_back().is_none_or(|c| !c.is_ascii_alphanumeric())
         })
-    })
+    }) {
+        return true;
+    }
+    let has_conjunction = [" or", " nor"].iter().any(|c| p.ends_with(c));
+    if !has_conjunction {
+        return false;
+    }
+    let clause =
+        p.rsplit(['.', ';', ':', '!', '?', '\n', '(', '[']).next().unwrap_or(p).trim_start();
+    clause.split_whitespace().any(|w| matches!(w, "no" | "neither" | "without" | "zero"))
 }
 
 pub(crate) fn critic_prose_signals_unverified(critic_text: &str) -> bool {
@@ -281,10 +275,7 @@ pub(crate) fn critic_prose_signals_unverified(critic_text: &str) -> bool {
         "haven't verified",
     ]
     .iter()
-    .any(|p| {
-        t.match_indices(p)
-            .any(|(idx, _)| !preceded_by_negation(&t[..idx]))
-    })
+    .any(|p| t.match_indices(p).any(|(idx, _)| !preceded_by_negation(&t[..idx])))
 }
 
 #[cfg(test)]
@@ -303,8 +294,10 @@ mod halt_barrier_prose_tests {
         assert!(!critic_prose_signals_unverified(
             "No unverified claims, citation violations, or incomplete execution steps are present."
         ));
-        assert!(critic_prose_signals_unverified(
-            "No, symbol foo is unverified."
+        assert!(critic_prose_signals_unverified("No, symbol foo is unverified."));
+        assert!(!critic_prose_signals_unverified(
+            "No contradictory evidence or unverified claims are present."
         ));
+        assert!(critic_prose_signals_unverified("No test was run and unverified claims remain."));
     }
 }

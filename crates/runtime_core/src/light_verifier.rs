@@ -8,6 +8,10 @@ impl LightVerifier {
             .args(["check", "--quiet", "--message-format=short"])
             .output()
             .await?;
-        Ok(if out.status.success() { crate::evidence_markers::tag::VERIFY_OK.into() } else { "[VERIFY_FAIL]".into() })
+        Ok(if out.status.success() {
+            crate::evidence_markers::tag::VERIFY_OK.into()
+        } else {
+            "[VERIFY_FAIL]".into()
+        })
     }
 }

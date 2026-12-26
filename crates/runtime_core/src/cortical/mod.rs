@@ -1,12 +1,12 @@
 pub(crate) mod action_identity;
 pub mod capability;
+pub mod compile_gate;
 pub mod contract_advance;
 pub mod forbidden_removal;
 pub mod halt_claims;
 pub(crate) mod patch_classification;
 pub mod path_grounding;
 pub(crate) mod python_conformance;
-pub mod compile_gate;
 pub mod read_only_gate;
 pub(crate) mod recovery;
 pub(crate) mod semantic_support;

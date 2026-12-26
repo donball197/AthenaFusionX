@@ -1041,12 +1041,8 @@ fn parse_critic_veto(rest: &str) -> EvidenceEvent {
     }
 }
 
-pub(crate) fn critic_vetoed_non_halt_after_progress(
-    evidence: &str,
-) -> Option<bool> {
-    let cleaned = crate::cortical::util::strip_read_bodies_for_markers(
-        evidence,
-    );
+pub(crate) fn critic_vetoed_non_halt_after_progress(evidence: &str) -> Option<bool> {
+    let cleaned = crate::cortical::util::strip_read_bodies_for_markers(evidence);
     let mut last_prog: Option<usize> = None;
     let mut last_veto: Option<(usize, &str)> = None;
     for (i, line) in cleaned.lines().enumerate() {
@@ -1067,17 +1063,11 @@ pub(crate) fn critic_vetoed_non_halt_after_progress(
     if last_prog.is_some_and(|pi| pi > vi) {
         return None;
     }
-    if let EvidenceEvent::CriticVeto { halt_reasoning_only, .. } =
-        parse_critic_veto(rest)
-    {
+    if let EvidenceEvent::CriticVeto { halt_reasoning_only, .. } = parse_critic_veto(rest) {
         if halt_reasoning_only {
             return None;
         }
-        let c = rest
-            .split("[CRITIC_VETO_ACTION]")
-            .next()
-            .unwrap_or(rest)
-            .to_ascii_lowercase();
+        let c = rest.split("[CRITIC_VETO_ACTION]").next().unwrap_or(rest).to_ascii_lowercase();
         let asks_cmd = c.contains("execute_command")
             || c.contains("run_tests")
             || c.contains("test binary")

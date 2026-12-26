@@ -334,6 +334,47 @@ impl CorticalLoop {
             let mut stub_ok = true;
             let mut ref_ok = true;
             let prev_src = std::fs::read_to_string(path).unwrap_or_default();
+            let first_non_empty =
+                eval_code.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+            let norm_path = path.trim().trim_start_matches("./");
+            let file_name_only = std::path::Path::new(norm_path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(norm_path);
+            if first_non_empty.trim_start_matches("./") == norm_path
+                || first_non_empty == file_name_only
+            {
+                ast_ok = false;
+                cascade_idx += 1;
+                defects.push(format!(
+                    "first line echoes file path `{}` instead of {} source code",
+                    first_non_empty, lang_label
+                ));
+            }
+            if matches!(
+                std::path::Path::new(path).extension().and_then(|e| e.to_str()),
+                Some("ts" | "tsx" | "js" | "jsx" | "mjs")
+            ) {
+                let has_js_ts_construct = eval_code.contains("function ")
+                    || eval_code.contains("export ")
+                    || eval_code.contains("import ")
+                    || eval_code.contains("const ")
+                    || eval_code.contains("let ")
+                    || eval_code.contains("var ")
+                    || eval_code.contains("class ")
+                    || eval_code.contains("interface ")
+                    || eval_code.contains("type ")
+                    || eval_code.contains("=>")
+                    || eval_code.contains("return ");
+                if !has_js_ts_construct {
+                    ast_ok = false;
+                    cascade_idx += 1;
+                    defects.push(format!(
+                        "{} file has no declarations, exports, imports, or function definitions",
+                        lang_label
+                    ));
+                }
+            }
             if path.ends_with(".py") {
                 defects.extend(crate::cortical::python_conformance::python_conformance_defects(
                     mission_scope,
@@ -360,7 +401,8 @@ impl CorticalLoop {
                     );
                 if path.contains("test") {
                     if !direct_py_run && !eval_code.contains("def test_") {
-                        defects.push("test file must define at least one `def test_*` fn".to_string());
+                        defects
+                            .push("test file must define at least one `def test_*` fn".to_string());
                     } else if direct_py_run {
                         let has_top_assert = eval_code.lines().any(|l| l.starts_with("assert "));
                         let has_test_def = eval_code.contains("def test_");
@@ -418,6 +460,13 @@ impl CorticalLoop {
                 cascade_idx += 1;
             }
             defects.extend(rule_defects);
+            if ast_ok && path.ends_with(".rs") {
+                if let Some(err) = crate::cortical::compile_gate::rust_parse_error(&eval_code) {
+                    ast_ok = false;
+                    cascade_idx += 1;
+                    defects.push(format!("rustfmt parse failed: {}", err));
+                }
+            }
             if first_defects.iter().any(|d| d.contains("CURRENT FILE")) {
                 if let Ok(existing) = std::fs::read_to_string(path) {
                     if existing.trim() == eval_code.trim() {
@@ -682,9 +731,9 @@ fn collect_inherited_py_sources(
 ) -> String {
     let mut candidates: Vec<String> = Vec::new();
     let mut push_candidate = |raw: &str| {
-        let clean = raw
-            .trim()
-            .trim_matches(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '.' | '/' | '_' | '-'));
+        let clean = raw.trim().trim_matches(|c: char| {
+            !c.is_ascii_alphanumeric() && !matches!(c, '.' | '/' | '_' | '-')
+        });
         if clean.ends_with(".py")
             && clean != target_path
             && !target_path.ends_with(clean)

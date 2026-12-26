@@ -109,9 +109,8 @@ fn strip_trailing_redirect(s: &str) -> &str {
     if !lq {
         let lt = &s[ls..le];
         if ops.iter().any(|op| {
-            lt.strip_prefix(op).is_some_and(|r| {
-                !r.is_empty() && !r.starts_with('&') && !r.starts_with('>')
-            })
+            lt.strip_prefix(op)
+                .is_some_and(|r| !r.is_empty() && !r.starts_with('&') && !r.starts_with('>'))
         }) {
             let pfx = s[..ls].trim_end();
             if !pfx.is_empty() {
@@ -219,12 +218,14 @@ pub fn command_condition_met(cmd: &str, evidence: &str) -> bool {
     // and the mission verifier found it insufficient. Require fresh command
     // output before returning true again, so the strategist's pending command
     // actually runs instead of being pre-empted by an identical auto-halt.
-    let rejected_after_last_ok =
-        match (evidence.rfind("[HALT_REJECTED]"), evidence.rfind(crate::evidence_markers::tag::CMD_OK)) {
-            (Some(r), Some(o)) => r > o,
-            (Some(_), None) => true,
-            _ => false,
-        };
+    let rejected_after_last_ok = match (
+        evidence.rfind("[HALT_REJECTED]"),
+        evidence.rfind(crate::evidence_markers::tag::CMD_OK),
+    ) {
+        (Some(r), Some(o)) => r > o,
+        (Some(_), None) => true,
+        _ => false,
+    };
     if rejected_after_last_ok {
         return false;
     }
@@ -515,20 +516,15 @@ mod redirect_match_tests {
     #[test]
     fn different_redirect_target_does_not_bypass_explicit_contract() {
         let req = "echo hi > a.txt";
-        let ev = concat!(
-            "[CMD_OK] Command: echo hi > b.txt\n",
-            "Status: exit status: 0\n",
-        );
+        let ev = concat!("[CMD_OK] Command: echo hi > b.txt\n", "Status: exit status: 0\n",);
         assert!(!command_condition_met(req, ev));
     }
 
     #[test]
     fn quoted_gt_is_not_stripped() {
         let req = "python3 -c";
-        let ev = concat!(
-            "[CMD_OK] Command: python3 -c 'print(1 > 0)'\n",
-            "Status: exit status: 0\n",
-        );
+        let ev =
+            concat!("[CMD_OK] Command: python3 -c 'print(1 > 0)'\n", "Status: exit status: 0\n",);
         assert!(!command_condition_met(req, ev));
     }
 

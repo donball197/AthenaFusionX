@@ -33,6 +33,13 @@ impl CorticalLoop {
             && !halt_rejected_since_last_write(&session.local_evidence)
         {
             let digest = auto_halt_report_gate_pass(&session.local_evidence);
+            let ran_pytest = clean_ev_for_halt.contains("[PYTEST_PASSED]")
+                || clean_ev_for_halt.contains("[PYTHON_TEST_PASSED]");
+            let check_kind = if ran_pytest {
+                "pytest conformance checks"
+            } else {
+                "deliverable conformance checks"
+            };
             let artifacts = session
                 .contract
                 .required_artifact_paths
@@ -42,13 +49,13 @@ impl CorticalLoop {
                 .join(", ");
             let summary = if artifacts.is_empty() {
                 format!(
-                    "All required artifacts were written, verified against independent requirements, and passed pytest conformance checks.\n\n[VERIFIED COMPLETION DIGEST]\n{}",
-                    digest
+                    "All required artifacts were written, verified against independent requirements, and passed {}.\n\n[VERIFIED COMPLETION DIGEST]\n{}",
+                    check_kind, digest
                 )
             } else {
                 format!(
-                    "Required artifact(s) {} were written, verified against independent requirements, and passed pytest conformance checks.\n\n[VERIFIED COMPLETION DIGEST]\n{}",
-                    artifacts, digest
+                    "Required artifact(s) {} were written, verified against independent requirements, and passed {}.\n\n[VERIFIED COMPLETION DIGEST]\n{}",
+                    artifacts, check_kind, digest
                 )
             };
             self.log(format!(

@@ -80,17 +80,12 @@ pub fn build_enhanced_mission(
                 .required_artifact_paths
                 .iter()
                 .map(|a| a.path.as_str())
-                .filter(|p| {
-                    !unwritten_targets.iter().any(|u| u == *p)
-                })
+                .filter(|p| !unwritten_targets.iter().any(|u| u == *p))
                 .collect();
             let note = if done.is_empty() {
                 String::new()
             } else {
-                format!(
-                    " Already written (DO NOT overwrite): {}.",
-                    done.join(", ")
-                )
+                format!(" Already written (DO NOT overwrite): {}.", done.join(", "))
             };
             format!(
                 "{}\n\n[PHASE MANDATE: RECONNAISSANCE VERIFIED]\nThe deterministic reconnaissance contract has been satisfied.{} The NEXT required deliverable MUST now be produced at '{}' using the native `write_file` action.",
@@ -310,8 +305,14 @@ pub fn conformance_feedback(evidence: &str) -> String {
     }
 
     let mut failures: Vec<String> = Vec::new();
-    if let Some(f_start) = lines.iter().rposition(|l| l.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)) {
-        let first = lines[f_start].strip_prefix(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED).unwrap_or("").trim();
+    if let Some(f_start) = lines
+        .iter()
+        .rposition(|l| l.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED))
+    {
+        let first = lines[f_start]
+            .strip_prefix(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
+            .unwrap_or("")
+            .trim();
         let mut block = String::new();
         if !first.is_empty() {
             block.push_str(first);

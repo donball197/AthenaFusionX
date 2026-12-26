@@ -30,6 +30,9 @@ impl CorticalLoop {
                 let resolved =
                     crate::cortical::source_ref::resolve_reference_path(&raw_ref, &all_targets);
                 let next_strat = match resolved {
+                    Some(ref r) if unwritten_targets.iter().any(|t| t == r) => {
+                        Some(format!("write_file:{}", r))
+                    }
                     Some(ref r)
                         if !crate::cortical::source_ref::source_read_satisfied(
                             &session.local_evidence,
@@ -37,6 +40,9 @@ impl CorticalLoop {
                         ) =>
                     {
                         Some(format!("{}{}", read_prefix, r))
+                    }
+                    _ if unwritten_targets.iter().any(|t| t == &raw_ref) => {
+                        Some(format!("write_file:{}", raw_ref))
                     }
                     _ if !unread_source_refs.is_empty() => {
                         Some(format!("read_file:{}", unread_source_refs[0]))

@@ -21,8 +21,7 @@ pub(super) fn deterministic_bypass(
     });
 
     let retry_after_reject = actions.iter().any(|a| match a {
-        AgentAction::DiffPatch { path, .. }
-        | AgentAction::ReplaceLines { path, .. } => {
+        AgentAction::DiffPatch { path, .. } | AgentAction::ReplaceLines { path, .. } => {
             path_patch_reject_streak(&session.local_evidence, path) >= 2
         }
         _ => false,
@@ -61,18 +60,10 @@ pub(super) fn deterministic_bypass(
     // Confirmed blocker of plan 40cfaaba (2026-11-12): turns 33-60
     // exhausted on exactly this veto loop.
     let verification_read = actions.iter().any(|a| {
-        if let AgentAction::ReadFile {
-            _thought_process: None,
-            path,
-            ..
-        } = a
-        {
+        if let AgentAction::ReadFile { _thought_process: None, path, .. } = a {
             session.contract.required_artifact_paths.iter().any(|art| {
                 crate::evidence_paths::paths_equivalent(&art.path, path)
-                    && verification_read_pending(
-                        &session.local_evidence,
-                        &art.path,
-                    )
+                    && verification_read_pending(&session.local_evidence, &art.path)
             })
         } else {
             false
@@ -109,31 +100,12 @@ pub(super) fn deterministic_bypass(
     // so verification can re-run against the updated file.
     if !session.contract.read_only && !actions.is_empty() {
         let post_failure_repair = actions.iter().all(|a| match a {
-            AgentAction::WriteFile {
-                _thought_process: None,
-                path,
-                ..
-            }
-            | AgentAction::ReplaceLines {
-                _thought_process: None,
-                path,
-                ..
-            }
-            | AgentAction::PatchFunction {
-                _thought_process: None,
-                path,
-                ..
-            }
-            | AgentAction::DiffPatch {
-                _thought_process: None,
-                path,
-                ..
-            } => {
+            AgentAction::WriteFile { _thought_process: None, path, .. }
+            | AgentAction::ReplaceLines { _thought_process: None, path, .. }
+            | AgentAction::PatchFunction { _thought_process: None, path, .. }
+            | AgentAction::DiffPatch { _thought_process: None, path, .. } => {
                 !crate::cortical::halt_claims::is_report_artifact(path)
-                    && post_failure_code_repair_pending(
-                        &session.local_evidence,
-                        path,
-                    )
+                    && post_failure_code_repair_pending(&session.local_evidence, path)
             }
             _ => false,
         });
@@ -147,10 +119,7 @@ pub(super) fn deterministic_bypass(
 
     // 6. PostFailureDiagnosticInspection
     // Decision logic remains in the existing deterministic helper.
-    if CorticalLoop::post_failure_conformance_diagnostic_inspection(
-        session,
-        actions,
-    ) {
+    if CorticalLoop::post_failure_conformance_diagnostic_inspection(session, actions) {
         return Some(
             "\x1b[1;36m>> [CRITIC BYPASS] Post-failure conformance diagnostic inspection; LLM critic skipped.\x1b[0m",
         );
@@ -167,10 +136,8 @@ pub(super) fn deterministic_bypass(
 }
 
 fn line_mentions_path(line: &str, path: &str) -> bool {
-    line.split(|c: char| {
-        c.is_whitespace() || matches!(c, '`' | '\'' | '"' | ':' | ',')
-    })
-    .any(|tok| !tok.is_empty() && crate::evidence_paths::paths_equivalent(tok, path))
+    line.split(|c: char| c.is_whitespace() || matches!(c, '`' | '\'' | '"' | ':' | ','))
+        .any(|tok| !tok.is_empty() && crate::evidence_paths::paths_equivalent(tok, path))
 }
 
 fn path_patch_reject_streak(evidence: &str, path: &str) -> usize {

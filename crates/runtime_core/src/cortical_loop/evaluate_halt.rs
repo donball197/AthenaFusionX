@@ -8,86 +8,71 @@ fn verify_halt_deterministic_artifacts(
     session: &EpistemicSession,
     executed_action: &str,
 ) -> (bool, Vec<String>) {
-        if session
-            .contract
-            .required_artifact_paths
-            .is_empty()
-        {
-            (false, Vec::new())
-        } else {
-            let mut errs = Vec::new();
-            for p in &session.contract.required_artifact_paths {
-                let meta = match std::fs::symlink_metadata(&p.path) {
-                    Ok(m) => m,
+    if session.contract.required_artifact_paths.is_empty() {
+        (false, Vec::new())
+    } else {
+        let mut errs = Vec::new();
+        for p in &session.contract.required_artifact_paths {
+            let meta = match std::fs::symlink_metadata(&p.path) {
+                Ok(m) => m,
+                Err(e) => {
+                    errs.push(format!("`{}` missing or unreadable: {e}", p.path));
+                    continue;
+                }
+            };
+            if meta.file_type().is_symlink() {
+                errs.push(format!("`{}` is a symlink (regular file required)", p.path));
+                continue;
+            }
+            if !meta.is_file() {
+                errs.push(format!("`{}` is not a regular file", p.path));
+                continue;
+            }
+            if meta.len() == 0 {
+                errs.push(format!("`{}` is empty", p.path));
+                continue;
+            }
+            let is_doc = p.path.ends_with(".md") || p.path.ends_with(".txt");
+            if is_doc {
+                let raw_body = match std::fs::read_to_string(&p.path) {
+                    Ok(b) => b,
                     Err(e) => {
-                        errs.push(format!("`{}` missing or unreadable: {e}", p.path));
+                        errs.push(format!("`{}` UTF-8 read failed: {e}", p.path));
                         continue;
                     }
                 };
-                if meta.file_type().is_symlink() {
-                    errs.push(format!(
-                        "`{}` is a symlink (regular file required)",
-                        p.path
-                    ));
-                    continue;
+                let mut defs = super::write_gate::deliverable_contract_defects(
+                    &session.contract.objective,
+                    &raw_body,
+                );
+                let (fence, ending, tiny) =
+                    super::write_gate::deliverable_truncation_flags(&raw_body, true);
+                if fence {
+                    defs.push("unclosed ``` fence".into());
                 }
-                if !meta.is_file() {
-                    errs.push(format!("`{}` is not a regular file", p.path));
-                    continue;
+                if ending {
+                    defs.push("truncated ending".into());
                 }
-                if meta.len() == 0 {
-                    errs.push(format!("`{}` is empty", p.path));
-                    continue;
+                if tiny {
+                    defs.push("too short".into());
                 }
-                let is_doc = p.path.ends_with(".md") || p.path.ends_with(".txt");
-                if is_doc {
-                    let raw_body = match std::fs::read_to_string(&p.path) {
-                        Ok(b) => b,
-                        Err(e) => {
-                            errs.push(format!("`{}` UTF-8 read failed: {e}", p.path));
-                            continue;
-                        }
-                    };
-                    let mut defs = super::write_gate::deliverable_contract_defects(
-                        &session.contract.objective,
-                        &raw_body,
-                    );
-                    let (fence, ending, tiny) =
-                        super::write_gate::deliverable_truncation_flags(
-                            &raw_body, true,
-                        );
-                    if fence {
-                        defs.push("unclosed ``` fence".into());
+                if crate::cortical::halt_claims::is_report_artifact(&p.path) {
+                    if let Some(reason) =
+                        crate::cortical::halt_claims::halt_root_cause_conflicts_with_artifact(
+                            executed_action,
+                            &raw_body,
+                        )
+                    {
+                        defs.push(format!("halt summary contradicts artifact: {reason}"));
                     }
-                    if ending {
-                        defs.push("truncated ending".into());
-                    }
-                    if tiny {
-                        defs.push("too short".into());
-                    }
-                    if crate::cortical::halt_claims::is_report_artifact(&p.path) {
-                        if let Some(reason) =
-                            crate::cortical::halt_claims::halt_root_cause_conflicts_with_artifact(
-                                executed_action,
-                                &raw_body,
-                            )
-                        {
-                            defs.push(format!(
-                                "halt summary contradicts artifact: {reason}"
-                            ));
-                        }
-                    }
-                    if !defs.is_empty() {
-                        errs.push(format!(
-                            "`{}` failed verification: {}",
-                            p.path,
-                            defs.join("; ")
-                        ));
-                    }
+                }
+                if !defs.is_empty() {
+                    errs.push(format!("`{}` failed verification: {}", p.path, defs.join("; ")));
                 }
             }
-            (errs.is_empty(), errs)
         }
+        (errs.is_empty(), errs)
+    }
 }
 
 impl CorticalLoop {
@@ -107,11 +92,10 @@ impl CorticalLoop {
         let has_unwritten_artifacts = !session.contract.read_only
             && session.contract.required_artifact_paths.iter().any(|a| {
                 let marker_ok = format!("{} {}", crate::evidence_markers::tag::WRITE_OK, a.path);
-                let accepted_ok = format!("{} {}", crate::evidence_markers::tag::WRITE_ACCEPTED, a.path);
-                !crate::evidence_markers::has_artifact_write(
-                    &session.local_evidence,
-                    &a.path,
-                ) && !session.local_evidence.contains(&marker_ok)
+                let accepted_ok =
+                    format!("{} {}", crate::evidence_markers::tag::WRITE_ACCEPTED, a.path);
+                !crate::evidence_markers::has_artifact_write(&session.local_evidence, &a.path)
+                    && !session.local_evidence.contains(&marker_ok)
                     && !session.local_evidence.contains(&accepted_ok)
             });
 
@@ -141,10 +125,8 @@ impl CorticalLoop {
                 &session.local_evidence,
                 evidence,
             );
-            let bad = crate::cortical::halt_claims::unverified_symbols_in_halt(
-                executed_action,
-                &corpus,
-            );
+            let bad =
+                crate::cortical::halt_claims::unverified_symbols_in_halt(executed_action, &corpus);
             if !bad.is_empty() {
                 self.log(format!(
                     "\x1b[1;31m>> [HALT CLAIM GATE] Unverified symbols in report: {:?}. Rejecting halt.\x1b[0m",
@@ -218,11 +200,7 @@ impl CorticalLoop {
             crate::completion_engine::SubgoalCompletionEngine::evaluate(
                 &session.contract,
                 &session.local_evidence,
-                if is_halt_action && session.contract.read_only {
-                    1.0
-                } else {
-                    current_belief
-                },
+                if is_halt_action && session.contract.read_only { 1.0 } else { current_belief },
             );
 
         // Physical-only completion: allow halt when all non-belief conditions
@@ -238,8 +216,7 @@ impl CorticalLoop {
         // VERIFY-READ GATE: a written artifact must be read back (READ_OK after
         // VERIFY_READ_PENDING) before a halt can complete the mission. Bounded:
         // after 3 rejections the halt is allowed so the run cannot livelock.
-        if is_halt_action && (deterministic_contract_satisfied || physical_completion_ready)
-        {
+        if is_halt_action && (deterministic_contract_satisfied || physical_completion_ready) {
             let mut pending: Vec<String> = Vec::new();
             for line in session.local_evidence.lines() {
                 let t = line.trim();
@@ -253,8 +230,10 @@ impl CorticalLoop {
                     pending.retain(|q| q.as_str() != p);
                 }
             }
-            let prior_rejects =
-                session.local_evidence.matches(crate::evidence_markers::tag::HALT_REJECTED_VERIFY_READ).count();
+            let prior_rejects = session
+                .local_evidence
+                .matches(crate::evidence_markers::tag::HALT_REJECTED_VERIFY_READ)
+                .count();
             if !pending.is_empty() && prior_rejects < 3 {
                 self.log(format!(
                     "\x1b[1;33m>> [CORTEX] HALT rejected: artifact(s) {:?} written but never read back.\x1b[0m",
@@ -302,16 +281,10 @@ impl CorticalLoop {
             );
 
             {
-                let conds: Vec<String> = session
-                    .contract
-                    .conditions
-                    .iter()
-                    .map(|c| format!("{:?}", c))
-                    .collect();
-                let label = crate::episodic::canonical_strategy_label(
-                    h_content,
-                    &session.local_evidence,
-                );
+                let conds: Vec<String> =
+                    session.contract.conditions.iter().map(|c| format!("{:?}", c)).collect();
+                let label =
+                    crate::episodic::canonical_strategy_label(h_content, &session.local_evidence);
                 if !label.is_empty() {
                     crate::episodic::record_outcome_with_signature(
                         &self.client,
@@ -331,15 +304,10 @@ impl CorticalLoop {
             });
         }
 
-        let eval_unresolved = [
-            "must verify",
-            "not verified",
-            "unverified",
-            "cannot confirm",
-            "unable to verify",
-        ]
-        .iter()
-        .any(|p| eval.critique.to_ascii_lowercase().contains(p));
+        let eval_unresolved =
+            ["must verify", "not verified", "unverified", "cannot confirm", "unable to verify"]
+                .iter()
+                .any(|p| eval.critique.to_ascii_lowercase().contains(p));
 
         if is_halt_action
             && !eval_unresolved
@@ -351,7 +319,6 @@ impl CorticalLoop {
                         &session.local_evidence,
                     )))
         {
-
             return Some(
                 self.run_halt_mission_verification(
                     session,
@@ -371,8 +338,7 @@ impl CorticalLoop {
             );
         }
 
-        if is_halt_action && !deterministic_contract_satisfied && !physical_completion_ready
-        {
+        if is_halt_action && !deterministic_contract_satisfied && !physical_completion_ready {
             let unmet = crate::outcome_verifier::OutcomeVerifier::unmet_conditions(
                 &session.local_evidence,
                 current_belief,
@@ -386,12 +352,10 @@ impl CorticalLoop {
                 let cited = crate::halt_gate::cited_ranges(&session.local_evidence);
                 let gate = crate::halt_gate::halt_range_gate(&session.local_evidence);
                 let ledgers: Vec<String> =
-                    crate::coverage::CoverageLedger::ingest_all_files(
-                        &session.local_evidence,
-                    )
-                    .iter()
-                    .map(|l| format!("{:?}/{:.0}%", l.total_lines(), l.coverage_pct()))
-                    .collect();
+                    crate::coverage::CoverageLedger::ingest_all_files(&session.local_evidence)
+                        .iter()
+                        .map(|l| format!("{:?}/{:.0}%", l.total_lines(), l.coverage_pct()))
+                        .collect();
                 format!(
                     " [diag has_halt={} cited={:?} gate={:?} ledgers={:?}]",
                     has_halt, cited, gate, ledgers
@@ -574,18 +538,17 @@ verification: {}. Rewrite the complete artifact before halting.\n",
                     if halt_summary_mismatch.is_none()
                         && crate::cortical::halt_claims::is_report_artifact(&p.path)
                     {
-                        if let Some(reason) = crate::cortical::halt_claims::halt_root_cause_conflicts_with_artifact(
-                            executed_action,
-                            &body,
-                        ) {
+                        if let Some(reason) =
+                            crate::cortical::halt_claims::halt_root_cause_conflicts_with_artifact(
+                                executed_action,
+                                &body,
+                            )
+                        {
                             halt_summary_mismatch = Some((p.path.clone(), reason));
                         }
                     }
                     let body: String = body.chars().take(12_000).collect();
-                    v.push_str(&format!(
-                        "\n\nARTIFACT CONTENT ({}):\n{}",
-                        p.path, body
-                    ));
+                    v.push_str(&format!("\n\nARTIFACT CONTENT ({}):\n{}", p.path, body));
                 }
             }
             v
@@ -595,6 +558,10 @@ verification: {}. Rewrite the complete artifact before halting.\n",
 
         let (det_artifacts_verified, mut det_defects) =
             verify_halt_deterministic_artifacts(session, executed_action);
+        det_defects.extend(crate::cortical::halt_claims::quoted_signature_conflicts(
+            executed_action,
+            &session.local_evidence,
+        ));
         let det_checks_passed = deterministic_checks_pass(
             !session.contract.required_artifact_paths.is_empty(),
             det_artifacts_verified,
@@ -604,10 +571,22 @@ verification: {}. Rewrite the complete artifact before halting.\n",
             has_unread_gap,
         );
 
-        det_defects.extend(crate::cortical::halt_claims::pass_count_conflicts(
+        let mut pc = crate::cortical::halt_claims::pass_count_conflicts(
             executed_action,
             &session.local_evidence,
-        ));
+        );
+        pc.dedup();
+        if !pc.is_empty() {
+            let msg = pc.join(" | ");
+            self.log(format!(">> [CORTEX] Pass-count gate rejected HALT: {msg}"));
+            session.local_evidence.push_str(&format!(
+                "
+[HALT_REJECTED_SUMMARY_MISMATCH] {msg}. Rewrite the HALT text to match the command output. Do not modify files or add tests.
+"
+            ));
+            session.forget_last_halt();
+            return CortexState::Strategize;
+        }
 
         if !det_defects.is_empty() {
             let msg = det_defects.join(" | ");
@@ -668,12 +647,8 @@ verification: {}. Rewrite the complete artifact before halting.\n",
                 );
 
                 {
-                    let conds: Vec<String> = session
-                        .contract
-                        .conditions
-                        .iter()
-                        .map(|c| format!("{:?}", c))
-                        .collect();
+                    let conds: Vec<String> =
+                        session.contract.conditions.iter().map(|c| format!("{:?}", c)).collect();
                     let label = crate::episodic::canonical_strategy_label(
                         h_content,
                         &session.local_evidence,
@@ -699,12 +674,8 @@ verification: {}. Rewrite the complete artifact before halting.\n",
 
             Ok(report) => {
                 {
-                    let conds: Vec<String> = session
-                        .contract
-                        .conditions
-                        .iter()
-                        .map(|c| format!("{:?}", c))
-                        .collect();
+                    let conds: Vec<String> =
+                        session.contract.conditions.iter().map(|c| format!("{:?}", c)).collect();
                     let label = crate::episodic::canonical_strategy_label(
                         h_content,
                         &session.local_evidence,
@@ -734,10 +705,7 @@ verification: {}. Rewrite the complete artifact before halting.\n",
                 }
 
                 let conf_note = if report.evidence_confidence < 0.75 {
-                    format!(
-                        "confidence={:.2} < 0.75 required",
-                        report.evidence_confidence
-                    )
+                    format!("confidence={:.2} < 0.75 required", report.evidence_confidence)
                 } else {
                     format!("confidence={:.2}", report.evidence_confidence)
                 };
@@ -785,6 +753,5 @@ verification: {}. Rewrite the complete artifact before halting.\n",
                 CortexState::Strategize
             }
         }
-
     }
 }

@@ -27,12 +27,14 @@ impl CorticalLoop {
                     || trimmed.ends_with(')')
                     || trimmed.ends_with('`')
                     || trimmed.ends_with(']')
-                    || trimmed.ends_with("END OF REPORT");
+                    || trimmed.trim_end_matches('*').trim_end().ends_with("END OF REPORT");
                 let looks_truncated = trimmed.len() > 300 && !clean_ending;
                 let clean_ev = strip_read_bodies_for_markers(&session.local_evidence);
                 let conformance_passed_clean =
                     clean_ev.rfind("[CONFORMANCE_PASSED]").is_some_and(|p| {
-                        clean_ev.rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED).is_none_or(|f| p > f)
+                        clean_ev
+                            .rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
+                            .is_none_or(|f| p > f)
                             && [
                                 crate::evidence_markers::tag::WRITE_OK,
                                 crate::evidence_markers::tag::PATCH_FUNCTION_OK,
@@ -48,12 +50,20 @@ impl CorticalLoop {
                     && (trimmed.contains("is failing")
                         || trimmed.contains("incorrect assertion")
                         || trimmed.contains("pytest check failed")
-                        || trimmed.contains(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED));
+                        || trimmed
+                            .contains(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED));
                 if conformance_passed_clean && (looks_truncated || claims_stale_failure) {
                     let digest = auto_halt_report_gate_pass(&session.local_evidence);
+                    let ran_pytest = clean_ev.contains("[PYTEST_PASSED]")
+                        || clean_ev.contains("[PYTHON_TEST_PASSED]");
+                    let check_kind = if ran_pytest {
+                        "pytest conformance checks"
+                    } else {
+                        "deliverable conformance checks"
+                    };
                     let combined = format!(
-                        "All required artifacts were written, verified against independent requirements, and passed pytest conformance checks.\n\n[VERIFIED COMPLETION DIGEST]\n{}",
-                        digest
+                        "All required artifacts were written, verified against independent requirements, and passed {}.\n\n[VERIFIED COMPLETION DIGEST]\n{}",
+                        check_kind, digest
                     );
                     self.log(format!(
                         "\x1b[1;33m>> [HALT TRUNCATION AUTO-FIX]\x1b[0m Conformance already passed cleanly; replacing truncated/stale halt with verified completion digest ({} chars).",
@@ -95,8 +105,7 @@ impl CorticalLoop {
             let has_required_artifacts = !session.contract.required_artifact_paths.is_empty();
             let eligible = rejections >= 2
                 && !has_required_artifacts
-                && (session.contract.read_only
-                    || (contract_satisfied && all_targets_written));
+                && (session.contract.read_only || (contract_satisfied && all_targets_written));
             if eligible {
                 for a in actions.iter_mut() {
                     if let AgentAction::Halt { reasoning, .. } = a {

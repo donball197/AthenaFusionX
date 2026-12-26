@@ -51,15 +51,14 @@ pub(super) fn deliverable_truncation_flags(content: &str, semantic: bool) -> (bo
         || content.matches('`').count() % 2 == 1;
     let truncated_ending = semantic && !tail.is_empty() && dangling_tail;
     let body = content.trim();
-    let clean_term = tail_lower.contains("end of report")
-        || tail.ends_with(['.', '`', '|', '!', '?']);
+    let clean_term =
+        tail_lower.contains("end of report") || tail.ends_with(['.', '`', '|', '!', '?']);
     let short_complete = body.len() >= 200
         && body.contains('\n')
         && !unclosed_fence
         && !truncated_ending
         && clean_term;
-    let tiny = body.len() < 200
-        || (body.len() < 500 && semantic && !short_complete);
+    let tiny = body.len() < 200 || (body.len() < 500 && semantic && !short_complete);
     (unclosed_fence, truncated_ending, tiny)
 }
 

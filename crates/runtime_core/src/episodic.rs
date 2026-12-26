@@ -62,7 +62,9 @@ pub fn canonical_strategy_label(strategy: &str, evidence: &str) -> String {
     }
     for line in evidence.lines().rev() {
         let t = line.trim_start();
-        if t.starts_with(crate::evidence_markers::tag::PATCH_FUNCTION_OK) || t.starts_with(crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK) {
+        if t.starts_with(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
+            || t.starts_with(crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK)
+        {
             return "patch_function".into();
         } else if t.starts_with(crate::evidence_markers::tag::DIFF_PATCH_OK) {
             return "diff_patch".into();
@@ -74,7 +76,9 @@ pub fn canonical_strategy_label(strategy: &str, evidence: &str) -> String {
             return "execute_command".into();
         } else if t.starts_with(crate::evidence_markers::tag::SEARCH_CODE_OK) {
             return "search_code".into();
-        } else if t.starts_with(crate::evidence_markers::tag::READ_OK) || t.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK) {
+        } else if t.starts_with(crate::evidence_markers::tag::READ_OK)
+            || t.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
+        {
             return "read_file".into();
         }
     }

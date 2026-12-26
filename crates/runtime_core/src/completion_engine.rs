@@ -207,28 +207,32 @@ impl SubgoalCompletionEngine {
             || ol.contains("not full rewrite")
             || ol.contains("not a full rewrite");
         if !contract.read_only && targeted {
-            let paths: Vec<String> = contract.conditions.iter().filter_map(|c| {
-                if let CompletionCondition::WritePathAcquired { path } = c {
-                    if !crate::cortical::halt_claims::is_report_artifact(path) {
-                        return Some(path.clone());
+            let paths: Vec<String> = contract
+                .conditions
+                .iter()
+                .filter_map(|c| {
+                    if let CompletionCondition::WritePathAcquired { path } = c {
+                        if !crate::cortical::halt_claims::is_report_artifact(path) {
+                            return Some(path.clone());
+                        }
                     }
-                }
-                None
-            }).collect();
+                    None
+                })
+                .collect();
             for p in paths {
                 contract.is_mutation_task = true;
-                let has_p = contract.conditions.iter().any(|c| matches!(
-                    c, CompletionCondition::PatchPathAcquired { path, .. }
-                    if crate::evidence_paths::paths_equivalent(path, &p)
-                ));
+                let has_p = contract.conditions.iter().any(|c| {
+                    matches!(
+                        c, CompletionCondition::PatchPathAcquired { path, .. }
+                        if crate::evidence_paths::paths_equivalent(path, &p)
+                    )
+                });
                 if !has_p {
-                    contract.conditions.push(
-                        CompletionCondition::PatchPathAcquired {
-                            kind: "ANY_PATCH".to_string(),
-                            path: p,
-                            function_name: None,
-                        }
-                    );
+                    contract.conditions.push(CompletionCondition::PatchPathAcquired {
+                        kind: "ANY_PATCH".to_string(),
+                        path: p,
+                        function_name: None,
+                    });
                 }
             }
         }
@@ -263,9 +267,11 @@ impl SubgoalCompletionEngine {
                                 == Some(art.path.as_str()))
                 });
             let read_src = !contract.conditions.iter().any(|c| {
-                matches!(c,
+                matches!(
+                    c,
                     CompletionCondition::PatchMarkerAcquired
-                        | CompletionCondition::PatchPathAcquired { .. })
+                        | CompletionCondition::PatchPathAcquired { .. }
+                )
             }) && contract.conditions.iter().any(|c| {
                 matches!(c,
                     CompletionCondition::ReadPathAcquired { path }

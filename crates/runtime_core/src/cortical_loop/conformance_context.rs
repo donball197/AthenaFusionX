@@ -1,6 +1,5 @@
 //! Conformance failure slicing, traceback extraction, and repair guidance helpers.
 
-
 fn sanitize_single_line(s: &str, max_chars: usize) -> String {
     let collapsed = s.split_whitespace().collect::<Vec<_>>().join(" ").replace(']', ")");
     collapsed.chars().take(max_chars).collect()

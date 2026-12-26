@@ -916,13 +916,9 @@ pub fn has_artifact_write(evidence: &str, target_path_substr: &str) -> bool {
     let own = own_evidence(evidence);
     for line in own.lines() {
         let raw_trimmed = line.trim_start();
-        let has_marker = WRITE_OR_PATCH_TAGS
-            .iter()
-            .chain(std::iter::once(&tag::PATCH_IDEMPOTENT_OK))
-            .any(|m| {
-                raw_trimmed
-                    .get(..m.len())
-                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(m))
+        let has_marker =
+            WRITE_OR_PATCH_TAGS.iter().chain(std::iter::once(&tag::PATCH_IDEMPOTENT_OK)).any(|m| {
+                raw_trimmed.get(..m.len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(m))
             });
         if !has_marker {
             continue;
@@ -1467,12 +1463,8 @@ pub mod tag {
     pub const WRITE_TRUNCATION: &str = "[WRITE_TRUNCATION]";
 }
 
-pub const MUTATION_TAGS: [&str; 4] = [
-    tag::WRITE_OK,
-    tag::PATCH_FUNCTION_OK,
-    tag::REPLACE_LINES_OK,
-    tag::DIFF_PATCH_OK,
-];
+pub const MUTATION_TAGS: [&str; 4] =
+    [tag::WRITE_OK, tag::PATCH_FUNCTION_OK, tag::REPLACE_LINES_OK, tag::DIFF_PATCH_OK];
 
 pub const WRITE_OR_PATCH_TAGS: [&str; 5] = [
     tag::WRITE_OK,
@@ -1482,26 +1474,13 @@ pub const WRITE_OR_PATCH_TAGS: [&str; 5] = [
     tag::PATCH_FUNCTION_OK,
 ];
 
-pub const PATCH_SATISFIED_TAGS: [&str; 4] = [
-    tag::PATCH_FUNCTION_OK,
-    tag::PATCH_IDEMPOTENT_OK,
-    tag::DIFF_PATCH_OK,
-    tag::REPLACE_LINES_OK,
-];
+pub const PATCH_SATISFIED_TAGS: [&str; 4] =
+    [tag::PATCH_FUNCTION_OK, tag::PATCH_IDEMPOTENT_OK, tag::DIFF_PATCH_OK, tag::REPLACE_LINES_OK];
 
-pub const RECON_TAGS: [&str; 5] = [
-    tag::READ_OK,
-    tag::READ_FUNCTION_OK,
-    tag::READ_CHUNK_OK,
-    tag::SEARCH_CODE_OK,
-    tag::CMD_OK,
-];
+pub const RECON_TAGS: [&str; 5] =
+    [tag::READ_OK, tag::READ_FUNCTION_OK, tag::READ_CHUNK_OK, tag::SEARCH_CODE_OK, tag::CMD_OK];
 
-pub const READ_TAGS: [&str; 3] = [
-    tag::READ_OK,
-    tag::READ_CHUNK_OK,
-    tag::READ_FUNCTION_OK,
-];
+pub const READ_TAGS: [&str; 3] = [tag::READ_OK, tag::READ_CHUNK_OK, tag::READ_FUNCTION_OK];
 
 pub const SOURCE_RECON_TAGS: [&str; 5] = [
     tag::READ_OK,
@@ -1556,7 +1535,8 @@ pub fn parse_read_path(line: &str) -> Option<&str> {
 
 pub fn parse_write_ok_path(line: &str) -> Option<&str> {
     let rest = line.trim_start().strip_prefix(tag::WRITE_OK)?.trim();
-    let p = rest.strip_prefix("Successfully synthesized and wrote report to ").unwrap_or(rest).trim();
+    let p =
+        rest.strip_prefix("Successfully synthesized and wrote report to ").unwrap_or(rest).trim();
     (!p.is_empty()).then_some(p)
 }
 
@@ -1567,14 +1547,14 @@ pub fn parse_cmd_ok_command(line: &str) -> Option<&str> {
 
 pub fn has_read_ok_for_path(evidence: &str, path: &str) -> bool {
     let target = path.trim();
-    evidence
-        .lines()
-        .any(|l| parse_read_ok_path(l).is_some_and(|p| crate::evidence_paths::paths_equivalent(p, target)))
+    evidence.lines().any(|l| {
+        parse_read_ok_path(l).is_some_and(|p| crate::evidence_paths::paths_equivalent(p, target))
+    })
 }
 
 pub fn has_read_for_path(evidence: &str, path: &str) -> bool {
     let target = path.trim();
-    evidence
-        .lines()
-        .any(|l| parse_read_path(l).is_some_and(|p| crate::evidence_paths::paths_equivalent(p, target)))
+    evidence.lines().any(|l| {
+        parse_read_path(l).is_some_and(|p| crate::evidence_paths::paths_equivalent(p, target))
+    })
 }

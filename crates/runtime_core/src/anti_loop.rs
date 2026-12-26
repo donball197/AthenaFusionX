@@ -182,10 +182,14 @@ pub fn classify_duplicate(
     if let AgentAction::SearchCode { path, query, .. } = action {
         let target = format!("{}:{}", path.trim(), query.trim());
         let last_search = evidence.rfind(&format!("[SEARCH_CODE_OK] Path: {}", path.trim()));
-        let last_write = [crate::evidence_markers::tag::WRITE_OK, crate::evidence_markers::tag::PATCH_FUNCTION_OK, crate::evidence_markers::tag::DIFF_PATCH_OK]
-            .iter()
-            .filter_map(|m| evidence.rfind(*m))
-            .max();
+        let last_write = [
+            crate::evidence_markers::tag::WRITE_OK,
+            crate::evidence_markers::tag::PATCH_FUNCTION_OK,
+            crate::evidence_markers::tag::DIFF_PATCH_OK,
+        ]
+        .iter()
+        .filter_map(|m| evidence.rfind(*m))
+        .max();
         let written_since = matches!((last_search, last_write), (Some(s), Some(w)) if w > s);
         if !written_since && crate::evidence_markers::search_checked_satisfied(evidence, &target) {
             return FilterOutcome::FilterAndDecay;

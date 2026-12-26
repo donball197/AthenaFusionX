@@ -314,18 +314,17 @@ fn python_deliverable_stub_defects_inner(
 
         if test_fn_count == 0 {
             let allows_plain = objective.is_some_and(allows_plain_assert_python_script);
-            let has_plain_assert_entry = content.contains("__main__")
-                || content.lines().any(|l| {
-                    let ts = l.trim_start();
-                    (ts.starts_with("assert ") && ts != "assert True")
-                        || (!l.starts_with(' ')
-                            && !l.starts_with('\t')
-                            && ts.starts_with("test_")
-                            && ts.contains('('))
-                });
+            let has_plain_assert_entry = content.lines().any(|l| {
+                let ts = l.trim_start();
+                (ts.starts_with("assert ") && ts != "assert True")
+                    || (!l.starts_with(' ')
+                        && !l.starts_with('\t')
+                        && ts.starts_with("test_")
+                        && ts.contains('('))
+            });
             if !(allows_plain && has_plain_assert_entry) {
                 defects.push(if allows_plain {
-                    "Python test script defines zero `def test_*` functions and zero `assert` / `__main__` checks".to_string()
+                    "Python test script defines zero `def test_*` functions and zero `assert` checks".to_string()
                 } else {
                     "Python test file defines zero `def test_*` functions/methods (pytest would collect 0 items)".to_string()
                 });
@@ -1923,18 +1922,18 @@ if __name__ == '__main__':
         let obj = "Write tests/test_smoke.py as a standalone script using plain assert statements without pytest.";
         let ok_script = "from math_ops import add\n\nassert add(1, 2) == 3\n";
         let empty_script = "from math_ops import add\nprint('loaded')\n";
-        assert!(
-            super::python_deliverable_stub_defects_for_objective(obj, "tests/test_smoke.py", ok_script)
-                .is_empty()
-        );
-        assert!(
-            !super::python_deliverable_stub_defects_for_objective(
-                obj,
-                "tests/test_smoke.py",
-                empty_script
-            )
-            .is_empty()
-        );
+        assert!(super::python_deliverable_stub_defects_for_objective(
+            obj,
+            "tests/test_smoke.py",
+            ok_script
+        )
+        .is_empty());
+        assert!(!super::python_deliverable_stub_defects_for_objective(
+            obj,
+            "tests/test_smoke.py",
+            empty_script
+        )
+        .is_empty());
         assert!(
             !super::python_deliverable_stub_defects("tests/test_smoke.py", ok_script).is_empty()
         );

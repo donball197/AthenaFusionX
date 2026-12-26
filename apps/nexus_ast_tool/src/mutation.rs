@@ -443,6 +443,14 @@ fn try_upsert_missing_python_function(source: &str, symbol: &str, payload: &str)
     if trimmed.is_empty() || !SupportedLanguage::Python.parses_cleanly(source) {
         return None;
     }
+    let imports_symbol = source.lines().any(|line| {
+        let t = line.trim_start();
+        (t.starts_with("import ") || t.starts_with("from "))
+            && t.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|tok| tok == symbol)
+    });
+    if imports_symbol {
+        return None;
+    }
     let ts_lang = SupportedLanguage::Python.tree_sitter_language();
     let mut parser = Parser::new();
     parser.set_language(&ts_lang).ok()?;
