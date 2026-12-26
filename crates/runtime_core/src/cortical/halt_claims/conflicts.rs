@@ -705,8 +705,9 @@ fn passed_counts(text: &str) -> Vec<u64> {
         .collect();
     let mut out = Vec::new();
     for i in 1..w.len() {
-        if w[i] == "passed" {
-            out.extend(w[i - 1].parse::<u64>().ok());
+        if w[i] == "passed" || w[i] == "passing" {
+            let j = if i >= 2 && matches!(w[i - 1], "test" | "tests") { i - 2 } else { i - 1 };
+            out.extend(w[j].parse::<u64>().ok());
         }
         if i >= 2 && w[i - 2] == "pass" && w[i - 1] == "count" {
             out.extend(w[i].parse::<u64>().ok());
@@ -723,7 +724,7 @@ pub fn pass_count_conflicts(report: &str, evidence: &str) -> Vec<String> {
     for line in evidence.lines() {
         let t = line.trim_start();
         if t.starts_with('[') && !t.starts_with("[CMD_HASH]") {
-            in_cmd = t.starts_with("[CMD_OK]") || t.starts_with("[CMD_FAILED]");
+            in_cmd = t.starts_with("[CMD_OK]") || t.starts_with("[CMD_FAILED]") || t.starts_with("[CMD_ERR]");
         }
         if in_cmd
             && t.starts_with("test ")
@@ -733,12 +734,18 @@ pub fn pass_count_conflicts(report: &str, evidence: &str) -> Vec<String> {
                 real_tests.insert(name.to_string());
             }
         }
-        if in_cmd && t.starts_with("test result:") {
+        if in_cmd && (t.starts_with("test result:") || t.contains(" passed in ")) {
             real.extend(passed_counts(line));
         }
     }
     if real.is_empty() {
-        return Vec::new();
+        if !evidence.contains("[CMD_") {
+            return Vec::new();
+        }
+        return passed_counts(report)
+            .into_iter()
+            .map(|n| format!("claimed {n} passed, but no command output shows a test run"))
+            .collect();
     }
     let sum: u64 = real.iter().sum();
     let mut conflicts: Vec<String> = passed_counts(report)
@@ -768,6 +775,13 @@ pub fn pass_count_conflicts(report: &str, evidence: &str) -> Vec<String> {
 #[cfg(test)]
 mod pass_count_tests {
     use super::pass_count_conflicts;
+
+    #[test]
+    fn unrun_test_claim_is_rejected() {
+        let ev = "[CMD_OK] Command: cat << 'EOF' > x\n(Command produced no output)";
+        assert!(!pass_count_conflicts("resulting in 3 tests passing", ev).is_empty());
+        assert!(!pass_count_conflicts("3 tests passed", ev).is_empty());
+    }
 
     #[test]
     fn pass_count_must_match_command_output() {

@@ -216,6 +216,10 @@ pub fn is_noop_command(cmd: &str) -> bool {
         .split(|c: char| c.is_whitespace() || c == ';' || c == '&' || c == '|')
         .next()
         .unwrap_or("");
+    // Writing a file through a heredoc is not running anything.
+    if first == "cat" && cmd.lines().next().is_some_and(|l| l.contains("<<") && l.contains('>')) {
+        return true;
+    }
     matches!(first, "echo" | "true" | ":" | "printf" | "sleep" | "pwd" | "ls" | "test" | "[")
 }
 

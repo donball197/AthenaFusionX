@@ -668,10 +668,16 @@ fn verify_node_outcome(
         // objective names a command, require evidence for that command.
         if matches!(result, crate::orchestrator_v2::verifier::VerificationResult::Success) {
             if let Some(cmd) = crate::completion_engine::extract_required_command(&node.objective) {
-                if !crate::orchestrator_v2::verifier::Verifier::command_ok_for(
-                    &execution_evidence,
-                    &cmd,
-                ) {
+                let expected_fail = verification_criteria.iter().any(|c| c.contains("CMD_FAIL_OK"))
+                    && execution_evidence
+                        .lines()
+                        .any(|l| l.trim_end() == format!("[CMD_ERR] Command: {cmd}"));
+                if !expected_fail
+                    && !crate::orchestrator_v2::verifier::Verifier::command_ok_for(
+                        &execution_evidence,
+                        &cmd,
+                    )
+                {
                     result = crate::orchestrator_v2::verifier::VerificationResult::Failure(
                         format!("Required command was never executed successfully: {}", cmd),
                     );
