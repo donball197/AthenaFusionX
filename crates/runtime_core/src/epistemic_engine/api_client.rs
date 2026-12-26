@@ -258,7 +258,10 @@ async fn send_provider_request(
     }
 
     match res.json().await {
-        Ok(body) => Ok(ResponsePacket { status, body }),
+        Ok(body) => {
+            eprintln!("[MODEL TRACE] <- ok model={} status={}", model_endpoint, status);
+            Ok(ResponsePacket { status, body })
+        }
         Err(e) => {
             let err = anyhow!("JSON Parse Error: {}", e);
             *retries += 1;
