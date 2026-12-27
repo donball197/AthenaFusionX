@@ -320,7 +320,7 @@ impl CorticalLoop {
         .await?;
         // FILTER: drop hypotheses that re-read files already fully read
         // in this node's evidence. The strategist should explore NEW files.
-        let hypotheses: Vec<String> = hypotheses
+        let mut hypotheses: Vec<String> = hypotheses
             .into_iter()
             .filter(|h| {
                 if let Some(path) = h.strip_prefix("read_file:") {
@@ -333,6 +333,32 @@ impl CorticalLoop {
                 true
             })
             .collect();
+
+        for cond in &session.contract.conditions {
+            use crate::completion_engine::CompletionCondition as CC;
+            let candidate = match cond {
+                CC::WritePathAcquired { path } => Some(format!("write_file:{}", path.trim())),
+                CC::PatchPathAcquired { kind, path, .. } if kind == "DIFF_PATCH_OK" => {
+                    Some(format!("diff_patch:{}", path.trim()))
+                }
+                CC::CommandExecutionVerified { command }
+                | CC::MathematicalExecutionVerified { command } => {
+                    Some(format!("execute_command:{}", command))
+                }
+                CC::ExpectedFailureEvidenced => Some("execute_command".to_string()),
+                CC::ReadPathAcquired { path }
+                    if !read_is_fresh(&session.local_evidence, path.trim()) =>
+                {
+                    Some(format!("read_file:{}", path.trim()))
+                }
+                _ => None,
+            };
+            if let Some(c) = candidate {
+                if !hypotheses.iter().any(|h| h == &c) {
+                    hypotheses.push(c);
+                }
+            }
+        }
 
         // HYPOTHESIS SELECTION DETERMINISM:
         //

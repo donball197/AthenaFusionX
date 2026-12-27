@@ -577,6 +577,9 @@ fn try_completion_halt(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) -> Option<Phase
 }
 
 fn try_expected_failure(ctx: &PhaseContext<'_>) -> Option<PhaseDecision> {
+    if !ctx.unwritten_targets.is_empty() {
+        return None;
+    }
     let unmet = ctx.contract.conditions.iter().any(|c| {
         matches!(c, crate::completion_engine::CompletionCondition::ExpectedFailureEvidenced)
             && !crate::cortical::contract_advance::condition_is_met(c, ctx.evidence)
@@ -1096,5 +1099,57 @@ mod tests {
         );
         assert_ne!(decision.active_strategy, "halt");
         assert_eq!(decision.active_strategy, "edit_or_write:tmp/stress/a2/lib.rs");
+    }
+
+    #[test]
+    fn unwritten_target_defers_expected_failure() {
+        let p = "tmp/stress/a6/broken.rs";
+        let contract = SubgoalContract {
+            node_id: "task_1".to_string(),
+            objective: "Create tmp/stress/a6/broken.rs then compile it with rustc".to_string(),
+            conditions: vec![
+                CC::WritePathAcquired { path: p.to_string() },
+                CC::ExpectedFailureEvidenced,
+                CC::HaltDelivered,
+            ],
+            is_mutation_task: true,
+            read_only: false,
+            required_artifact_paths: vec![ArtifactSpec {
+                path: p.to_string(),
+                reason: "test".to_string(),
+            }],
+        };
+        let ev = "";
+        let status = ContractEvaluator::evaluate(&contract, ev, 0.5);
+        let none_opt: Option<String> = None;
+        let unwritten = vec![p.to_string()];
+        let decision = decide_phase_strategy(
+            &PhaseContext {
+                contract: &contract,
+                evidence: ev,
+                h_content: "write_file:tmp/stress/a6/broken.rs",
+                status,
+                coverage_complete: true,
+                has_interior_gap: false,
+                has_gap: false,
+                unwritten_targets: &unwritten,
+                recon_ready_for_write: true,
+                has_recon_conditions: false,
+                pytest_inspect_pending: false,
+                pytest_failure_unresolved: false,
+                requires_structured_deliverable_early: false,
+                unread_source_refs: &[],
+                command_only_objective: false,
+                write_phase_ready: false,
+                auto_verify_path: &none_opt,
+                read_loop_vetoed_since_edit: false,
+                stuck_forced_reread_target: &none_opt,
+                mutation_satisfied: false,
+                pending_verify_cmd: &none_opt,
+                compile_resolved: true,
+            },
+            &FakeFs { files: &[], dirs: &[], read_result: None },
+        );
+        assert_eq!(decision.active_strategy, "write_file:tmp/stress/a6/broken.rs");
     }
 }

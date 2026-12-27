@@ -307,6 +307,7 @@ pub(super) fn build_compound_contract(
 
     append_recon_or_command_conditions(objective, &intents, &criteria, &mut conditions);
     let arts = collect_compound_artifacts(objective, scopes, read_only, &mut conditions);
+    crate::completion_engine::filter_unsatisfiable_read_only_commands(read_only, &mut conditions);
 
     if super::has_declared_bare_marker(scopes.criteria, "ANALYSIS_OK", scopes.has_criteria_header())
         && !conditions.iter().any(|c| matches!(c, CompletionCondition::HaltDelivered))

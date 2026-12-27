@@ -176,7 +176,13 @@ impl CorticalLoop {
             return Ok(state);
         }
 
-        if eval.confidence_modifier < 0.0 {
+        let expects_failure = session.contract.conditions.iter().any(|c| {
+            matches!(c, crate::completion_engine::CompletionCondition::ExpectedFailureEvidenced)
+        });
+        if eval.confidence_modifier < 0.0
+            && !expects_failure
+            && !evidence.contains(crate::evidence_markers::tag::EXPECTED_COMPILE_ERROR)
+        {
             self.revert_negative_confidence_mutation(
                 session,
                 evidence,

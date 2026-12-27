@@ -97,6 +97,24 @@ pub struct SubgoalContract {
     pub required_artifact_paths: Vec<ArtifactSpec>,
 }
 
+/// Under read_only, drop CommandExecutionVerified conditions the gate will refuse.
+/// Prevents unsatisfiable contracts (e.g. python3 -c while read_only=true).
+pub(crate) fn filter_unsatisfiable_read_only_commands(
+    read_only: bool,
+    conditions: &mut Vec<CompletionCondition>,
+) {
+    if !read_only {
+        return;
+    }
+    conditions.retain(|c| match c {
+        CompletionCondition::CommandExecutionVerified { command } => {
+            crate::cortical::read_only_gate::is_read_only_safe_command(command)
+        }
+        _ => true,
+    });
+}
+
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CognitiveBudget {
     pub max_turns: u32,
@@ -206,6 +224,10 @@ impl SubgoalCompletionEngine {
             || ol.contains("minimal edit")
             || ol.contains("not full rewrite")
             || ol.contains("not a full rewrite");
+        crate::completion_engine::filter_unsatisfiable_read_only_commands(
+            contract.read_only,
+            &mut contract.conditions,
+        );
         if !contract.read_only && targeted {
             let paths: Vec<String> = contract
                 .conditions

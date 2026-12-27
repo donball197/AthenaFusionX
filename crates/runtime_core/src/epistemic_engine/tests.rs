@@ -404,6 +404,26 @@ mod extract_json_block_tests {
     use super::super::*;
 
     #[test]
+    fn recover_goal_json_from_prose_prefix() {
+        let raw = r#"Here is my analysis of the evidence.
+
+The write succeeded and tests passed.
+
+{"goal_satisfied": true, "evidence_confidence": 0.95, "model_review_passed": true, "rationale": "ok"}
+"#;
+        let v = recover_goal_json(raw).expect("should recover JSON after prose prefix");
+        assert_eq!(v["goal_satisfied"], true);
+        assert!((v["evidence_confidence"].as_f64().unwrap_or(0.0) - 0.95).abs() < 1e-6);
+        assert_eq!(v["model_review_passed"], true);
+    }
+
+    #[test]
+    fn recover_goal_json_rejects_noise_without_goal_key() {
+        let raw = r#"Some prose without structured fields. { "rationale": "only this" }"#;
+        assert!(recover_goal_json(raw).is_none());
+    }
+
+    #[test]
     fn extract_json_block_handles_whitespace_and_braces_in_strings() {
         let raw = "```json\n{ \"rationale\": \"fn f() { let x = 1; // unmatched } }\", \"goal_satisfied\": true, \"evidence_confidence\": 0.9, \"model_review_passed\": true }\n```";
         let extracted = extract_json_block(raw);

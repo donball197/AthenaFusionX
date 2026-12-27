@@ -671,17 +671,34 @@ pub(crate) fn expected_failure_evidenced(own: &str) -> bool {
             continue;
         }
         let mut seen_stderr = false;
+        let mut stderr_lines: Vec<&str> = Vec::new();
         for nxt in lines.iter().skip(i + 1) {
             let n = nxt.trim();
-            if n.starts_with("[ACTION FAILED]") || n.starts_with("[CMD_OK]") {
+            if n.starts_with("[ACTION FAILED]")
+                || n.starts_with("[CMD_OK]")
+                || n.starts_with("[CMD_ERR]")
+                || n.starts_with("[WRITE_OK]")
+                || n.starts_with("[HALT]")
+            {
                 break;
             }
             if seen_stderr && !n.is_empty() {
-                return true;
+                stderr_lines.push(n);
             }
             if n == "STDERR:" {
                 seen_stderr = true;
             }
+        }
+        if stderr_lines.is_empty() {
+            continue;
+        }
+        let first = stderr_lines[0];
+        let missing_input_or_tool = (first.starts_with("error: couldn't read ")
+            && first.contains("No such file or directory"))
+            || first.contains("command not found")
+            || (first.contains(": No such file or directory") && stderr_lines.len() <= 3);
+        if !missing_input_or_tool {
+            return true;
         }
     }
     false
@@ -699,5 +716,12 @@ mod cmd_fail_tests {
         assert!(!f("[ACTION FAILED] OS rejected action: Command execution error: Command failed with status: exit status: 127\nSTDOUT:\n\nSTDERR:\nbash: kubectl: command not found\n"));
         assert!(!f("[ACTION FAILED] OS rejected action: Command execution error: Command failed with status: exit status: 1\nSTDOUT:\n\nSTDERR:\n\n"));
         assert!(!f("[CMD_OK] Command: rustc x.rs\nStatus: exit status: 0\n"));
+    }
+    #[test]
+    fn rejects_missing_source_file_os_error_2() {
+        let missing = "[CMD_ERR] Command: rustc tmp/stress/a6/broken.rs\nStatus: exit status: 1\n[ACTION FAILED] Command execution completed with status: exit status: 1\n\nSTDERR:\nerror: couldn't read `tmp/stress/a6/broken.rs`: No such file or directory (os error 2)\nerror: aborting due to 1 previous error\n";
+        assert!(!f(missing));
+        let real = "[ACTION FAILED] Command execution completed with status: exit status: 1\nSTDERR:\nerror[E0308]: mismatched types\n";
+        assert!(f(&format!("{missing}\n{real}")));
     }
 }

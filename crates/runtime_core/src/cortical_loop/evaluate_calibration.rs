@@ -186,10 +186,17 @@ impl CorticalLoop {
             matches!(c, crate::completion_engine::CompletionCondition::ExpectedFailureEvidenced)
         });
         if expects_failure
-            && ev_trim.starts_with(crate::evidence_markers::tag::CMD_ERR)
             && eval.confidence_modifier < 0.0
+            && !current_evidence_has_conformance_failure(evidence)
+            && (ev_trim.starts_with(crate::evidence_markers::tag::CMD_ERR)
+                || ev_trim.starts_with(crate::evidence_markers::tag::WRITE_OK)
+                || evidence.contains(crate::evidence_markers::tag::EXPECTED_COMPILE_ERROR))
         {
-            eval.confidence_modifier = 0.0;
+            eval.confidence_modifier = if evidence.contains(crate::evidence_markers::tag::EXPECTED_COMPILE_ERROR) {
+                0.15
+            } else {
+                0.0
+            };
         }
         if is_read_or_search_only_evidence(evidence)
             && session.contract.is_mutation_task

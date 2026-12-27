@@ -432,8 +432,23 @@ fn rustc_test_command(objective: &str) -> Option<String> {
         .collect();
     paths.sort_unstable();
     paths.dedup();
+    let out_bin = objective
+        .split(|ch: char| ch.is_whitespace() || ch == '`' || ch == '\'' || ch == '"')
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .windows(2)
+        .find(|w| w[0] == "-o" && !w[1].starts_with('-'))
+        .map(|w| w[1].trim_end_matches('.'));
     match paths.as_slice() {
-        [p] => Some(format!("rustc --test {p} -o /tmp/nexus_rtest && /tmp/nexus_rtest")),
+        [p] => {
+            let bin = out_bin.unwrap_or("/tmp/nexus_rtest");
+            let run_bin = if bin.starts_with('/') || bin.starts_with("./") {
+                bin.to_string()
+            } else {
+                format!("./{bin}")
+            };
+            Some(format!("rustc --test {p} -o {bin} && {run_bin}"))
+        }
         _ => None,
     }
 }
@@ -451,5 +466,14 @@ mod rustc_binding_tests {
             Some("rustc --test a/lib.rs -o /tmp/nexus_rtest && /tmp/nexus_rtest")
         );
         assert!(rustc_test_command(&format!("{o} Also b.rs")).is_none());
+    }
+
+    #[test]
+    fn preserves_explicit_dash_o_binary() {
+        let o = "Compile tmp/stress/a2/lib.rs standalone with `rustc --test tmp/stress/a2/lib.rs -o tmp/stress/a2/lib_test` and then run the resulting test binary `tmp/stress/a2/lib_test`.";
+        assert_eq!(
+            rustc_test_command(o).as_deref(),
+            Some("rustc --test tmp/stress/a2/lib.rs -o tmp/stress/a2/lib_test && ./tmp/stress/a2/lib_test")
+        );
     }
 }

@@ -7,10 +7,11 @@ use super::{
 fn contract(
     node_id: &str,
     objective: &str,
-    conditions: Vec<CompletionCondition>,
+    mut conditions: Vec<CompletionCondition>,
     is_mutation_task: bool,
     read_only: bool,
 ) -> SubgoalContract {
+    crate::completion_engine::filter_unsatisfiable_read_only_commands(read_only, &mut conditions);
     SubgoalContract {
         node_id: node_id.to_string(),
         objective: objective.to_string(),
@@ -30,6 +31,8 @@ fn contract(
 /// FOREVER FIX: only *source* mutation criteria force read_only=false. A
 /// report WRITE_OK of a non-.rs path must not disarm read-only intent.
 pub(super) fn compute_read_only(scopes: &MissionScopes<'_>, objective: &str) -> bool {
+    let prose = without_cli_flags(objective);
+    let root_prose = without_cli_flags(scopes.root_directive);
     let declared_source_mutation = scopes.criteria.contains("PATCH_FUNCTION_OK:")
         || scopes.criteria.contains("DIFF_PATCH_OK:")
         || scopes.criteria.contains("REPLACE_LINES_OK:")
@@ -37,10 +40,20 @@ pub(super) fn compute_read_only(scopes: &MissionScopes<'_>, objective: &str) -> 
             .iter()
             .any(|p| super::declared_criteria::is_code_or_test_source_path(p));
     !declared_source_mutation
-        && (detect_read_only(objective)
-            || detect_read_only(scopes.root_directive)
-            || crate::cortical::read_only_gate::mission_read_only_intent(objective)
-            || crate::cortical::read_only_gate::mission_read_only_intent(scopes.root_directive))
+        && (detect_read_only(&prose)
+            || detect_read_only(&root_prose)
+            || crate::cortical::read_only_gate::mission_read_only_intent(&prose)
+            || crate::cortical::read_only_gate::mission_read_only_intent(&root_prose))
+}
+
+/// Drop `-x` / `--x` tokens so command flags are not read as mission intent.
+fn without_cli_flags(text: &str) -> String {
+    text.split_inclusive(char::is_whitespace)
+        .filter(|t| {
+            let t = t.trim().trim_start_matches(['`', '"', '\'', '(']);
+            !(t.len() > 1 && t.starts_with('-'))
+        })
+        .collect()
 }
 
 /// Early-return contract branches of `infer_contract_raw`, in the original

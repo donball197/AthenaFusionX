@@ -479,25 +479,45 @@ pub(crate) fn sanitize_in(workspace_root: &Path, path: &str) -> Result<PathBuf> 
 /// command has already executed successfully, since sanitize() requires the
 /// path to exist.
 pub fn detect_shell_write_target(command: &str) -> Option<String> {
-    let tokens: Vec<&str> = command.split_whitespace().collect();
-    for (i, tok) in tokens.iter().enumerate() {
-        if *tok == ">" || *tok == ">>" {
-            let Some(target) = tokens.get(i + 1) else {
-                continue;
-            };
-            if target.starts_with('&') {
-                continue;
+    redirect_targets(command).into_iter().find(|t| sanitize(t).is_ok())
+}
+
+/// `>`/`>>` targets, joined onto any preceding `cd DIR` in the same command.
+fn redirect_targets(command: &str) -> Vec<String> {
+    let clean = |s: &str| s.trim_matches(|c| matches!(c, '\\' | '"' | '\'' | ';')).to_string();
+    let mut cwd = std::path::PathBuf::new();
+    let mut found = Vec::new();
+    let mut tokens = command.split_whitespace();
+    while let Some(tok) = tokens.next() {
+        if tok == "cd" {
+            if let Some(dir) = tokens.next() {
+                cwd.push(clean(dir));
             }
-            let cleaned = target.trim_matches('\\').trim_matches('"');
-            if cleaned.is_empty() {
-                continue;
-            }
-            if sanitize(cleaned).is_ok() {
-                return Some(cleaned.to_string());
+        } else if tok == ">" || tok == ">>" {
+            let Some(target) = tokens.next() else { break };
+            let target = clean(target);
+            if !target.is_empty() && !target.starts_with('&') {
+                found.push(cwd.join(target).to_string_lossy().into_owned());
             }
         }
     }
-    None
+    found
+}
+
+#[cfg(test)]
+mod redirect_target_tests {
+    use super::redirect_targets;
+
+    #[test]
+    fn joins_cd_prefix() {
+        let got = redirect_targets("cd tmp/stress/a8 && python3 count.py > result.txt");
+        assert_eq!(got, vec!["tmp/stress/a8/result.txt"]);
+    }
+
+    #[test]
+    fn plain_redirect_unchanged() {
+        assert_eq!(redirect_targets("echo 3 >> out.txt 2>&1"), vec!["out.txt"]);
+    }
 }
 
 /// True when `target` (a workspace path named by a shell redirection) was modified at or after

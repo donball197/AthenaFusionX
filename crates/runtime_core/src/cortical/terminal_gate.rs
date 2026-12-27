@@ -233,11 +233,24 @@ impl TerminalGate {
     }
 }
 
+fn is_missing_input_error_line(line: &str) -> bool {
+    (line.starts_with("error: couldn't read ") && line.contains("No such file or directory"))
+        || line.contains(": No such file or directory")
+}
+
+fn normalize_quote_delims(s: &str) -> String {
+    s.replace('`', "'")
+}
+
 /// True if the report names something else as the first error line.
 fn wrong_first_error_claim(report: &str, actual: &str) -> bool {
     let lower = report.to_ascii_lowercase(); // same byte offsets
+    let actual_norm = normalize_quote_delims(actual);
     ["error line is `", "error line: `"].iter().any(|p| {
-        lower.match_indices(p).any(|(i, _)| !report[i + p.len()..].starts_with(actual))
+        lower.match_indices(p).any(|(i, _)| {
+            let rest = &report[i + p.len()..];
+            !(rest.starts_with(actual) || normalize_quote_delims(rest).starts_with(&actual_norm))
+        })
     })
 }
 
@@ -251,17 +264,63 @@ pub fn missing_first_error_line(
     if !objective.to_ascii_lowercase().contains("first error line") {
         return None;
     }
-    let (_, stderr) = evidence.split_once("STDERR:")?;
-    let line = stderr
-        .lines()
-        .map(str::trim)
-        .find(|l| l.starts_with("error[") || l.starts_with("error:"))?;
-    let quoted = reports.iter().any(|r| r.contains(line));
+    let line = evidence
+        .rmatch_indices("STDERR:")
+        .filter_map(|(idx, _)| {
+            let stderr = &evidence[idx + "STDERR:".len()..];
+            stderr
+                .lines()
+                .map(str::trim)
+                .take_while(|l| {
+                    !l.starts_with("[CMD_OK]")
+                        && !l.starts_with("[CMD_ERR]")
+                        && !l.starts_with("[WRITE_OK]")
+                        && !l.starts_with("[HALT]")
+                })
+                .find(|l| l.starts_with("error[") || l.starts_with("error:"))
+        })
+        .find(|l| !is_missing_input_error_line(l))?;
+    let line_norm = normalize_quote_delims(line);
+    let quoted = reports
+        .iter()
+        .any(|r| r.contains(line) || normalize_quote_delims(r).contains(&line_norm));
     let wrong = reports.iter().any(|r| wrong_first_error_claim(r, line));
     if reports.is_empty() || (quoted && !wrong) {
         return None;
     }
     Some(format!("report must quote the first compiler error line verbatim: {line}"))
+}
+
+#[cfg(test)]
+mod ef_terminal_gate_tests {
+    use super::missing_first_error_line;
+
+    #[test]
+    fn ignores_earlier_os_error_2_stderr_block() {
+        let obj = "compile it with rustc and report the compiler's first error line verbatim";
+        let ev = concat!(
+            "[CMD_ERR] Command: rustc tmp/stress/a6/broken.rs
+",
+            "Status: exit status: 1
+",
+            "STDERR:
+",
+            "error: couldn't read `tmp/stress/a6/broken.rs`: No such file or directory (os error 2)
+",
+            "[CMD_ERR] Command: rustc tmp/stress/a6/broken.rs
+",
+            "Status: exit status: 1
+",
+            "STDERR:
+",
+            "error[E0308]: mismatched types
+",
+        );
+        let good = vec!["First error: error[E0308]: mismatched types".to_string()];
+        let stale = vec!["error: couldn't read `tmp/stress/a6/broken.rs`: No such file or directory (os error 2)".to_string()];
+        assert!(missing_first_error_line(obj, ev, &good).is_none());
+        assert!(missing_first_error_line(obj, ev, &stale).is_some());
+    }
 }
 
 #[cfg(test)]

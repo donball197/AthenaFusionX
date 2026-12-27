@@ -183,12 +183,19 @@ fn collect_supersession_notes(actions: &[AgentAction]) -> String {
                 AgentAction::DiffPatch { path, .. } => ("diff_patch", path),
                 _ => return None,
             };
+            let new_note = if std::path::Path::new(path).exists() {
+                ""
+            } else {
+                " This file does NOT exist yet, so no READ_OK or line evidence for it can exist: \
+                 never reject it for that. Judge only whether the content matches the objective, \
+                 including its required structure."
+            };
             Some(format!(
                 "\n[CRITIC PROPOSAL AUTHORITY - {}] The proposed {} \
                  REPLACES/UPDATES any previous content of this path visible in \
                  evidence — it is a NEW edit NOT yet applied to disk. Judge the \
                  PROPOSAL CONTENT against SOURCE-CODE evidence (READ_OK, CMD_OK, CMD_ERR, \
-                 SEARCH_CODE_OK). Do NOT reject it using prior [HALT_REJECTED], [PRIOR_CONFORMANCE_FAILED], [WRITE_CONFORMANCE_FAILED], [WRITE_TRUNCATION], or [CRITIC_VETO] claims that quoted an older draft.\n",
+                 SEARCH_CODE_OK). Do NOT reject it using prior [HALT_REJECTED], [PRIOR_CONFORMANCE_FAILED], [WRITE_CONFORMANCE_FAILED], [WRITE_TRUNCATION], or [CRITIC_VETO] claims that quoted an older draft.{new_note}\n",
                 path, kind
             ))
         })

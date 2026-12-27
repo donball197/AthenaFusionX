@@ -801,3 +801,32 @@ fn search_memory_evidence_satisfies_native_contract() {
         0.10,
     ));
 }
+
+#[test]
+fn read_only_node_does_not_require_python_dash_c() {
+    let objective = concat!(
+        "Read both tmp/stress/a5/greet.py and tmp/stress/a5/greet.ts. ",
+        "Then execute each file's greet function with the argument Ada ",
+        "(e.g. run `python3 -c \"import sys; sys.path.insert(0,'tmp/stress/a5'); ",
+        "from greet import greet; print(greet('Ada'))\"`). ",
+        "Compare the outputs. Do not modify any files after the check.",
+    );
+    let contract = crate::completion_engine::SubgoalCompletionEngine::infer_contract(
+        "task_verify",
+        objective,
+    );
+    assert!(
+        contract.read_only,
+        "expected read_only from 'Do not modify any files'"
+    );
+    let has_unsafe_cmd = contract.conditions.iter().any(|c| matches!(
+        c,
+        crate::completion_engine::CompletionCondition::CommandExecutionVerified { command }
+            if !crate::cortical::read_only_gate::is_read_only_safe_command(command)
+    ));
+    assert!(
+        !has_unsafe_cmd,
+        "read_only contract must not demand a command the gate will refuse: {:?}",
+        contract.conditions
+    );
+}

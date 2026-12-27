@@ -521,14 +521,30 @@ OUTPUT ONLY VALID JSON matching this schema:
         let parsed_val: serde_json::Value = match serde_json::from_str(json_str) {
             Ok(val) => val,
             Err(e) => {
-                let preview: String = clean_text.chars().take(300).collect();
-                eprintln!("[VERIFIER] JSON parse fallback after retry ({e}); preview={preview:?}");
-                serde_json::json!({
-                    "goal_satisfied": false,
-                    "evidence_confidence": 0.0,
-                    "model_review_passed": false,
-                    "rationale": clean_text.trim()
-                })
+                // Models sometimes emit prose + a trailing JSON object. Try to
+                // recover structured fields before forcing confidence=0.
+                let recovered = super::recover_goal_json(json_str)
+                    .or_else(|| super::recover_goal_json(&clean_text));
+                match recovered {
+                    Some(val) => {
+                        eprintln!(
+                            "[VERIFIER] primary parse failed ({e}); recovered structured fields from embedded object"
+                        );
+                        val
+                    }
+                    None => {
+                        let preview: String = clean_text.chars().take(300).collect();
+                        eprintln!(
+                            "[VERIFIER] JSON parse fallback after retry ({e}); preview={preview:?}"
+                        );
+                        serde_json::json!({
+                            "goal_satisfied": false,
+                            "evidence_confidence": 0.0,
+                            "model_review_passed": false,
+                            "rationale": clean_text.trim()
+                        })
+                    }
+                }
             }
         };
 

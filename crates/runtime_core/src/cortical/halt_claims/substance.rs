@@ -192,6 +192,8 @@ pub fn report_defects_for_objective(report: &str, corpus: &str, objective: &str)
         && effective_corpus_len(corpus) > 1000
         && corpus.contains("fn ")
         && (!corpus.contains(crate::evidence_markers::tag::CMD_ERR) || has_read_source)
+        && !(reports_command_result(objective)
+            && corpus.contains(crate::evidence_markers::tag::CMD_OK))
     {
         out.push(
             "no verified source identifiers cited in backticks; deliver concrete findings citing symbols from the read evidence (e.g. `fn_name` or `StructName`)"
@@ -419,5 +421,22 @@ mod block_repetition_tests {
             !has_lexical_substance(report),
             "the 2026-11-14 audit report must be rejected by Tier 1"
         );
+    }
+}
+
+/// A report of a command's result has no source symbols to cite.
+fn reports_command_result(objective: &str) -> bool {
+    let o = objective.to_ascii_lowercase();
+    o.contains("pass count") || o.contains("exit code")
+}
+
+#[cfg(test)]
+mod command_report_tests {
+    use super::reports_command_result;
+
+    #[test]
+    fn only_command_result_objectives_are_exempt() {
+        assert!(reports_command_result("Report the pass count from the test execution."));
+        assert!(!reports_command_result("Audit the router and report findings."));
     }
 }

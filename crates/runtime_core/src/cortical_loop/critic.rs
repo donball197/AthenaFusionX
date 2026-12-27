@@ -345,14 +345,36 @@ impl CorticalLoop {
                     && format!("{:?}", session.contract).contains("ExpectedFailureEvidenced") =>
             {
                 expected_failure_line(&session.local_evidence).is_some_and(|e| {
-                    let paths = &session.contract.required_artifact_paths;
-                    reasoning.contains(e)
-                        && paths.iter().all(|p| {
-                            has_physical_read_in_own_evidence(&session.local_evidence, &p.path)
-                        })
-                        && paths
-                            .iter()
-                            .any(|p| std::fs::read_to_string(&p.path).is_ok_and(|c| c.contains(e)))
+                    let report_paths: Vec<_> = session
+                        .contract
+                        .required_artifact_paths
+                        .iter()
+                        .filter(|p| crate::cortical::halt_claims::is_report_artifact(&p.path))
+                        .collect();
+                    let error_line_ok = crate::cortical::terminal_gate::missing_first_error_line(
+                        &session.contract.objective,
+                        &session.local_evidence,
+                        std::slice::from_ref(reasoning),
+                    )
+                    .is_none();
+                    if report_paths.is_empty() {
+                        reasoning.contains(e)
+                            && error_line_ok
+                            && session
+                                .contract
+                                .required_artifact_paths
+                                .iter()
+                                .all(|p| std::path::Path::new(&p.path).is_file())
+                    } else {
+                        reasoning.contains(e)
+                            && error_line_ok
+                            && report_paths.iter().all(|p| {
+                                has_physical_read_in_own_evidence(&session.local_evidence, &p.path)
+                            })
+                            && report_paths.iter().any(|p| {
+                                std::fs::read_to_string(&p.path).is_ok_and(|c| c.contains(e))
+                            })
+                    }
                 })
             }
             _ => false,
@@ -709,8 +731,17 @@ fn expected_failure_line(evidence: &str) -> Option<&str> {
     evidence
         .split("[CMD_ERR] Command: rustc ")
         .skip(1)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
         .filter(|b| !b.lines().next().unwrap_or("").contains(['>', '|', ';', '&']))
-        .find_map(|b| b.lines().map(str::trim).find(|l| l.starts_with("error")))
+        .find_map(|b| {
+            b.lines().map(str::trim).find(|l| {
+                l.starts_with("error")
+                    && !(l.starts_with("error: couldn't read ")
+                        && l.contains("No such file or directory"))
+            })
+        })
 }
 
 fn quotes_match(halt: &str, read: impl Fn(&str) -> Option<String>) -> bool {
@@ -741,5 +772,18 @@ mod gate_tests {
             "[EVIDENCE FROM a.py]\nreturn \"Hello, \" + name + \"!\"",
             file
         ));
+    }
+
+    #[test]
+    fn expected_failure_line_ignores_os_error_2_and_picks_latest() {
+        let ev = concat!(
+            "[CMD_ERR] Command: rustc tmp/stress/a6/broken.rs\n",
+            "STDERR:\n",
+            "error: couldn't read `tmp/stress/a6/broken.rs`: No such file or directory (os error 2)\n",
+            "[CMD_ERR] Command: rustc tmp/stress/a6/broken.rs\n",
+            "STDERR:\n",
+            "error[E0308]: mismatched types\n",
+        );
+        assert_eq!(super::expected_failure_line(ev), Some("error[E0308]: mismatched types"));
     }
 }
