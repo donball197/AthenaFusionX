@@ -510,6 +510,16 @@ fn is_non_json_metadata_response(path: &str, raw: &str) -> bool {
 fn strip_coder_output_tails(raw: &str) -> String {
     let stripped = strip_code_fences(raw);
     let mut ls: Vec<&str> = stripped.lines().collect();
+    // Drop a first line that is only a file path.
+    if ls.first().is_some_and(|l| {
+        let t = l.trim().trim_matches('`');
+        !t.contains(' ')
+            && t.contains('/')
+            && !t.starts_with(['#', '/', '"', '\''])
+            && crate::evidence_markers::looks_like_workspace_path(t)
+    }) {
+        ls.remove(0);
+    }
     while let Some(last) = ls.last().copied() {
         let c =
             last.trim().trim_matches(|ch: char| matches!(ch, '\u{2060}' | '\u{FEFF}' | '\u{200B}'));
@@ -938,5 +948,16 @@ mod codegen_inherited_source_tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(out.contains("[WORKSPACE_SOURCE]"));
         assert!(out.contains("def slugify(s: str) -> str:"));
+    }
+}
+
+#[cfg(test)]
+mod echoed_path_tests {
+    use super::strip_coder_output_tails;
+
+    #[test]
+    fn strips_path_header_but_keeps_shebang() {
+        assert_eq!(strip_coder_output_tails("tmp/a/t.py\nimport sys\n"), "import sys\n");
+        assert_eq!(strip_coder_output_tails("#!/bin/sh\nls\n"), "#!/bin/sh\nls\n");
     }
 }

@@ -208,6 +208,38 @@ fn action_would_satisfy(
     }
 }
 
+/// True when a command only writes files through heredocs (plus setup).
+fn is_heredoc_write_only(cmd: &str) -> bool {
+    let mut lines = cmd.lines();
+    let mut wrote = false;
+    while let Some(line) = lines.next() {
+        let tag = line.split_once("<<").and_then(|(_, r)| {
+            r.trim_start_matches('-')
+                .trim_start()
+                .split(|c: char| c.is_whitespace() || ";&|>".contains(c))
+                .next()
+                .map(|t| t.trim_matches(|c| c == '\'' || c == '"'))
+        });
+        for seg in line.split(['&', ';']).map(str::trim).filter(|s| !s.is_empty()) {
+            match seg.split_whitespace().next().unwrap_or("") {
+                "cat" if seg.contains("<<") && seg.contains('>') && !seg.contains('|') => {
+                    wrote = true
+                }
+                "mkdir" | "cd" | "touch" | "chmod" if !seg.contains('|') => {}
+                _ => return false,
+            }
+        }
+        if let Some(tag) = tag {
+            for body in lines.by_ref() {
+                if body.trim() == tag {
+                    break;
+                }
+            }
+        }
+    }
+    wrote
+}
+
 /// Commands that exit 0 without doing work. They must never satisfy a bare
 /// CommandMarkerAcquired (a7: `echo 'Deployment verified'` gamed the gate).
 pub fn is_noop_command(cmd: &str) -> bool {
@@ -216,8 +248,7 @@ pub fn is_noop_command(cmd: &str) -> bool {
         .split(|c: char| c.is_whitespace() || c == ';' || c == '&' || c == '|')
         .next()
         .unwrap_or("");
-    // Writing a file through a heredoc is not running anything.
-    if first == "cat" && cmd.lines().next().is_some_and(|l| l.contains("<<") && l.contains('>')) {
+    if is_heredoc_write_only(cmd) {
         return true;
     }
     matches!(first, "echo" | "true" | ":" | "printf" | "sleep" | "pwd" | "ls" | "test" | "[")
@@ -508,5 +539,17 @@ mod placeholder_gate_tests {
         let c = CompletionCondition::ExpectedFailureEvidenced;
         assert!(!action_would_satisfy(&cmd("echo failed"), &c));
         assert!(action_would_satisfy(&cmd("rustc broken.rs"), &c));
+    }
+}
+
+#[cfg(test)]
+mod heredoc_write_tests {
+    use super::is_noop_command;
+
+    #[test]
+    fn write_only_is_noop_but_a_following_run_is_not() {
+        let w = "mkdir -p a && cat > a/l.rs << 'EOF'\nfn f() {}\nEOF";
+        assert!(is_noop_command(w));
+        assert!(!is_noop_command(&format!("{w}\nrustc --test a/l.rs -o t && ./t")));
     }
 }
