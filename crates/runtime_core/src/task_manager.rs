@@ -1015,7 +1015,86 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
 }
 
 fn is_marker_line(trimmed: &str) -> bool {
-    trimmed.starts_with('[') && trimmed.contains(']') && !trimmed.starts_with("[...")
+    let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.split(']').next()) else {
+        return false;
+    };
+    !inner.is_empty()
+        && inner.bytes().any(|b| b.is_ascii_uppercase())
+        && inner
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_' || b == b' ')
+}
+
+fn pick_halt_answer(halt_lines: &[String]) -> Option<String> {
+    if halt_lines.is_empty()
+        || halt_lines
+            .first()
+            .is_some_and(|l| l.starts_with("## Grounded Evidence Audit Summary"))
+    {
+        return None;
+    }
+
+    for (idx, line) in halt_lines.iter().enumerate() {
+        let low = line.to_ascii_lowercase();
+        if matches!(
+            low.as_str(),
+            "## result" | "### result" | "## conclusion" | "### conclusion" | "## summary" | "### summary"
+        ) {
+            if let Some(next) = halt_lines
+                .iter()
+                .skip(idx + 1)
+                .find(|l| !l.starts_with('#') && !l.starts_with("```"))
+            {
+                return Some(next.clone());
+            }
+        }
+    }
+
+    for prefixes in [
+        &[
+            "result:",
+            "**result**:",
+            "**result:**",
+            "conclusion:",
+            "**conclusion**:",
+            "verdict:",
+            "**verdict**:",
+            "summary:",
+            "**summary**:",
+        ][..],
+        &["fix:", "**fix**:"][..],
+    ] {
+        if let Some(hit) = halt_lines.iter().find(|l| {
+            let low = l.to_ascii_lowercase();
+            prefixes.iter().any(|p| low.starts_with(p))
+        }) {
+            return Some(hit.clone());
+        }
+    }
+
+    halt_lines
+        .iter()
+        .find(|l| {
+            let low = l.to_ascii_lowercase();
+            !l.starts_with('#')
+                && !l.starts_with("```")
+                && l.as_str() != "ANALYSIS_OK"
+                && l.as_str() != "END OF REPORT"
+                && !l.starts_with("- [")
+                && !low.starts_with("all mandatory criteria")
+                && !low.starts_with("**objective**")
+                && !low.starts_with("objective:")
+                && !low.starts_with("**evidence**")
+                && !low.starts_with("evidence:")
+                && !low.starts_with("**mandatory criterion")
+        })
+        .cloned()
+        .or_else(|| {
+            halt_lines
+                .iter()
+                .find(|l| !l.starts_with('#') && l.as_str() != "ANALYSIS_OK")
+                .cloned()
+        })
 }
 
 fn extract_node_answer(ev: &str) -> Option<String> {
@@ -1023,53 +1102,140 @@ fn extract_node_answer(ev: &str) -> Option<String> {
 
     let mut in_cmd = false;
     let mut in_stream = false;
-    let mut cmd_status: Option<String> = None;
-    let mut cmd_out: Vec<String> = Vec::new();
+    let mut cur_cmd_status: Option<String> = None;
+    let mut cur_cmd_out: Vec<String> = Vec::new();
+    let mut last_cmd: Option<(Option<String>, Vec<String>)> = None;
 
     let mut in_read = false;
-    let mut read_path: Option<String> = None;
-    let mut read_body: Vec<String> = Vec::new();
+    let mut cur_read_path: Option<String> = None;
+    let mut cur_read_body: Vec<String> = Vec::new();
+    let mut last_read: Option<(String, Vec<String>)> = None;
 
     let mut in_halt = false;
-    let mut halt_lines: Vec<String> = Vec::new();
+    let mut cur_halt_lines: Vec<String> = Vec::new();
+    let mut last_halt: Vec<String> = Vec::new();
+
+    let flush_cmd = |in_cmd: &mut bool,
+                     in_stream: &mut bool,
+                     cur_status: &mut Option<String>,
+                     cur_out: &mut Vec<String>,
+                     last_cmd: &mut Option<(Option<String>, Vec<String>)>| {
+        if *in_cmd && (cur_status.is_some() || !cur_out.is_empty()) {
+            *last_cmd = Some((cur_status.take(), std::mem::take(cur_out)));
+        } else {
+            *cur_status = None;
+            cur_out.clear();
+        }
+        *in_cmd = false;
+        *in_stream = false;
+    };
+
+    let flush_read = |in_read: &mut bool,
+                      cur_path: &mut Option<String>,
+                      cur_body: &mut Vec<String>,
+                      last_read: &mut Option<(String, Vec<String>)>| {
+        if *in_read {
+            if let Some(rp) = cur_path.take() {
+                if !cur_body.is_empty() {
+                    *last_read = Some((rp, std::mem::take(cur_body)));
+                }
+            }
+        }
+        *cur_path = None;
+        cur_body.clear();
+        *in_read = false;
+    };
+
+    let flush_halt = |in_halt: &mut bool,
+                      cur_lines: &mut Vec<String>,
+                      last_halt: &mut Vec<String>| {
+        if *in_halt && !cur_lines.is_empty() {
+            *last_halt = std::mem::take(cur_lines);
+        } else {
+            cur_lines.clear();
+        }
+        *in_halt = false;
+    };
 
     for raw in own.lines() {
         let t = raw.trim();
         if t.starts_with("[CMD_OK]") || t.starts_with("[CMD_ERR]") {
+            flush_cmd(
+                &mut in_cmd,
+                &mut in_stream,
+                &mut cur_cmd_status,
+                &mut cur_cmd_out,
+                &mut last_cmd,
+            );
+            flush_read(
+                &mut in_read,
+                &mut cur_read_path,
+                &mut cur_read_body,
+                &mut last_read,
+            );
+            flush_halt(&mut in_halt, &mut cur_halt_lines, &mut last_halt);
             in_cmd = true;
-            in_stream = false;
-            in_read = false;
-            in_halt = false;
-            cmd_status = None;
-            cmd_out.clear();
             continue;
         }
         if let Some(rest) = t.strip_prefix("[READ_OK]") {
+            flush_cmd(
+                &mut in_cmd,
+                &mut in_stream,
+                &mut cur_cmd_status,
+                &mut cur_cmd_out,
+                &mut last_cmd,
+            );
+            flush_read(
+                &mut in_read,
+                &mut cur_read_path,
+                &mut cur_read_body,
+                &mut last_read,
+            );
+            flush_halt(&mut in_halt, &mut cur_halt_lines, &mut last_halt);
             in_read = true;
-            in_cmd = false;
-            in_stream = false;
-            in_halt = false;
-            read_path = Some(rest.trim().to_string());
-            read_body.clear();
+            cur_read_path = Some(rest.trim().to_string());
             continue;
         }
         if let Some(rest) = t.strip_prefix("[HALT]") {
+            flush_cmd(
+                &mut in_cmd,
+                &mut in_stream,
+                &mut cur_cmd_status,
+                &mut cur_cmd_out,
+                &mut last_cmd,
+            );
+            flush_read(
+                &mut in_read,
+                &mut cur_read_path,
+                &mut cur_read_body,
+                &mut last_read,
+            );
+            flush_halt(&mut in_halt, &mut cur_halt_lines, &mut last_halt);
             in_halt = true;
-            in_cmd = false;
-            in_stream = false;
-            in_read = false;
-            halt_lines.clear();
             let first = rest.trim();
             if !first.is_empty() {
-                halt_lines.push(first.to_string());
+                cur_halt_lines.push(first.to_string());
             }
             continue;
         }
+        if in_cmd && (t.starts_with("[CMD_HASH]") || t.starts_with("[ACTION FAILED]")) {
+            continue;
+        }
         if is_marker_line(t) {
-            in_cmd = false;
-            in_stream = false;
-            in_read = false;
-            in_halt = false;
+            flush_cmd(
+                &mut in_cmd,
+                &mut in_stream,
+                &mut cur_cmd_status,
+                &mut cur_cmd_out,
+                &mut last_cmd,
+            );
+            flush_read(
+                &mut in_read,
+                &mut cur_read_path,
+                &mut cur_read_body,
+                &mut last_read,
+            );
+            flush_halt(&mut in_halt, &mut cur_halt_lines, &mut last_halt);
             continue;
         }
 
@@ -1077,28 +1243,45 @@ fn extract_node_answer(ev: &str) -> Option<String> {
             if let Some(s) = t.strip_prefix("Status:") {
                 let st = s.trim();
                 if !st.is_empty() {
-                    cmd_status = Some(st.to_string());
+                    cur_cmd_status = Some(st.to_string());
                 }
             } else if t == "STDOUT:" || t == "STDERR:" {
                 in_stream = true;
             } else if in_stream && !t.is_empty() {
-                cmd_out.push(t.to_string());
+                cur_cmd_out.push(t.to_string());
             }
         } else if in_read {
             if t == "FULL FILE CONTENT:" {
                 continue;
             }
             if !t.is_empty() {
-                read_body.push(t.to_string());
+                cur_read_body.push(t.to_string());
             }
         } else if in_halt && !t.is_empty() {
-            halt_lines.push(t.to_string());
+            cur_halt_lines.push(t.to_string());
         }
     }
 
+    flush_cmd(
+        &mut in_cmd,
+        &mut in_stream,
+        &mut cur_cmd_status,
+        &mut cur_cmd_out,
+        &mut last_cmd,
+    );
+    flush_read(
+        &mut in_read,
+        &mut cur_read_path,
+        &mut cur_read_body,
+        &mut last_read,
+    );
+    flush_halt(&mut in_halt, &mut cur_halt_lines, &mut last_halt);
+
     let mut parts: Vec<String> = Vec::new();
-    if let Some(status) = &cmd_status {
-        parts.push(status.clone());
+    if let Some((status_opt, cmd_out)) = last_cmd {
+        if let Some(status) = status_opt {
+            parts.push(status);
+        }
         let test_line = cmd_out.iter().find(|l| {
             l.starts_with("test result:")
                 || l.contains("assertions passed")
@@ -1118,28 +1301,17 @@ fn extract_node_answer(ev: &str) -> Option<String> {
         } else if !cmd_out.is_empty() {
             let joined = cmd_out.iter().take(2).cloned().collect::<Vec<_>>().join("; ");
             parts.push(truncate_chars(&joined, 160));
-        } else if let (Some(rp), false) = (&read_path, read_body.is_empty()) {
-            let body = read_body.iter().take(2).cloned().collect::<Vec<_>>().join(" ");
-            parts.push(truncate_chars(&format!("{}: {}", rp, body), 160));
+        } else if let Some((rp, read_body)) = &last_read {
+            if !read_body.is_empty() {
+                let body = read_body.iter().take(2).cloned().collect::<Vec<_>>().join(" ");
+                parts.push(truncate_chars(&format!("{}: {}", rp, body), 160));
+            }
         }
     }
 
-    if parts.is_empty() && !halt_lines.is_empty() {
-        let is_audit_boilerplate = halt_lines
-            .first()
-            .is_some_and(|l| l.starts_with("## Grounded Evidence Audit Summary"));
-        if !is_audit_boilerplate {
-            let result_idx = halt_lines.iter().position(|l| l == "## Result");
-            let candidate = if let Some(idx) = result_idx {
-                halt_lines.get(idx + 1).cloned()
-            } else {
-                halt_lines
-                    .into_iter()
-                    .find(|l| !l.starts_with('#') && l != "ANALYSIS_OK")
-            };
-            if let Some(c) = candidate {
-                parts.push(truncate_chars(&c, 200));
-            }
+    if parts.is_empty() {
+        if let Some(c) = pick_halt_answer(&last_halt) {
+            parts.push(truncate_chars(&c, 200));
         }
     }
 
@@ -1304,6 +1476,79 @@ error[E0308]: mismatched types
         assert_eq!(
             summarize_mission_answer(&g).as_deref(),
             Some("**No difference.** Both produce \"Hello, Ada!\".")
+        );
+    }
+
+    #[test]
+    fn trailing_header_only_cmd_ok_does_not_clobber_a2_or_a8() {
+        let mut g_a2 = TaskGraph { nodes: HashMap::new() };
+        g_a2.nodes.insert(
+            "task_2".into(),
+            node(
+                "task_2",
+                &[],
+                Some(
+                    "[CMD_OK] Command: rustc --test lib.rs && ./lib_test\nStatus: exit status: 0\n[CMD_HASH] abc\nSTDOUT:\n\nrunning 3 tests\ntest result: ok. 3 passed; 0 failed; 0 ignored\n\n[CMD_OK] Command: rustc --test lib.rs && ./lib_test\n[HALT] ## Execution Summary\n\n**Objective**: Compile lib.rs.\n",
+                ),
+            ),
+        );
+        assert_eq!(
+            summarize_mission_answer(&g_a2).as_deref(),
+            Some("exit status: 0 | test result: ok. 3 passed; 0 failed; 0 ignored")
+        );
+
+        let mut g_a8 = TaskGraph { nodes: HashMap::new() };
+        g_a8.nodes.insert(
+            "task_3".into(),
+            node(
+                "task_3",
+                &[],
+                Some(
+                    "[CMD_OK] Command: python3 count.py > result.txt\nStatus: exit status: 0\n[CMD_HASH] cb48\n(Command produced no output)\n[WRITE_OK] tmp/stress/a8/result.txt\n\n[CMD_OK] Command: python3 count.py > result.txt\n\n[VERIFY_READ_PENDING] tmp/stress/a8/result.txt\n[READ_OK] tmp/stress/a8/result.txt\nFULL FILE CONTENT:\n3\n",
+                ),
+            ),
+        );
+        assert_eq!(
+            summarize_mission_answer(&g_a8).as_deref(),
+            Some("exit status: 0 | tmp/stress/a8/result.txt: 3")
+        );
+    }
+
+    #[test]
+    fn action_failed_line_inside_cmd_err_does_not_hide_stderr() {
+        let mut g = TaskGraph { nodes: HashMap::new() };
+        g.nodes.insert(
+            "task_1".into(),
+            node(
+                "task_1",
+                &[],
+                Some(
+                    "[CMD_ERR] Command: rustc broken.rs\nStatus: exit status: 1\n[ACTION FAILED] Command execution completed with status: exit status: 1\n\nSTDERR:\nerror[E0308]: mismatched types\n --> broken.rs:1:26\n\n[CMD_ERR] Command: rustc broken.rs\n",
+                ),
+            ),
+        );
+        assert_eq!(
+            summarize_mission_answer(&g).as_deref(),
+            Some("exit status: 1 | error[E0308]: mismatched types")
+        );
+    }
+
+    #[test]
+    fn summarizes_result_line_in_a5_halt_body() {
+        let mut g = TaskGraph { nodes: HashMap::new() };
+        g.nodes.insert(
+            "task_1".into(),
+            node(
+                "task_1",
+                &[],
+                Some(
+                    "[HALT] ANALYSIS_OK\n\nAll mandatory criteria are physically evidenced:\n\n- [WRITE_OK] greet.py — confirmed written.\n\nRESULT: There is NO difference in output for the name \"Ada\".\n",
+                ),
+            ),
+        );
+        assert_eq!(
+            summarize_mission_answer(&g).as_deref(),
+            Some("RESULT: There is NO difference in output for the name \"Ada\".")
         );
     }
 }
