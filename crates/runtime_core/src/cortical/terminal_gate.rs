@@ -233,6 +233,14 @@ impl TerminalGate {
     }
 }
 
+/// True if the report names something else as the first error line.
+fn wrong_first_error_claim(report: &str, actual: &str) -> bool {
+    let lower = report.to_ascii_lowercase(); // same byte offsets
+    ["error line is `", "error line: `"].iter().any(|p| {
+        lower.match_indices(p).any(|(i, _)| !report[i + p.len()..].starts_with(actual))
+    })
+}
+
 /// Veto text when the objective asks for the first compiler error line and no
 /// report on disk quotes it.
 pub fn missing_first_error_line(
@@ -248,7 +256,9 @@ pub fn missing_first_error_line(
         .lines()
         .map(str::trim)
         .find(|l| l.starts_with("error[") || l.starts_with("error:"))?;
-    if reports.is_empty() || reports.iter().any(|r| r.contains(line)) {
+    let quoted = reports.iter().any(|r| r.contains(line));
+    let wrong = reports.iter().any(|r| wrong_first_error_claim(r, line));
+    if reports.is_empty() || (quoted && !wrong) {
         return None;
     }
     Some(format!("report must quote the first compiler error line verbatim: {line}"))
@@ -257,6 +267,14 @@ pub fn missing_first_error_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_line_named_as_first_error_is_rejected() {
+        let obj = "report the first error line";
+        let ev = "STDERR:\nerror[E0308]: mismatched types\n";
+        let bad = vec!["Got error[E0308]: mismatched types. The first error line is `fn main() {}`.".to_string()];
+        assert!(missing_first_error_line(obj, ev, &bad).is_some());
+    }
 
     #[test]
     fn report_must_quote_first_error_line() {
