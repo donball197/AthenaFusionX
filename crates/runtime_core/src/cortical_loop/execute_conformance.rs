@@ -939,6 +939,19 @@ fn strip_stale_conformance_artifacts(local_evidence: &str) -> String {
                 continue;
             }
         }
+        // These entries are multi-line: skip the body up to the next marker, or it
+        // is orphaned and inherited by later nodes as part of the block above.
+        if [
+            crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED,
+            crate::evidence_markers::tag::PRIOR_CONFORMANCE_FAILED,
+            crate::evidence_markers::tag::CONFORMANCE_PROGRESS,
+        ]
+        .iter()
+        .any(|t| line.starts_with(t))
+        {
+            in_conf_reason = true;
+            continue;
+        }
         if line.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
             || line.starts_with(crate::evidence_markers::tag::PRIOR_CONFORMANCE_FAILED)
             || line.starts_with(crate::evidence_markers::tag::CONFORMANCE_PROGRESS)
@@ -960,4 +973,22 @@ fn strip_stale_conformance_artifacts(local_evidence: &str) -> String {
         out.push('\n');
     }
     out
+}
+
+#[cfg(test)]
+mod stale_strip_tests {
+    use super::strip_stale_conformance_artifacts;
+
+    #[test]
+    fn removes_failure_body_and_keeps_later_evidence() {
+        let ev = "[WRITE_OK] a.py\n\
+                  [WRITE_CONFORMANCE_FAILED] pytest check failed: Traceback\n  \
+                  File \"t.py\", line 13\nAssertionError. Fix it.\n\
+                  [READ_OK] a.py\nFULL FILE CONTENT:\nx = 1\n";
+        let out = strip_stale_conformance_artifacts(ev);
+        assert!(!out.contains("AssertionError"), "{out}");
+        assert!(!out.contains("line 13"), "{out}");
+        assert!(out.contains("[WRITE_OK] a.py"), "{out}");
+        assert!(out.contains("x = 1"), "{out}");
+    }
 }
