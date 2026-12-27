@@ -146,6 +146,37 @@ impl Verifier {
         VerificationResult::Success
     }
 
+    pub fn is_known_criterion(criterion: &str) -> bool {
+        let c = criterion.trim();
+        if matches!(
+            c,
+            "ANALYSIS_OK"
+                | "CMD_FAIL_OK"
+                | "SEARCH_MEMORY_OK"
+                | "CMD_OK"
+                | "PATCH_FUNCTION_OK"
+                | "DIFF_PATCH_OK"
+                | "REPLACE_LINES_OK"
+                | "DAG_LINEAGE_OK"
+        ) {
+            return true;
+        }
+        [
+            "READ_OK:",
+            "READ_FUNCTION_OK:",
+            "SEARCH_CODE_OK:",
+            "SEARCH_CHECKED_OK:",
+            "WRITE_OK:",
+            "CMD_OK:",
+            "COMMAND_OK:",
+            "PATCH_FUNCTION_OK:",
+            "DIFF_PATCH_OK:",
+            "REPLACE_LINES_OK:",
+        ]
+        .iter()
+        .any(|prefix| c.strip_prefix(prefix).is_some_and(|rest| !rest.trim().is_empty()))
+    }
+
     fn evaluate_single_criterion(
         evidence: &str,
         own_evidence: &str,
@@ -723,5 +754,46 @@ mod cmd_fail_tests {
         assert!(!f(missing));
         let real = "[ACTION FAILED] Command execution completed with status: exit status: 1\nSTDERR:\nerror[E0308]: mismatched types\n";
         assert!(f(&format!("{missing}\n{real}")));
+    }
+}
+
+#[cfg(test)]
+mod criterion_known_tests {
+    use super::Verifier;
+
+    #[test]
+    fn recognizes_all_supported_criteria_and_rejects_unknown_tokens() {
+        for ok in [
+            "ANALYSIS_OK",
+            "CMD_FAIL_OK",
+            "SEARCH_MEMORY_OK",
+            "CMD_OK",
+            "PATCH_FUNCTION_OK",
+            "DIFF_PATCH_OK",
+            "REPLACE_LINES_OK",
+            "DAG_LINEAGE_OK",
+            "READ_OK:src/lib.rs",
+            "READ_FUNCTION_OK:src/lib.rs:foo",
+            "SEARCH_CODE_OK:foo",
+            "SEARCH_CHECKED_OK:foo",
+            "WRITE_OK:out.md",
+            "CMD_OK:cargo test",
+            "COMMAND_OK:cargo test",
+            "PATCH_FUNCTION_OK:foo",
+            "DIFF_PATCH_OK:src/lib.rs",
+            "REPLACE_LINES_OK:src/lib.rs",
+        ] {
+            assert!(Verifier::is_known_criterion(ok), "expected known: {ok}");
+        }
+        for bad in [
+            "",
+            "END_OF_REPORT",
+            "NODE_OBJECTIVE_EXECUTED_AND_VERIFIED",
+            "READ_OK:",
+            "WRITE_OK:   ",
+            "CUSTOM_CHECK",
+        ] {
+            assert!(!Verifier::is_known_criterion(bad), "expected unknown: {bad}");
+        }
     }
 }

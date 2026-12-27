@@ -20,15 +20,7 @@ impl CorticalLoop {
                 // TRUNCATION AUTO-FIX: halt reasoning cut mid-word/mid-backtick
                 // by the ~8KB substrate ceiling always fails the pre-gate.
                 let trimmed = reasoning.trim_end();
-                let clean_ending = trimmed.ends_with('.')
-                    || trimmed.ends_with('!')
-                    || trimmed.ends_with('?')
-                    || trimmed.ends_with('"')
-                    || trimmed.ends_with(')')
-                    || trimmed.ends_with('`')
-                    || trimmed.ends_with(']')
-                    || trimmed.trim_end_matches('*').trim_end().ends_with("END OF REPORT");
-                let looks_truncated = trimmed.len() > 300 && !clean_ending;
+                let looks_truncated = halt_looks_truncated(trimmed);
                 let clean_ev = strip_read_bodies_for_markers(&session.local_evidence);
                 let conformance_passed_clean =
                     clean_ev.rfind("[CONFORMANCE_PASSED]").is_some_and(|p| {
@@ -138,5 +130,58 @@ impl CorticalLoop {
                 }
             }
         }
+    }
+}
+
+pub(crate) fn halt_looks_truncated(reasoning: &str) -> bool {
+    let trimmed = reasoning.trim_end();
+    let clean_ending = trimmed.ends_with('.')
+        || trimmed.ends_with('!')
+        || trimmed.ends_with('?')
+        || trimmed.ends_with('"')
+        || trimmed.ends_with(')')
+        || trimmed.ends_with('`')
+        || trimmed.ends_with(']')
+        || trimmed.ends_with('*')
+        || trimmed.ends_with('|')
+        || trimmed.trim_end_matches('*').trim_end().ends_with("END OF REPORT");
+    let near_ceiling_unclean = trimmed.len() >= 6000 && !clean_ending;
+    let unclosed_fence = trimmed.matches("```").count() % 2 == 1;
+    let odd_trailing_backtick = trimmed.len() > 300
+        && trimmed
+            .lines()
+            .last()
+            .is_some_and(|l| !l.trim_start().starts_with("```") && l.matches('`').count() % 2 == 1);
+    let mid_clause_punctuation = trimmed.len() > 300
+        && !trimmed.ends_with("---")
+        && matches!(trimmed.chars().last(), Some(',' | ':' | ';' | '(' | '[' | '-' | '/' | '\\'));
+    near_ceiling_unclean || unclosed_fence || odd_trailing_backtick || mid_clause_punctuation
+}
+
+#[cfg(test)]
+mod truncation_detection_tests {
+    use super::halt_looks_truncated;
+
+    #[test]
+    fn does_not_flag_clean_medium_report_ending_without_period() {
+        let padding = "Details verified across inspected files.\n".repeat(20);
+        let msg = format!("{padding}- WRITE_OK:tmp/review/b3.md - Report was written and verified");
+        assert!(msg.len() > 300 && msg.len() < 6000);
+        assert!(!halt_looks_truncated(&msg));
+    }
+
+    #[test]
+    fn flags_actual_truncation_signals() {
+        let long_cut = format!("{} cut_mid_wo", "A".repeat(6000));
+        assert!(halt_looks_truncated(&long_cut));
+
+        let unclosed_fence = format!("{}```rust\nfn main() {{", "A".repeat(400));
+        assert!(halt_looks_truncated(&unclosed_fence));
+
+        let odd_backtick = format!("{}Checked `crates/foo", "A".repeat(350));
+        assert!(halt_looks_truncated(&odd_backtick));
+
+        let trailing_colon = format!("{}Summary:", "A".repeat(350));
+        assert!(halt_looks_truncated(&trailing_colon));
     }
 }

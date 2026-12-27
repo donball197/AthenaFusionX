@@ -965,6 +965,7 @@ OUTPUT ONLY VALID JSON with this exact structure:
 
         if let Ok(mut graph) = serde_json::from_str::<TaskGraph>(&clean) {
             Self::strip_terminal_nodes(&mut graph);
+            Self::sanitize_unknown_criteria(&mut graph);
             if !graph.nodes.is_empty() {
                 Self::validate_success_contracts(&graph)?;
                 return Ok(graph);
@@ -976,6 +977,7 @@ OUTPUT ONLY VALID JSON with this exact structure:
                 let slice = &clean[start..=end];
                 if let Ok(mut graph) = serde_json::from_str::<TaskGraph>(slice) {
                     Self::strip_terminal_nodes(&mut graph);
+                    Self::sanitize_unknown_criteria(&mut graph);
                     if !graph.nodes.is_empty() {
                         Self::validate_success_contracts(&graph)?;
                         return Ok(graph);
@@ -1057,7 +1059,8 @@ OUTPUT ONLY VALID JSON with this exact structure:
                 );
             }
             if !map.is_empty() {
-                let graph = TaskGraph { nodes: map };
+                let mut graph = TaskGraph { nodes: map };
+                Self::sanitize_unknown_criteria(&mut graph);
                 Self::validate_success_contracts(&graph)?;
                 return Ok(graph);
             }
@@ -1080,6 +1083,32 @@ OUTPUT ONLY VALID JSON with this exact structure:
             || lower.contains("npm test")
             || lower.contains("go test")
             || crate::completion_engine::extract_required_command(objective).is_some()
+    }
+
+    fn sanitize_unknown_criteria(graph: &mut TaskGraph) {
+        for node in graph.nodes.values_mut() {
+            let has_known = node
+                .success_criteria
+                .iter()
+                .any(|c| crate::orchestrator_v2::verifier::Verifier::is_known_criterion(c));
+            if !has_known {
+                continue;
+            }
+            node.success_criteria.retain(|c| {
+                let t = c.trim();
+                let keep = t.is_empty()
+                    || t == "NODE_OBJECTIVE_EXECUTED_AND_VERIFIED"
+                    || crate::orchestrator_v2::verifier::Verifier::is_known_criterion(t);
+                if !keep {
+                    tracing::warn!(
+                        "PLANNER_CRITERION_DROPPED node={} criterion={:?}",
+                        node.id,
+                        c
+                    );
+                }
+                keep
+            });
+        }
     }
 
     fn validate_success_contracts(graph: &TaskGraph) -> Result<()> {
@@ -1106,6 +1135,18 @@ OUTPUT ONLY VALID JSON with this exact structure:
                 return Err(anyhow::anyhow!(
                     "Planner produced invalid self-attestation criterion for node '{}': NODE_OBJECTIVE_EXECUTED_AND_VERIFIED is not independent verification evidence.",
                     node.id
+                ));
+            }
+
+            if let Some(unknown) = node
+                .success_criteria
+                .iter()
+                .find(|c| !crate::orchestrator_v2::verifier::Verifier::is_known_criterion(c))
+            {
+                return Err(anyhow::anyhow!(
+                    "Planner produced unknown success criterion for node '{}': '{}'.",
+                    node.id,
+                    unknown
                 ));
             }
 
@@ -3166,5 +3207,48 @@ mod expected_failure_tests {
         assert!(f("compile it with rustc. The task succeeds only if the compile fails and the error is quoted."));
         assert!(!f("run the tests and fix any failures"));
         assert!(!f("compile it and report the pass count"));
+    }
+}
+
+#[cfg(test)]
+mod criterion_validation_tests {
+    use super::PlannerAgent;
+
+    #[test]
+    fn drops_leaked_end_of_report_token_when_valid_criteria_exist() {
+        let json = r#"{
+            "nodes": {
+                "t1": {
+                    "id": "t1",
+                    "deps": [],
+                    "required_agent": "CodeAnalyzer",
+                    "objective": "Read files and write tmp/review/b4.md",
+                    "success_criteria": ["READ_OK:add.rs", "WRITE_OK:tmp/review/b4.md", "END_OF_REPORT"],
+                    "priority": 1
+                }
+            }
+        }"#;
+        let graph = PlannerAgent::parse_task_graph(json, "Read files and write tmp/review/b4.md").unwrap();
+        assert_eq!(
+            graph.nodes["t1"].success_criteria,
+            vec!["READ_OK:add.rs".to_string(), "WRITE_OK:tmp/review/b4.md".to_string()]
+        );
+    }
+
+    #[test]
+    fn rejects_node_with_only_unknown_criterion() {
+        let json = r#"{
+            "nodes": {
+                "t1": {
+                    "id": "t1",
+                    "deps": [],
+                    "required_agent": "CodeAnalyzer",
+                    "objective": "Audit code",
+                    "success_criteria": ["END_OF_REPORT"],
+                    "priority": 1
+                }
+            }
+        }"#;
+        assert!(PlannerAgent::parse_task_graph(json, "Audit code").is_err());
     }
 }
