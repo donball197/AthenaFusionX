@@ -141,6 +141,32 @@ except SyntaxError as e:
     ))
 }
 
+/// Points at the script folder when a file the script can't find sits beside it.
+fn cwd_hint(stderr: &str) -> Option<String> {
+    let missing = stderr
+        .split("FileNotFoundError: [Errno 2] No such file or directory: '")
+        .nth(1)?
+        .split('\'')
+        .next()?;
+    if std::path::Path::new(missing).is_absolute() {
+        return None;
+    }
+    let script = stderr
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("File \""))
+        .find_map(|l| l.split('"').next())?;
+    let script = std::path::Path::new(script);
+    let dir = script.parent()?;
+    if !dir.join(missing).is_file() {
+        return None;
+    }
+    let name = script.file_name()?.to_str()?;
+    Some(format!(
+        "CWD HINT: `{missing}` is next to `{name}`. Run from that folder: cd {} && python3 {name} (redirect paths are then relative to it)",
+        dir.display()
+    ))
+}
+
 #[cfg(test)]
 mod python_write_gate_tests {
     use super::sanitize_python_write_source;
@@ -1190,6 +1216,11 @@ impl RoboticExecutor {
             String::new()
         };
 
+        let failure_record = match cwd_hint(&stderr_trunc) {
+            Some(h) if !cmd_succeeded => format!("{failure_record}{h}\n"),
+            _ => failure_record,
+        };
+
         let mut res = format!(
             "{} Command: {}\nStatus: {}\n{}{}\n",
             command_marker,
@@ -2230,5 +2261,20 @@ mod code_wrapper_tests {
         assert_eq!(f("a.rs", "```rust\nfn a() {}\n```".into()), "fn a() {}\n");
         assert_eq!(f("a.go", "package main\n".into()), "package main\n");
         assert_eq!(f("a.md", "```rust\n```\n".into()), "```rust\n```\n");
+    }
+}
+
+#[cfg(test)]
+mod cwd_hint_tests {
+    use super::cwd_hint;
+
+    #[test]
+    fn hints_only_when_the_file_is_beside_the_script() {
+        let script = format!("{}/src/main.py", env!("CARGO_MANIFEST_DIR"));
+        let err = |f: &str| {
+            format!("  File \"{script}\", line 1\nFileNotFoundError: [Errno 2] No such file or directory: '{f}'")
+        };
+        assert!(cwd_hint(&err("lib.rs")).is_some());
+        assert!(cwd_hint(&err("nope.json")).is_none());
     }
 }
