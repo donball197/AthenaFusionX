@@ -115,7 +115,12 @@ impl AthenaSovereignCore {
                 continue;
             }
 
-            let mut result = self.execute_turn_actions(&proposal, actions, current_belief).await;
+            let mut result = self.execute_turn_actions(
+                &proposal,
+                actions,
+                current_belief,
+                &evidence_buffer,
+            ).await;
 
             if result.rust_mutated
                 && !self
@@ -250,6 +255,7 @@ impl AthenaSovereignCore {
         proposal: &str,
         actions: Vec<AgentAction>,
         current_belief: f32,
+        prior_evidence: &str,
     ) -> TurnActionResult {
         let mut executor = RoboticExecutor::new(self.api_key.clone());
         let mut turn_evidence = String::new();
@@ -263,6 +269,7 @@ impl AthenaSovereignCore {
                     proposal,
                     action,
                     current_belief,
+                    prior_evidence,
                     &mut turn_evidence,
                     &mut snapshots,
                 )
@@ -281,6 +288,7 @@ impl AthenaSovereignCore {
         proposal: &str,
         action: AgentAction,
         current_belief: f32,
+        prior_evidence: &str,
         turn_evidence: &mut String,
         snapshots: &mut Vec<crate::revert::MutationSnapshot>,
     ) -> bool {
@@ -309,7 +317,12 @@ impl AthenaSovereignCore {
             }
         };
 
-        if let Err(e) = self.action_gate.approve(&motor_cmd) {
+        // Only evidence available before this action can satisfy its prerequisites.
+        let authorization_evidence = format!("{}\n{}", prior_evidence, turn_evidence);
+        if let Err(e) = self.action_gate.approve_with_forced_search(
+            &motor_cmd,
+            &authorization_evidence,
+        ) {
             let blocked = format!("[ACTION_GATE_BLOCKED] {}", e);
             self.reject_turn_action(
                 &action_snapshot,
