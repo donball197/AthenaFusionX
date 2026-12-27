@@ -143,7 +143,9 @@ fn cmd_ok_binds_inner(evidence: &str, no_noop: bool) -> bool {
                     .chain(lines[i + 1..].iter().copied().take_while(|l| !l.starts_with("Status:")))
                     .collect::<Vec<_>>()
                     .join("\n");
-                if is_noop_echo_command(c) || crate::contract_status::is_heredoc_write_only(&full) {
+                if is_noop_echo_command(c) || crate::contract_status::is_heredoc_write_only(&full)
+                    || crate::contract_status::is_probe_only(&full)
+                {
                     continue;
                 }
             }

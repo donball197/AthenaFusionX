@@ -240,6 +240,25 @@ pub(crate) fn is_heredoc_write_only(cmd: &str) -> bool {
     wrote
 }
 
+/// True when a command only looks up tools or versions.
+pub(crate) fn is_probe_only(cmd: &str) -> bool {
+    let mut saw = false;
+    for seg in cmd.split(['&', ';', '|', '\n']).map(str::trim).filter(|s| !s.is_empty()) {
+        let mut words = seg.split_whitespace();
+        let probe = match words.next() {
+            Some("cd") => continue,
+            Some("which" | "type" | "whereis") => true,
+            Some("command") => words.next() == Some("-v"),
+            _ => seg.ends_with(" --version"),
+        };
+        if !probe {
+            return false;
+        }
+        saw = true;
+    }
+    saw
+}
+
 /// Commands that exit 0 without doing work. They must never satisfy a bare
 /// CommandMarkerAcquired (a7: `echo 'Deployment verified'` gamed the gate).
 pub fn is_noop_command(cmd: &str) -> bool {
@@ -248,6 +267,9 @@ pub fn is_noop_command(cmd: &str) -> bool {
         .split(|c: char| c.is_whitespace() || c == ';' || c == '&' || c == '|')
         .next()
         .unwrap_or("");
+    if is_probe_only(cmd) {
+        return true;
+    }
     if is_heredoc_write_only(cmd) {
         return true;
     }
@@ -551,5 +573,16 @@ mod heredoc_write_tests {
         let w = "mkdir -p a && cat > a/l.rs << 'EOF'\nfn f() {}\nEOF";
         assert!(is_noop_command(w));
         assert!(!is_noop_command(&format!("{w}\nrustc --test a/l.rs -o t && ./t")));
+    }
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::is_noop_command;
+
+    #[test]
+    fn probes_do_not_count_but_real_runs_do() {
+        assert!(is_noop_command("which python3 && python3 --version"));
+        assert!(!is_noop_command("cd a && python3 count.py"));
     }
 }
