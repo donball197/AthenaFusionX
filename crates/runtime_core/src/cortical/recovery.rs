@@ -1376,6 +1376,60 @@ fn upsert_forced_recon_hypothesis(
     *active_strategy = strat.to_string();
 }
 
+/// In the verify phase, run the contract's bound command until it has executed once.
+pub(crate) fn substitute_bound_command(
+    conditions: &[crate::completion_engine::CompletionCondition],
+    evidence: &str,
+    actions: &mut [crate::agent_protocol::AgentAction],
+) -> Option<String> {
+    use crate::completion_engine::CompletionCondition as C;
+    let want = conditions.iter().find_map(|c| match c {
+        C::CommandExecutionVerified { command } => Some(command.as_str()),
+        _ => None,
+    })?;
+    let phase = format!("[VERIFY_CMD_PHASE] {want} (");
+    let ran = format!("] Command: {want}");
+    if want == crate::contract_status::UNBINDABLE_EFFECTFUL_COMMAND
+        || !evidence.lines().any(|l| l.starts_with(&phase))
+        || evidence.lines().any(|l| l.trim_end().ends_with(&ran))
+    {
+        return None;
+    }
+    let mut replaced = false;
+    for a in actions {
+        if let crate::agent_protocol::AgentAction::ExecuteCommand { command, .. } = a {
+            if command.as_str() != want {
+                *command = want.to_string();
+                replaced = true;
+            }
+        }
+    }
+    replaced.then(|| format!(">> [BOUND COMMAND] Substituting contract command `{want}`."))
+}
+
+#[cfg(test)]
+mod bound_command_tests {
+    use super::substitute_bound_command;
+    use crate::agent_protocol::AgentAction;
+    use crate::completion_engine::CompletionCondition;
+
+    #[test]
+    fn substitutes_until_the_bound_command_has_run() {
+        let c = [CompletionCondition::CommandExecutionVerified { command: "make t".into() }];
+        let mut a = [AgentAction::ExecuteCommand {
+            command: "cat x".into(),
+            _thought_process: None,
+            reasoning: String::new(),
+            confidence: 1.0,
+        }];
+        let ev = "[VERIFY_CMD_PHASE] make t (run it)\n";
+        assert!(substitute_bound_command(&c, "", &mut a).is_none());
+        let ran = format!("{ev}[CMD_ERR] Command: make t\n");
+        assert!(substitute_bound_command(&c, &ran, &mut a).is_none());
+        assert!(substitute_bound_command(&c, ev, &mut a).is_some());
+    }
+}
+
 #[cfg(test)]
 mod forced_read_substitution_tests {
     use super::substitute_forced_read;

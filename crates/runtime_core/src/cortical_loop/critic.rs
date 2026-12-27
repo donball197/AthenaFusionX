@@ -83,8 +83,15 @@ impl CorticalLoop {
             .map(|h_id| session.graph.content_of(h_id))
             .unwrap_or_default();
 
-        let (actions, substituted) =
+        let (mut actions, substituted) =
             crate::cortical::recovery::substitute_forced_read(&session.local_evidence, actions);
+        let substituted = substituted.or_else(|| {
+            crate::cortical::recovery::substitute_bound_command(
+                &session.contract.conditions,
+                &session.local_evidence,
+                &mut actions,
+            )
+        });
         if let Some(note) = substituted {
             self.log(format!("\x1b[1;36m{}\x1b[0m", note));
         }
