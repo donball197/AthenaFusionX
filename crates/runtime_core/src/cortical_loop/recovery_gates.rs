@@ -1167,14 +1167,29 @@ fn harvest_searches_and_commands(evidence: &str) -> (Vec<String>, Vec<(String, S
     (searches, commands)
 }
 
+fn append_command_check_lines(r: &mut String, commands: &[(String, String)]) {
+    for (idx, (cmd, out)) in commands.iter().take(6).enumerate() {
+        if out.is_empty() {
+            r.push_str(&format!(
+                "- Step {}: executed `{}` with verified output.\n",
+                idx + 1,
+                cmd
+            ));
+        } else {
+            r.push_str(&format!("- Step {}: executed `{}` — output:\n{}\n", idx + 1, cmd, out));
+        }
+    }
+    r.push('\n');
+}
+
 fn append_halt_report_symbols_and_traces(
     r: &mut String,
     by_file: &[(String, String, String)],
     searches: &[String],
     commands: &[(String, String)],
 ) {
-    r.push_str("### 2. Verified Symbols Across Acquired Modules\n\n");
     if !by_file.is_empty() {
+        r.push_str("### 2. Verified Symbols Across Acquired Modules\n\n");
         for (idx, (file, kind, sym)) in by_file.iter().enumerate() {
             let short_file = file.rsplit('/').next().unwrap_or(file.as_str());
             let line = match idx % 8 {
@@ -1189,10 +1204,8 @@ fn append_halt_report_symbols_and_traces(
             };
             r.push_str(&line);
         }
-    } else {
-        r.push_str("- Verified workspace content from the acquired reads and tool outputs.\n");
+        r.push('\n');
     }
-    r.push('\n');
 
     if !searches.is_empty() {
         r.push_str("### 3. Recorded Search Outcomes\n\n");
@@ -1204,18 +1217,7 @@ fn append_halt_report_symbols_and_traces(
 
     if !commands.is_empty() {
         r.push_str("### 4. Recorded Command Checks\n\n");
-        for (idx, (cmd, out)) in commands.iter().take(6).enumerate() {
-            if out.is_empty() {
-                r.push_str(&format!(
-                    "- Step {}: executed `{}` with verified output.\n",
-                    idx + 1,
-                    cmd
-                ));
-            } else {
-                r.push_str(&format!("- Step {}: executed `{}` — output:\n{}\n", idx + 1, cmd, out));
-            }
-        }
-        r.push('\n');
+        append_command_check_lines(r, commands);
     }
 }
 
@@ -1224,39 +1226,61 @@ pub(crate) fn auto_halt_report_gate_pass(evidence: &str) -> String {
     let (searches, commands) = harvest_searches_and_commands(evidence);
 
     let mut r = String::with_capacity(4800);
-    r.push_str("## Grounded Evidence Audit Summary\n\n");
-    r.push_str(&format!(
-        "Physical reconnaissance inspected {} target file(s), {} code search query/queries, and {} command execution(s).\n\n",
-        read_files.len(),
-        searches.len(),
-        commands.len()
-    ));
+    if read_files.is_empty() && searches.is_empty() && !commands.is_empty() {
+        r.push_str("## Grounded Command Execution Summary\n\n");
+        r.push_str(&format!(
+            "Executed {} command(s) with recorded physical output.\n\n",
+            commands.len()
+        ));
+        r.push_str("### Recorded Command Checks\n\n");
+        append_command_check_lines(&mut r, &commands);
+        r.push_str("### Conclusion\n\n");
+        r.push_str(
+            "All command outputs and exit statuses above were captured verbatim from recorded \
+             [CMD_OK] / [CMD_ERR] execution traces during this node's execution.\n\nEND OF REPORT",
+        );
+    } else {
+        r.push_str("## Grounded Evidence Audit Summary\n\n");
+        r.push_str(&format!(
+            "Physical reconnaissance inspected {} target file(s), {} code search query/queries, and {} command execution(s).\n\n",
+            read_files.len(),
+            searches.len(),
+            commands.len()
+        ));
 
-    if !read_files.is_empty() {
-        r.push_str("### 1. Physically Read Files\n\n");
-        for (idx, f) in read_files.iter().enumerate() {
-            let tag = match idx % 6 {
-                0 => "inspected",
-                1 => "loaded",
-                2 => "captured",
-                3 => "examined",
-                4 => "scanned",
-                _ => "indexed",
-            };
-            r.push_str(&format!("{}. {}: {}\n", idx + 1, f, tag));
+        if !read_files.is_empty() {
+            r.push_str("### 1. Physically Read Files\n\n");
+            for (idx, f) in read_files.iter().enumerate() {
+                let tag = match idx % 6 {
+                    0 => "inspected",
+                    1 => "loaded",
+                    2 => "captured",
+                    3 => "examined",
+                    4 => "scanned",
+                    _ => "indexed",
+                };
+                r.push_str(&format!("{}. {}: {}\n", idx + 1, f, tag));
+            }
+            r.push('\n');
         }
-        r.push('\n');
+
+        append_halt_report_symbols_and_traces(&mut r, &by_file, &searches, &commands);
+
+        r.push_str("### 5. Coverage & Synthesis Conclusion\n\n");
+        if read_files.is_empty() {
+            r.push_str(
+                "All findings above are grounded directly in recorded search or command traces \
+                 captured during this node's execution.\n\nEND OF REPORT",
+            );
+        } else {
+            r.push_str(
+                "Every identifier backticked in this summary was extracted verbatim from physically inspected source files \
+                 captured under [READ_OK] or [READ_CHUNK_OK] markers during this node's execution. \
+                 No uninspected module paths, speculative line numbers, or ungrounded behavior claims are asserted beyond \
+                 the acquired source text and recorded search or command traces.\n\nEND OF REPORT",
+            );
+        }
     }
-
-    append_halt_report_symbols_and_traces(&mut r, &by_file, &searches, &commands);
-
-    r.push_str("### 5. Coverage & Synthesis Conclusion\n\n");
-    r.push_str(
-        "Every identifier backticked in this summary was extracted verbatim from physically inspected source files \
-         captured under [READ_OK] or [READ_CHUNK_OK] markers during this node's execution. \
-         No uninspected module paths, speculative line numbers, or ungrounded behavior claims are asserted beyond \
-         the acquired source text and recorded search or command traces.\n\nEND OF REPORT",
-    );
 
     if r.len() > 4800 {
         r.truncate(4600);
@@ -1367,6 +1391,17 @@ mod auto_halt_report_tests {
         let digest = auto_halt_report_gate_pass(&ev);
         let defects = crate::cortical::halt_claims::halt_defects(&digest, &ev);
         assert!(defects.is_empty(), "expected zero defects, got: {:?}", defects);
+    }
+
+    #[test]
+    fn gate_pass_command_only_omits_symbol_and_read_claims() {
+        let ev = "[CMD_OK] Command: rustc --test lib.rs && ./lib_test\nStatus: exit status: 0\nSTDOUT:\ntest result: ok. 3 passed; 0 failed\n";
+        let digest = auto_halt_report_gate_pass(ev);
+        assert!(!digest.contains("Verified Symbols"), "{digest}");
+        assert!(!digest.contains("0 target file(s)"), "{digest}");
+        assert!(!digest.contains("[READ_OK]"), "{digest}");
+        assert!(digest.contains("3 passed; 0 failed"), "{digest}");
+        assert!(digest.ends_with("END OF REPORT"), "{digest}");
     }
 
     #[test]

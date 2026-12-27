@@ -573,6 +573,29 @@ fn try_completion_halt(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) -> Option<Phase
             evidence_notes: Vec::new(),
         });
     }
+
+    if ctx.status == ContractStatus::Satisfied
+        && !ctx.contract.is_mutation_task
+        && ctx.contract.required_artifact_paths.is_empty()
+        && ctx.unwritten_targets.is_empty()
+        && ctx.compile_resolved
+        && !ctx.pytest_inspect_pending
+        && !ctx.pytest_failure_unresolved
+        && (!ctx.has_interior_gap && !ctx.has_gap)
+        && !halt_rejected_since_last_evidence(ctx.evidence)
+        && !rejection_requests_more_evidence(ctx.evidence)
+        && write_halt_conditions_satisfied(ctx.contract, ctx.evidence)
+    {
+        return Some(PhaseDecision {
+            active_strategy: "halt".to_string(),
+            logs: vec![
+                "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m Contract satisfied; forcing `halt` strategy for synthesis.".to_string(),
+            ],
+            evidence_notes: vec![String::from(
+                "\n[NODE PHASE] All contract conditions are satisfied. The required next action is `halt`, reporting ONLY observed physical results from this node.\n",
+            )],
+        });
+    }
     None
 }
 
@@ -1151,5 +1174,93 @@ mod tests {
             &FakeFs { files: &[], dirs: &[], read_result: None },
         );
         assert_eq!(decision.active_strategy, "write_file:tmp/stress/a6/broken.rs");
+    }
+
+    #[test]
+    fn command_only_pending_does_not_force_halt() {
+        let contract = SubgoalContract {
+            node_id: "task_2".to_string(),
+            objective: "Compile lib.rs and report the pass count.".to_string(),
+            conditions: vec![CC::CommandExecutionVerified {
+                command: "rustc --test lib.rs -o lib_test && ./lib_test".to_string(),
+            }],
+            is_mutation_task: false,
+            read_only: false,
+            required_artifact_paths: Vec::new(),
+        };
+        let ev = "";
+        let status = ContractEvaluator::evaluate(&contract, ev, 0.51);
+        let d = decide_phase_strategy(
+            &PhaseContext {
+                contract: &contract,
+                evidence: ev,
+                h_content: "execute_command:rustc --test lib.rs -o lib_test && ./lib_test",
+                status,
+                coverage_complete: false,
+                has_interior_gap: false,
+                has_gap: false,
+                unwritten_targets: &[],
+                recon_ready_for_write: false,
+                has_recon_conditions: false,
+                pytest_inspect_pending: false,
+                pytest_failure_unresolved: false,
+                requires_structured_deliverable_early: false,
+                unread_source_refs: &[],
+                command_only_objective: false,
+                write_phase_ready: false,
+                auto_verify_path: &None,
+                read_loop_vetoed_since_edit: false,
+                stuck_forced_reread_target: &None,
+                mutation_satisfied: false,
+                pending_verify_cmd: &None,
+                compile_resolved: true,
+            },
+            &FakeFs { files: &[], dirs: &[], read_result: None },
+        );
+        assert_ne!(d.active_strategy, "halt");
+    }
+
+    #[test]
+    fn command_only_satisfied_with_zero_reads_forces_halt() {
+        let contract = SubgoalContract {
+            node_id: "task_2".to_string(),
+            objective: "Compile lib.rs and report the pass count.".to_string(),
+            conditions: vec![CC::CommandExecutionVerified {
+                command: "rustc --test lib.rs -o lib_test && ./lib_test".to_string(),
+            }],
+            is_mutation_task: false,
+            read_only: false,
+            required_artifact_paths: Vec::new(),
+        };
+        let ev = "[CMD_OK] Command: rustc --test lib.rs -o lib_test && ./lib_test\nStatus: exit status: 0\nSTDOUT:\ntest result: ok. 3 passed; 0 failed\n";
+        let status = ContractEvaluator::evaluate(&contract, ev, 0.94);
+        let d = decide_phase_strategy(
+            &PhaseContext {
+                contract: &contract,
+                evidence: ev,
+                h_content: "execute_command:rustc --test lib.rs -o lib_test && ./lib_test",
+                status,
+                coverage_complete: false,
+                has_interior_gap: false,
+                has_gap: false,
+                unwritten_targets: &[],
+                recon_ready_for_write: false,
+                has_recon_conditions: false,
+                pytest_inspect_pending: false,
+                pytest_failure_unresolved: false,
+                requires_structured_deliverable_early: false,
+                unread_source_refs: &[],
+                command_only_objective: false,
+                write_phase_ready: false,
+                auto_verify_path: &None,
+                read_loop_vetoed_since_edit: false,
+                stuck_forced_reread_target: &None,
+                mutation_satisfied: false,
+                pending_verify_cmd: &None,
+                compile_resolved: true,
+            },
+            &FakeFs { files: &[], dirs: &[], read_result: None },
+        );
+        assert_eq!(d.active_strategy, "halt");
     }
 }
