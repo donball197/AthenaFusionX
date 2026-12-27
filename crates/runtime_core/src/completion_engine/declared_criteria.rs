@@ -249,7 +249,7 @@ fn append_declared_command_conditions(
             conditions.push(CompletionCondition::CommandExecutionVerified { command });
         }
     } else if has_declared_bare_marker(criteria_text, "CMD_OK", has_criteria_header) {
-        if let Some(command) = extract_required_command(full_text) {
+        if let Some(command) = extract_required_command(full_text).or_else(|| rustc_test_command(full_text)) {
             conditions.push(CompletionCondition::CommandExecutionVerified { command });
         } else if crate::contract_status::objective_is_effectful(full_text) {
             conditions.push(CompletionCondition::CommandExecutionVerified {
@@ -277,7 +277,7 @@ fn append_declared_command_conditions(
     }) {
         let body_lower = full_text.to_ascii_lowercase();
         if body_lower.contains("run:") || body_lower.contains("then run ") {
-            if let Some(command) = extract_required_command(full_text) {
+            if let Some(command) = extract_required_command(full_text).or_else(|| rustc_test_command(full_text)) {
                 conditions.push(CompletionCondition::CommandExecutionVerified { command });
             }
         }
@@ -418,4 +418,38 @@ pub(super) fn declared_criteria_contract(
         conditions,
         required_artifact_paths,
     })
+}
+/// `rustc --test` objectives that name one .rs file get an exact command.
+fn rustc_test_command(objective: &str) -> Option<String> {
+    let lower = objective.to_ascii_lowercase();
+    if !lower.contains("rustc --test") || !lower.contains("test binary") {
+        return None;
+    }
+    let mut paths: Vec<&str> = objective
+        .split(|ch: char| !(ch.is_ascii_alphanumeric() || "_-./".contains(ch)))
+        .map(|t| t.trim_end_matches('.'))
+        .filter(|t| t.ends_with(".rs") && t.len() > 3 && !t.starts_with('-'))
+        .collect();
+    paths.sort_unstable();
+    paths.dedup();
+    match paths.as_slice() {
+        [p] => Some(format!("rustc --test {p} -o /tmp/nexus_rtest && /tmp/nexus_rtest")),
+        _ => None,
+    }
+}
+
+
+#[cfg(test)]
+mod rustc_binding_tests {
+    use super::rustc_test_command;
+
+    #[test]
+    fn binds_one_file_only() {
+        let o = "Create a/lib.rs. Compile it with `rustc --test` and run the test binary.";
+        assert_eq!(
+            rustc_test_command(o).as_deref(),
+            Some("rustc --test a/lib.rs -o /tmp/nexus_rtest && /tmp/nexus_rtest")
+        );
+        assert!(rustc_test_command(&format!("{o} Also b.rs")).is_none());
+    }
 }

@@ -209,7 +209,7 @@ fn action_would_satisfy(
 }
 
 /// True when a command only writes files through heredocs (plus setup).
-fn is_heredoc_write_only(cmd: &str) -> bool {
+pub(crate) fn is_heredoc_write_only(cmd: &str) -> bool {
     let mut lines = cmd.lines();
     let mut wrote = false;
     while let Some(line) = lines.next() {

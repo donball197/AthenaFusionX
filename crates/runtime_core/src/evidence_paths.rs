@@ -139,7 +139,11 @@ fn cmd_ok_binds_inner(evidence: &str, no_noop: bool) -> bool {
         };
         if no_noop {
             if let Some(c) = rest.trim_start().strip_prefix("Command:") {
-                if is_noop_echo_command(c) {
+                let full = std::iter::once(c)
+                    .chain(lines[i + 1..].iter().copied().take_while(|l| !l.starts_with("Status:")))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if is_noop_echo_command(c) || crate::contract_status::is_heredoc_write_only(&full) {
                     continue;
                 }
             }
