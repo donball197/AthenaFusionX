@@ -1606,7 +1606,8 @@ mod tests {
 
     #[test]
     fn migrated_files_contain_no_consumer_marker_literals() {
-        let migrated_clean: [&str; 25] = [
+        let migrated_clean: [&str; 26] = [
+            "src/cortical_loop.rs",
             "src/cortical_loop/recovery_gates.rs",
             "src/cortical/source_ref.rs",
             "src/cortical_loop/strategize.rs",

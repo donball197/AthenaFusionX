@@ -328,46 +328,11 @@ mod tests;
 /// Keep physical-evidence blocks (marker line AND the body that follows it);
 /// drop critic/halt/recon chatter. Capped to bound prompt size.
 fn inherit_physical_evidence(evidence: &str) -> (String, InheritStats) {
-    // Includes the real executor patch markers. The old list carried
-    // "[PATCH_OK]" -- a marker the executor never emits -- so
-    // [PATCH_FUNCTION_OK], [PATCH_IDEMPOTENT_OK], and [DIFF_PATCH_OK]
-    // were silently filtered out of inherited lineage evidence.
-    // [WRITE_NOOP] is included for symmetry with [WRITE_OK]: both
-    // prove the requested end-state exists on disk.
-    use crate::evidence_markers::LINEAGE_KEEP_TAGS as KEEP;
-    // Uppercase-only bracket tags are harness markers; "[dependencies]" etc. are file content.
-    fn is_marker(t: &str) -> bool {
-        t.starts_with('[')
-            && t.find(']').is_some_and(|i| {
-                i >= 4
-                    && t[1..i].chars().all(|c| {
-                        c.is_ascii_uppercase()
-                            || c.is_ascii_digit()
-                            || matches!(c, '_' | ' ' | '-' | ':')
-                    })
-            })
-    }
-    // Group lines into blocks: [marker_line, body_lines...].
-    let mut blocks: Vec<Vec<&str>> = Vec::new();
-    let mut cur: Option<Vec<&str>> = None;
-    for line in evidence.lines() {
-        let t = line.trim_start();
-        if KEEP.iter().any(|p| t.starts_with(p)) {
-            if let Some(b) = cur.take() {
-                blocks.push(b);
-            }
-            cur = Some(vec![line]);
-        } else if !t.starts_with("[CMD_HASH]") && is_marker(t) {
-            if let Some(b) = cur.take() {
-                blocks.push(b);
-            }
-        } else if let Some(b) = cur.as_mut() {
-            b.push(line);
-        }
-    }
-    if let Some(b) = cur.take() {
-        blocks.push(b);
-    }
+    let parsed: Vec<crate::evidence_ledger::EvidenceRecord> =
+        crate::evidence_ledger::parse_records(evidence)
+            .into_iter()
+            .filter(|r| r.is_lineage_keep())
+            .collect();
 
     const PER_BLOCK_CAP: usize = 160_000;
     const AGGREGATE_CAP: usize = 1_000_000;
@@ -375,30 +340,24 @@ fn inherit_physical_evidence(evidence: &str) -> (String, InheritStats) {
     // Deduplicate identical (header, body) blocks, keeping the latest occurrence
     // so repeated reads of the same chunk do not consume double context budget.
     let mut seen_blocks: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut keep_idx = vec![false; blocks.len()];
-    for (idx, block) in blocks.iter().enumerate().rev() {
-        if block.is_empty() {
-            continue;
-        }
-        let sig = block.join("\n");
+    let mut keep_idx = vec![false; parsed.len()];
+    for (idx, rec) in parsed.iter().enumerate().rev() {
+        let sig = rec.to_text();
         if seen_blocks.insert(sig) {
             keep_idx[idx] = true;
         }
     }
-    let blocks: Vec<Vec<&str>> = blocks
+    let records: Vec<crate::evidence_ledger::EvidenceRecord> = parsed
         .into_iter()
         .enumerate()
-        .filter_map(|(idx, b)| if keep_idx[idx] { Some(b) } else { None })
+        .filter_map(|(idx, r)| if keep_idx[idx] { Some(r) } else { None })
         .collect();
 
     let mut result = String::new();
-    let mut stats = InheritStats { total_blocks: blocks.len(), ..Default::default() };
+    let mut stats = InheritStats { total_blocks: records.len(), ..Default::default() };
 
-    for block in &blocks {
-        if block.is_empty() {
-            continue;
-        }
-        let header = block[0];
+    for rec in &records {
+        let header = &rec.header;
         if result.len() + header.len() + 300 > AGGREGATE_CAP {
             result.push_str(header);
             result.push('\n');
@@ -414,7 +373,7 @@ fn inherit_physical_evidence(evidence: &str) -> (String, InheritStats) {
         result.push('\n');
         let mut used = 0usize;
         let mut truncated = false;
-        for line in &block[1..] {
+        for line in &rec.body {
             if used + line.len() + 1 > PER_BLOCK_CAP {
                 truncated = true;
                 break;
@@ -479,27 +438,6 @@ fn extract_claimed_targets(
         }
     }
     (claimed_paths, claimed_cmds)
-}
-
-fn split_lineage_blocks(inherited: &str) -> Vec<Vec<&str>> {
-    use crate::evidence_markers::LINEAGE_KEEP_TAGS as HEADERS;
-    let mut blocks: Vec<Vec<&str>> = Vec::new();
-    let mut cur: Option<Vec<&str>> = None;
-    for line in inherited.lines() {
-        let t = line.trim_start();
-        if HEADERS.iter().any(|h| t.starts_with(h)) {
-            if let Some(b) = cur.take() {
-                blocks.push(b);
-            }
-            cur = Some(vec![line]);
-        } else if let Some(b) = cur.as_mut() {
-            b.push(line);
-        }
-    }
-    if let Some(b) = cur.take() {
-        blocks.push(b);
-    }
-    blocks
 }
 
 fn lineage_block_overlaps(
@@ -606,7 +544,11 @@ pub(crate) fn filter_claim_bound_lineage(
     let local_lower = local_mission.to_ascii_lowercase();
 
     let (claimed_paths, claimed_cmds) = extract_claimed_targets(local_mission, conditions);
-    let blocks = split_lineage_blocks(inherited);
+    let records: Vec<crate::evidence_ledger::EvidenceRecord> =
+        crate::evidence_ledger::parse_records(inherited)
+            .into_iter()
+            .filter(|r| r.is_lineage_keep())
+            .collect();
 
     let has_write_deliverable = conditions
         .iter()
@@ -640,13 +582,10 @@ pub(crate) fn filter_claim_bound_lineage(
     let mut out = String::new();
     let mut kept = 0usize;
     let mut pruned = 0usize;
-    for b in blocks {
-        if lineage_block_overlaps(b[0], &local_lower, &claimed_paths, &claimed_cmds, flags) {
+    for rec in records {
+        if lineage_block_overlaps(&rec.header, &local_lower, &claimed_paths, &claimed_cmds, flags) {
             kept += 1;
-            for line in b {
-                out.push_str(line);
-                out.push('\n');
-            }
+            rec.render(&mut out);
         } else {
             pruned += 1;
         }
