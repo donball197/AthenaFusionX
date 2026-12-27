@@ -948,10 +948,14 @@ async fn finalize_mission(
             .to_string()
         );
 
-        Ok(format!("DAG/GoT Execution FINISHED WITH INCOMPLETE NODES.              Completed {}/{} nodes. Plan ID: {}",
+        let suffix = summarize_mission_answer(graph)
+            .map(|s| format!(" | {}", s))
+            .unwrap_or_default();
+        Ok(format!("DAG/GoT Execution FINISHED WITH INCOMPLETE NODES.              Completed {}/{} nodes. Plan ID: {}{}",
             completed_node_count,
             planned_node_count,
-            plan_id
+            plan_id,
+            suffix
         ))
     } else {
         let _ = ctx.tx.send(
@@ -967,10 +971,339 @@ async fn finalize_mission(
             .to_string()
         );
 
-        Ok(format!("DAG/GoT Hybrid Execution Complete.              All {}/{} nodes completed. Plan ID: {}",
+        let suffix = summarize_mission_answer(graph)
+            .map(|s| format!(" | {}", s))
+            .unwrap_or_default();
+        Ok(format!("DAG/GoT Hybrid Execution Complete.              All {}/{} nodes completed. Plan ID: {}{}",
             completed_node_count,
             planned_node_count,
-            plan_id
+            plan_id,
+            suffix
         ))
+    }
+}
+
+fn strip_inherited_lineage(ev: &str) -> String {
+    let mut out = String::with_capacity(ev.len());
+    let mut in_lineage = false;
+    for line in ev.lines() {
+        let t = line.trim_start();
+        if t.starts_with("[DAG LINEAGE INHERITED EVIDENCE") {
+            in_lineage = true;
+            continue;
+        }
+        if t.starts_with("[DAG LINEAGE COMPLETE") {
+            in_lineage = false;
+            continue;
+        }
+        if !in_lineage {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let count = s.chars().count();
+    if count <= max_chars {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max_chars.saturating_sub(3)).collect();
+    out.push_str("...");
+    out
+}
+
+fn is_marker_line(trimmed: &str) -> bool {
+    trimmed.starts_with('[') && trimmed.contains(']') && !trimmed.starts_with("[...")
+}
+
+fn extract_node_answer(ev: &str) -> Option<String> {
+    let own = strip_inherited_lineage(ev);
+
+    let mut in_cmd = false;
+    let mut in_stream = false;
+    let mut cmd_status: Option<String> = None;
+    let mut cmd_out: Vec<String> = Vec::new();
+
+    let mut in_read = false;
+    let mut read_path: Option<String> = None;
+    let mut read_body: Vec<String> = Vec::new();
+
+    let mut in_halt = false;
+    let mut halt_lines: Vec<String> = Vec::new();
+
+    for raw in own.lines() {
+        let t = raw.trim();
+        if t.starts_with("[CMD_OK]") || t.starts_with("[CMD_ERR]") {
+            in_cmd = true;
+            in_stream = false;
+            in_read = false;
+            in_halt = false;
+            cmd_status = None;
+            cmd_out.clear();
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("[READ_OK]") {
+            in_read = true;
+            in_cmd = false;
+            in_stream = false;
+            in_halt = false;
+            read_path = Some(rest.trim().to_string());
+            read_body.clear();
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("[HALT]") {
+            in_halt = true;
+            in_cmd = false;
+            in_stream = false;
+            in_read = false;
+            halt_lines.clear();
+            let first = rest.trim();
+            if !first.is_empty() {
+                halt_lines.push(first.to_string());
+            }
+            continue;
+        }
+        if is_marker_line(t) {
+            in_cmd = false;
+            in_stream = false;
+            in_read = false;
+            in_halt = false;
+            continue;
+        }
+
+        if in_cmd {
+            if let Some(s) = t.strip_prefix("Status:") {
+                let st = s.trim();
+                if !st.is_empty() {
+                    cmd_status = Some(st.to_string());
+                }
+            } else if t == "STDOUT:" || t == "STDERR:" {
+                in_stream = true;
+            } else if in_stream && !t.is_empty() {
+                cmd_out.push(t.to_string());
+            }
+        } else if in_read {
+            if t == "FULL FILE CONTENT:" {
+                continue;
+            }
+            if !t.is_empty() {
+                read_body.push(t.to_string());
+            }
+        } else if in_halt && !t.is_empty() {
+            halt_lines.push(t.to_string());
+        }
+    }
+
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(status) = &cmd_status {
+        parts.push(status.clone());
+        let test_line = cmd_out.iter().find(|l| {
+            l.starts_with("test result:")
+                || l.contains("assertions passed")
+                || (l.contains(" passed") && (l.contains(" failed") || l.contains(" in ")))
+        });
+        let err_line = cmd_out.iter().find(|l| {
+            l.starts_with("error[")
+                || l.starts_with("error:")
+                || l.starts_with("AssertionError")
+                || l.starts_with("SyntaxError")
+                || l.starts_with("Traceback")
+        });
+        if let Some(tl) = test_line {
+            parts.push(truncate_chars(tl, 160));
+        } else if let Some(el) = err_line {
+            parts.push(truncate_chars(el, 160));
+        } else if !cmd_out.is_empty() {
+            let joined = cmd_out.iter().take(2).cloned().collect::<Vec<_>>().join("; ");
+            parts.push(truncate_chars(&joined, 160));
+        } else if let (Some(rp), false) = (&read_path, read_body.is_empty()) {
+            let body = read_body.iter().take(2).cloned().collect::<Vec<_>>().join(" ");
+            parts.push(truncate_chars(&format!("{}: {}", rp, body), 160));
+        }
+    }
+
+    if parts.is_empty() && !halt_lines.is_empty() {
+        let is_audit_boilerplate = halt_lines
+            .first()
+            .is_some_and(|l| l.starts_with("## Grounded Evidence Audit Summary"));
+        if !is_audit_boilerplate {
+            let result_idx = halt_lines.iter().position(|l| l == "## Result");
+            let candidate = if let Some(idx) = result_idx {
+                halt_lines.get(idx + 1).cloned()
+            } else {
+                halt_lines
+                    .into_iter()
+                    .find(|l| !l.starts_with('#') && l != "ANALYSIS_OK")
+            };
+            if let Some(c) = candidate {
+                parts.push(truncate_chars(&c, 200));
+            }
+        }
+    }
+
+    if parts.is_empty() {
+        None
+    } else {
+        Some(truncate_chars(&parts.join(" | "), 280))
+    }
+}
+
+pub(crate) fn summarize_mission_answer(
+    graph: &crate::orchestrator_v2::task_graph::TaskGraph,
+) -> Option<String> {
+    let referenced: std::collections::HashSet<&str> = graph
+        .nodes
+        .values()
+        .flat_map(|n| n.deps.iter().map(String::as_str))
+        .collect();
+
+    let mut sinks: Vec<&crate::orchestrator_v2::task_graph::TaskNode> = graph
+        .nodes
+        .values()
+        .filter(|n| !referenced.contains(n.id.as_str()))
+        .collect();
+    if sinks.is_empty() {
+        sinks = graph.nodes.values().collect();
+    }
+    sinks.sort_by(|a, b| a.id.len().cmp(&b.id.len()).then_with(|| a.id.cmp(&b.id)));
+
+    let summaries: Vec<String> = sinks
+        .into_iter()
+        .filter_map(|n| n.output_evidence.as_deref().and_then(extract_node_answer))
+        .collect();
+
+    if summaries.is_empty() {
+        None
+    } else {
+        Some(truncate_chars(&summaries.join(" || "), 300))
+    }
+}
+
+#[cfg(test)]
+mod task_result_summary_tests {
+    use super::*;
+    use crate::orchestrator_v2::task_graph::{TaskExecutionState, TaskGraph, TaskNode, TaskStatus};
+    use std::collections::HashMap;
+
+    fn node(id: &str, deps: &[&str], ev: Option<&str>) -> TaskNode {
+        TaskNode {
+            id: id.to_string(),
+            deps: deps.iter().map(|s| s.to_string()).collect(),
+            required_agent: "CodeExecutor".to_string(),
+            status: TaskStatus::Completed,
+            objective: String::new(),
+            success_criteria: Vec::new(),
+            execution_state: TaskExecutionState::default(),
+            output_evidence: ev.map(str::to_string),
+            priority: 0,
+        }
+    }
+
+    #[test]
+    fn summarizes_test_pass_count_from_sink_ignoring_lineage() {
+        let mut nodes = HashMap::new();
+        nodes.insert("task_1".into(), node("task_1", &[], Some("[WRITE_OK] tmp/lib.rs")));
+        nodes.insert(
+            "task_2".into(),
+            node(
+                "task_2",
+                &["task_1"],
+                Some(
+                    "[DAG LINEAGE INHERITED EVIDENCE sha256:abc]
+                     [CMD_ERR]
+Status: exit status: 99
+STDERR:
+error: stale
+                     [DAG LINEAGE COMPLETE sha256:abc]
+                     [CMD_OK] Command: rustc --test lib.rs && ./lib_test
+                     Status: exit status: 0
+                     STDOUT:
+running 3 tests
+test result: ok. 3 passed; 0 failed; 0 ignored
+",
+                ),
+            ),
+        );
+        let g = TaskGraph { nodes };
+        assert_eq!(
+            summarize_mission_answer(&g).as_deref(),
+            Some("exit status: 0 | test result: ok. 3 passed; 0 failed; 0 ignored")
+        );
+    }
+
+    #[test]
+    fn summarizes_expected_compile_error_and_exit_code() {
+        let mut nodes = HashMap::new();
+        nodes.insert(
+            "task_1".into(),
+            node(
+                "task_1",
+                &[],
+                Some(
+                    "[WRITE_OK] broken.rs
+                     [CMD_ERR] Command: rustc broken.rs
+                     Status: exit status: 1
+                     STDERR:
+error[E0308]: mismatched types
+ --> broken.rs:1:26
+",
+                ),
+            ),
+        );
+        let g = TaskGraph { nodes };
+        assert_eq!(
+            summarize_mission_answer(&g).as_deref(),
+            Some("exit status: 1 | error[E0308]: mismatched types")
+        );
+    }
+
+    #[test]
+    fn summarizes_redirected_output_from_verification_read() {
+        let mut nodes = HashMap::new();
+        nodes.insert("task_1".into(), node("task_1", &[], Some("[WRITE_OK] data.json")));
+        nodes.insert(
+            "task_2".into(),
+            node(
+                "task_2",
+                &["task_1"],
+                Some(
+                    "[CMD_OK] Command: python3 count.py > result.txt
+                     Status: exit status: 0
+                     (Command produced no output)
+                     [WRITE_OK] tmp/stress/a8/result.txt
+                     [READ_OK] tmp/stress/a8/result.txt
+                     FULL FILE CONTENT:
+3
+",
+                ),
+            ),
+        );
+        let g = TaskGraph { nodes };
+        assert_eq!(
+            summarize_mission_answer(&g).as_deref(),
+            Some("exit status: 0 | tmp/stress/a8/result.txt: 3")
+        );
+    }
+
+    #[test]
+    fn summarizes_halt_result_section_when_no_command_ran() {
+        let mut nodes = HashMap::new();
+        nodes.insert(
+            "task_1".into(),
+            node(
+                "task_1",
+                &[],
+                Some(
+                    "[HALT] ANALYSIS_OK\n\n## Result\n\n**No difference.** Both produce \"Hello, Ada!\".\n",
+                ),
+            ),
+        );
+        let g = TaskGraph { nodes };
+        assert_eq!(
+            summarize_mission_answer(&g).as_deref(),
+            Some("**No difference.** Both produce \"Hello, Ada!\".")
+        );
     }
 }
