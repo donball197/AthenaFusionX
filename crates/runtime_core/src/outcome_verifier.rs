@@ -9,6 +9,218 @@ pub struct OutcomeAssessment {
     pub lessons: Vec<String>,
 }
 
+fn write_path_contract_met(local_evidence: &str, path: &str) -> bool {
+    let expected = path.trim();
+    // Two emission shapes exist in the executor:
+    //   [WRITE_OK] <path>                                  (WriteFile)
+    //   [WRITE_OK] Successfully synthesized and wrote report to <path>  (SynthesizeReport)
+    // Accept both. The SynthesizeReport form is a full sentence, not a bare
+    // path, so exact-equality against the remainder of the line would reject a
+    // write that physically succeeded.
+    if !crate::evidence_markers::write_path_satisfied(local_evidence, expected) {
+        return false;
+    }
+    // CONFORMANCE_GATE: a [WRITE_OK] is superseded when a
+    // WRITE_CONFORMANCE_FAILED appears after it in the evidence stream. Prevents
+    // DAG completion while the artifact is still failing its verification (e.g.
+    // pytest reports N failed after a write).
+    //
+    // Line-anchored scan: only lines that literally START with the marker are
+    // counted, so forged markers inside read bodies or conformance output are
+    // ignored. We do NOT use strip_read_bodies_for_markers here because it treats
+    // WRITE_CONFORMANCE_FAILED output as a body and strips the subsequent [WRITE_OK] line.
+    let (mut last_ok, mut last_fail) = (None, None);
+    let mut offset = 0usize;
+    for line in local_evidence.split('\n') {
+        if line.starts_with(crate::evidence_markers::tag::WRITE_OK)
+            || line.starts_with(crate::evidence_markers::tag::WRITE_NOOP)
+            || line.starts_with(crate::evidence_markers::tag::DIFF_PATCH_OK)
+            || line.starts_with(crate::evidence_markers::tag::REPLACE_LINES_OK)
+            || line.starts_with(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
+            || line.starts_with("[CONFORMANCE_PASSED]")
+        {
+            last_ok = Some(offset);
+        } else if line.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
+            || line.starts_with(">> [WRITE CONFORMANCE]")
+        {
+            last_fail = Some(offset);
+        }
+        offset += line.len() + 1;
+    }
+    let stale = match (last_ok, last_fail) {
+        (Some(ok), Some(fail)) => fail > ok,
+        (None, Some(_)) => true,
+        _ => false,
+    };
+    if stale {
+        tracing::warn!(
+            "[CONFORMANCE_GATE] {} superseded by WRITE_CONFORMANCE_FAILED; blocking completion",
+            expected
+        );
+    }
+    !stale
+}
+
+fn command_marker_contract_met(local_evidence: &str) -> bool {
+    // A bare "[CMD_OK]" substring is not proof: mission text, quoted source, and
+    // tool output can all contain the literal marker (see the spoof warning in
+    // orchestrator_v2's verifier.rs). Authorize only a real execution record: a
+    // line-anchored [CMD_OK] whose record carries a Status of exit status: 0 --
+    // the format the executor emits. Delegates to the shared binder in
+    // evidence_paths.
+    //
+    // Two corrections layered on top of that scan:
+    //
+    // 1. Strip inherited evidence: everything before the last
+    //    [DAG LINEAGE COMPLETE sha256:...] marker belongs to an ancestor node. A
+    //    node that follows a command node must not be trivially complete from
+    //    inherited [CMD_OK] blocks; the node's own command must run.
+    //
+    // 2. Reset on halt rejection: if [HALT_REJECTED] appears after the last own
+    //    [CMD_OK], the node has already attempted a halt and been rejected at
+    //    mission level. The contract is no longer satisfied until the node
+    //    produces new command evidence. This is what stops the auto-halt from
+    //    overriding a freshly-recovered ExecuteCommand action.
+    let own = local_evidence
+        .rfind("[DAG LINEAGE COMPLETE sha256:")
+        .and_then(|i| local_evidence[i..].find('\n').map(|j| &local_evidence[i + j + 1..]))
+        .unwrap_or(local_evidence);
+    let reject_after_ok =
+        match (own.rfind("[HALT_REJECTED"), own.rfind(crate::evidence_markers::tag::CMD_OK)) {
+            (Some(r), Some(o)) if r > o => true,
+            (Some(_), None) => true,
+            _ => false,
+        };
+    !reject_after_ok && crate::evidence_paths::cmd_ok_binds_command(own) && has_non_noop_cmd_ok(own)
+}
+
+fn source_code_evidence_present(own_evidence: &str) -> bool {
+    // Has at least one distinct source path actually been examined?
+    //
+    // Counts every evidence form that names a physical path:
+    //   [READ_OK] <path>
+    //   [READ_CHUNK_OK] File: <path> | Lines N-M of T
+    //   [SEARCH_CODE_OK] Path: <path> | Query: ...
+    //
+    // [READ_CHUNK_OK] must be counted: a file large enough to require chunked
+    // reads can only produce [READ_CHUNK_OK] markers, never a bare [READ_OK].
+    // Threshold is >= 1, not >= 2, so single-file missions remain satisfiable.
+    let mut seen_paths = std::collections::HashSet::new();
+    for l in own_evidence.lines() {
+        if let Some(path) = l.strip_prefix(crate::evidence_markers::tag::READ_OK) {
+            let path = path.trim();
+            if !path.is_empty() {
+                seen_paths.insert(path.to_string());
+            }
+        } else if let Some(rest) = l.strip_prefix("[READ_CHUNK_OK] File: ") {
+            if let Some(path) = rest.split(" | ").next() {
+                let path = path.trim();
+                if !path.is_empty() {
+                    seen_paths.insert(path.to_string());
+                }
+            }
+        } else if let Some(rest) = l.strip_prefix("[SEARCH_CODE_OK] Path: ") {
+            if let Some(path) = rest.split(" | ").next() {
+                let path = path.trim();
+                if !path.is_empty() {
+                    seen_paths.insert(path.to_string());
+                }
+            }
+        }
+    }
+    !seen_paths.is_empty()
+}
+
+fn contract_condition_met(
+    cond: &CompletionCondition,
+    local_evidence: &str,
+    own_evidence: &str,
+    belief_score: f32,
+) -> bool {
+    match cond {
+        CompletionCondition::ReadMarkerAcquired => own_evidence.lines().any(|l| {
+            let t = l.trim_start();
+            t.starts_with(crate::evidence_markers::tag::READ_OK)
+                || t.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
+        }),
+        CompletionCondition::ReadPathAcquired { path } => {
+            let expected = path.trim();
+            let typed_sc =
+                crate::evidence_adapter::assess_read_path_typed(local_evidence, expected)
+                    == nexus_evidence_requirements::assessment::Assessment::SC;
+            typed_sc || crate::evidence_paths::read_path_satisfied(local_evidence, expected)
+        }
+        CompletionCondition::SearchMarkerAcquired => own_evidence
+            .lines()
+            .any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::SEARCH_CODE_OK)),
+        CompletionCondition::SearchTermAcquired { term } => {
+            // Term matching lives in evidence_markers::search_term_satisfied --
+            // shared with orchestrator_v2/verifier.rs so the two
+            // verifiers cannot diverge again.
+            crate::evidence_markers::search_term_satisfied(local_evidence, term)
+        }
+        CompletionCondition::SearchCheckedAcquired { target } => {
+            crate::evidence_markers::search_checked_satisfied(local_evidence, target)
+        }
+        CompletionCondition::SearchMemoryMarkerAcquired => own_evidence
+            .lines()
+            .any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::SEARCH_MEMORY_OK)),
+        CompletionCondition::WriteMarkerAcquired => own_evidence
+            .lines()
+            .any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::WRITE_OK)),
+        CompletionCondition::WritePathAcquired { path } => {
+            write_path_contract_met(local_evidence, path)
+        }
+        CompletionCondition::PatchMarkerAcquired => {
+            crate::evidence_markers::has_patch_satisfied_marker(own_evidence)
+        }
+        CompletionCondition::PatchPathAcquired { kind, path, function_name } => {
+            crate::evidence_markers::patch_path_satisfied(
+                local_evidence,
+                kind,
+                path,
+                function_name.as_deref(),
+            )
+        }
+        CompletionCondition::CommandMarkerAcquired => command_marker_contract_met(local_evidence),
+        CompletionCondition::ExpectedFailureEvidenced => {
+            // SURGICAL PATCH 2: explicit Command provenance.
+            let cmd_fail = own_evidence.lines().any(|l| {
+                l.trim_start().starts_with("[ACTION FAILED]")
+                    && (l.contains("Command execution error")
+                        || l.contains("Command execution completed with status:"))
+            });
+            cmd_fail && crate::orchestrator_v2::verifier::expected_failure_evidenced(own_evidence)
+        }
+        CompletionCondition::LineageEvidenceAcquired => verify_lineage_provenance(local_evidence),
+        CompletionCondition::HaltDelivered => {
+            own_evidence
+                .lines()
+                .any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::HALT))
+                && crate::halt_gate::halt_range_gate(own_evidence).is_none()
+        }
+        CompletionCondition::ReadFunctionMarkerAcquired { path, function_name } => {
+            crate::evidence_markers::read_function_marker_satisfies(
+                local_evidence,
+                path,
+                function_name,
+            )
+        }
+        CompletionCondition::CommandExecutionVerified { command } => {
+            crate::cmd_match::command_condition_met(command, own_evidence)
+        }
+        CompletionCondition::MathematicalExecutionVerified { command } => {
+            crate::cmd_match::command_condition_met(command, own_evidence)
+                || (crate::completion_engine::math_command_satisfied(own_evidence)
+                    && crate::evidence_paths::cmd_ok_has_zero_exit(own_evidence))
+        }
+        CompletionCondition::SourceCodeEvidenceRequired => {
+            source_code_evidence_present(own_evidence)
+        }
+        CompletionCondition::MinBeliefScore(min_score) => belief_score >= *min_score,
+    }
+}
+
 pub struct OutcomeVerifier;
 
 impl OutcomeVerifier {
@@ -51,243 +263,7 @@ impl OutcomeVerifier {
 
         // 2. Strictly verify that EVERY condition in the contract is met
         for cond in conditions {
-            let met = match cond {
-                CompletionCondition::ReadMarkerAcquired => own_evidence.lines().any(|l| {
-                    let t = l.trim_start();
-                    t.starts_with(crate::evidence_markers::tag::READ_OK)
-                        || t.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
-                }),
-                CompletionCondition::ReadPathAcquired { path } => {
-                    let expected = path.trim();
-                    let typed_sc =
-                        crate::evidence_adapter::assess_read_path_typed(local_evidence, expected)
-                            == nexus_evidence_requirements::assessment::Assessment::SC;
-                    typed_sc || crate::evidence_paths::read_path_satisfied(local_evidence, expected)
-                }
-                CompletionCondition::SearchMarkerAcquired => own_evidence.lines().any(|l| {
-                    l.trim_start().starts_with(crate::evidence_markers::tag::SEARCH_CODE_OK)
-                }),
-                CompletionCondition::SearchTermAcquired { term } => {
-                    // Term matching lives in evidence_markers::search_term_satisfied --
-                    // shared with orchestrator_v2/verifier.rs so the two
-                    // verifiers cannot diverge again.
-                    crate::evidence_markers::search_term_satisfied(local_evidence, term)
-                }
-                CompletionCondition::SearchCheckedAcquired { target } => {
-                    crate::evidence_markers::search_checked_satisfied(local_evidence, target)
-                }
-                CompletionCondition::SearchMemoryMarkerAcquired => own_evidence.lines().any(|l| {
-                    l.trim_start().starts_with(crate::evidence_markers::tag::SEARCH_MEMORY_OK)
-                }),
-                CompletionCondition::WriteMarkerAcquired => own_evidence
-                    .lines()
-                    .any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::WRITE_OK)),
-                CompletionCondition::WritePathAcquired { path } => {
-                    let expected = path.trim();
-                    // Two emission shapes exist in the executor:
-                    //   [WRITE_OK] <path>                                  (WriteFile)
-                    //   [WRITE_OK] Successfully synthesized and wrote report to <path>  (SynthesizeReport)
-                    // Accept both. The SynthesizeReport form is a full
-                    // sentence, not a bare path, so exact-equality against
-                    // the remainder of the line would reject a write that
-                    // physically succeeded.
-                    let write_ok_found =
-                        crate::evidence_markers::write_path_satisfied(local_evidence, expected);
-                    if !write_ok_found {
-                        false
-                    } else {
-                        // CONFORMANCE_GATE: a [WRITE_OK] is superseded when a
-                        // WRITE_CONFORMANCE_FAILED appears after it in the
-                        // evidence stream. Prevents DAG completion while the
-                        // artifact is still failing its verification (e.g.
-                        // pytest reports N failed after a write).
-                        //
-                        // Line-anchored scan: only lines that literally START
-                        // with the marker are counted, so forged markers inside
-                        // read bodies or conformance output are ignored. We do
-                        // NOT use strip_read_bodies_for_markers here because it
-                        // treats WRITE_CONFORMANCE_FAILED output as a body and
-                        // strips the subsequent [WRITE_OK] line.
-                        let (mut last_ok, mut last_fail) = (None, None);
-                        let mut offset = 0usize;
-                        for line in local_evidence.split('\n') {
-                            if line.starts_with(crate::evidence_markers::tag::WRITE_OK)
-                                || line.starts_with(crate::evidence_markers::tag::WRITE_NOOP)
-                                || line.starts_with(crate::evidence_markers::tag::DIFF_PATCH_OK)
-                                || line.starts_with(crate::evidence_markers::tag::REPLACE_LINES_OK)
-                                || line.starts_with(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
-                                || line.starts_with("[CONFORMANCE_PASSED]")
-                            {
-                                last_ok = Some(offset);
-                            } else if line
-                                .starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
-                                || line.starts_with(">> [WRITE CONFORMANCE]")
-                            {
-                                last_fail = Some(offset);
-                            }
-                            offset += line.len() + 1;
-                        }
-                        let stale = match (last_ok, last_fail) {
-                            (Some(ok), Some(fail)) => fail > ok,
-                            (None, Some(_)) => true,
-                            _ => false,
-                        };
-                        if stale {
-                            tracing::warn!(
-                                "[CONFORMANCE_GATE] {} superseded by WRITE_CONFORMANCE_FAILED; blocking completion",
-                                expected
-                            );
-                        }
-                        !stale
-                    }
-                }
-                CompletionCondition::PatchMarkerAcquired => {
-                    crate::evidence_markers::has_patch_satisfied_marker(&own_evidence)
-                }
-                CompletionCondition::PatchPathAcquired { kind, path, function_name } => {
-                    crate::evidence_markers::patch_path_satisfied(
-                        local_evidence,
-                        kind,
-                        path,
-                        function_name.as_deref(),
-                    )
-                }
-                CompletionCondition::CommandMarkerAcquired => {
-                    // A bare "[CMD_OK]" substring is not proof: mission text,
-                    // quoted source, and tool output can all contain the
-                    // literal marker (see the spoof warning in
-                    // orchestrator_v2's verifier.rs). Authorize only a real
-                    // execution record: a line-anchored [CMD_OK] whose record
-                    // carries a Status of exit status: 0 -- the format the
-                    // executor emits. The legacy short form
-                    // "[CMD_OK] Status: exit status: 0" parses through the
-                    // same path as the long
-                    // "[CMD_OK] Command: ...\nStatus: exit status: 0" form.
-                    // Delegates to the shared binder in evidence_paths. The
-                    // former 1-line-forward scan mishandled multi-line
-                    // commands and bracketed output.
-                    //
-                    // Two corrections layered on top of that scan:
-                    //
-                    // 1. Strip inherited evidence: everything before the last
-                    //    [DAG LINEAGE COMPLETE sha256:...] marker belongs to
-                    //    an ancestor node. A node that follows a command node
-                    //    must not be trivially complete from inherited
-                    //    [CMD_OK] blocks; the node's own command must run.
-                    //
-                    // 2. Reset on halt rejection: if [HALT_REJECTED] appears
-                    //    after the last own [CMD_OK], the node has already
-                    //    attempted a halt and been rejected at mission level.
-                    //    The contract is no longer satisfied until the node
-                    //    produces new command evidence. This is what stops
-                    //    the auto-halt from overriding a freshly-recovered
-                    //    ExecuteCommand action.
-                    let own = local_evidence
-                        .rfind("[DAG LINEAGE COMPLETE sha256:")
-                        .and_then(|i| {
-                            local_evidence[i..].find('\n').map(|j| &local_evidence[i + j + 1..])
-                        })
-                        .unwrap_or(local_evidence);
-                    let reject_after_ok = match (
-                        own.rfind("[HALT_REJECTED"),
-                        own.rfind(crate::evidence_markers::tag::CMD_OK),
-                    ) {
-                        (Some(r), Some(o)) if r > o => true,
-                        (Some(_), None) => true,
-                        _ => false,
-                    };
-                    !reject_after_ok
-                        && crate::evidence_paths::cmd_ok_binds_command(own)
-                        && has_non_noop_cmd_ok(own)
-                }
-                CompletionCondition::ExpectedFailureEvidenced => {
-                    // SURGICAL PATCH 2: explicit Command provenance.
-                    let cmd_fail = own_evidence.lines().any(|l| {
-                        l.trim_start().starts_with("[ACTION FAILED]")
-                            && (l.contains("Command execution error")
-                                || l.contains("Command execution completed with status:"))
-                    });
-                    cmd_fail
-                        && crate::orchestrator_v2::verifier::expected_failure_evidenced(
-                            &own_evidence,
-                        )
-                }
-                CompletionCondition::LineageEvidenceAcquired => {
-                    verify_lineage_provenance(local_evidence)
-                }
-                CompletionCondition::HaltDelivered => {
-                    own_evidence
-                        .lines()
-                        .any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::HALT))
-                        && crate::halt_gate::halt_range_gate(&own_evidence).is_none()
-                }
-                CompletionCondition::ReadFunctionMarkerAcquired { path, function_name } => {
-                    crate::evidence_markers::read_function_marker_satisfies(
-                        local_evidence,
-                        path,
-                        function_name,
-                    )
-                }
-                CompletionCondition::CommandExecutionVerified { command } => {
-                    crate::cmd_match::command_condition_met(command, &own_evidence)
-                }
-                CompletionCondition::MathematicalExecutionVerified { command } => {
-                    crate::cmd_match::command_condition_met(command, &own_evidence)
-                        || (crate::completion_engine::math_command_satisfied(&own_evidence)
-                            && crate::evidence_paths::cmd_ok_has_zero_exit(&own_evidence))
-                }
-                CompletionCondition::SourceCodeEvidenceRequired => {
-                    // Has at least one distinct source path actually been examined?
-                    //
-                    // Counts every evidence form that names a physical path:
-                    //
-                    //   [READ_OK] <path>
-                    //   [READ_CHUNK_OK] File: <path> | Lines N-M of T
-                    //   [SEARCH_CODE_OK] Path: <path> | Query: ...
-                    //
-                    // [READ_CHUNK_OK] must be counted: a file large enough to
-                    // require chunked reads (e.g. a 2300-line source file)
-                    // can only produce [READ_CHUNK_OK] markers, never a bare
-                    // [READ_OK]. Excluding it made this condition unreachable
-                    // for any single-file audit.
-                    //
-                    // Threshold is >= 1, not >= 2. Multi-file comparative
-                    // missions are already enforced by required_artifact_paths
-                    // and the mission-contract inference in completion_engine;
-                    // the >= 2 check only made single-file missions
-                    // unsatisfiable by construction. Confirmed root cause of
-                    // the 1-node audit abort: 15 chunks of one file counted
-                    // as 1 path, recon_ready stayed false, write_phase_ready
-                    // stayed false for all 60 turns.
-                    let mut seen_paths = std::collections::HashSet::new();
-                    for l in own_evidence.lines() {
-                        if let Some(path) = l.strip_prefix(crate::evidence_markers::tag::READ_OK) {
-                            let path = path.trim();
-                            if !path.is_empty() {
-                                seen_paths.insert(path.to_string());
-                            }
-                        } else if let Some(rest) = l.strip_prefix("[READ_CHUNK_OK] File: ") {
-                            if let Some(path) = rest.split(" | ").next() {
-                                let path = path.trim();
-                                if !path.is_empty() {
-                                    seen_paths.insert(path.to_string());
-                                }
-                            }
-                        } else if let Some(rest) = l.strip_prefix("[SEARCH_CODE_OK] Path: ") {
-                            if let Some(path) = rest.split(" | ").next() {
-                                let path = path.trim();
-                                if !path.is_empty() {
-                                    seen_paths.insert(path.to_string());
-                                }
-                            }
-                        }
-                    }
-                    !seen_paths.is_empty()
-                }
-                CompletionCondition::MinBeliefScore(min_score) => belief_score >= *min_score,
-            };
-
-            if !met {
+            if !contract_condition_met(cond, local_evidence, &own_evidence, belief_score) {
                 return Err(format!("Contract condition {:?} not met in evidence.", cond));
             }
         }

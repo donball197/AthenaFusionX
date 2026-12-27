@@ -57,11 +57,9 @@ pub fn action_matches_strategy(strategy: &str, action: &AgentAction) -> bool {
     if matches!(action, AgentAction::Halt { .. }) {
         return true;
     }
-
     if strategy == "halt" {
         return matches!(action, AgentAction::Halt { .. });
     }
-
     if strategy.starts_with("halt:") {
         return matches!(
             action,
@@ -72,7 +70,6 @@ pub fn action_matches_strategy(strategy: &str, action: &AgentAction) -> bool {
                 | AgentAction::SearchMemory { .. }
         );
     }
-
     if let Some(expected_path) = strategy.strip_prefix("read_file:") {
         let expected_path = expected_path.trim();
         return matches!(
@@ -83,154 +80,132 @@ pub fn action_matches_strategy(strategy: &str, action: &AgentAction) -> bool {
             AgentAction::ReadFileChunk { path, .. } if same_path(path, expected_path)
         );
     }
-
     if let Some(rest) = strategy.strip_prefix("read_function:") {
         let mut parts = rest.splitn(2, ':');
         let expected_path = parts.next().unwrap_or("").trim();
         let expected_function = parts.next().unwrap_or("").trim();
-
         return matches!(
             action,
-            AgentAction::ReadFunction {
-                path,
-                function_name,
-                ..
-            } if same_path(path, expected_path)
-                && function_name.trim() == expected_function
+            AgentAction::ReadFunction { path, function_name, .. }
+                if same_path(path, expected_path) && function_name.trim() == expected_function
         );
     }
-
     if let Some(expected_path) = strategy.strip_prefix("read_file_chunk:") {
         return matches!(
             action,
-            AgentAction::ReadFileChunk { path, .. }
-                if same_path(path, expected_path)
+            AgentAction::ReadFileChunk { path, .. } if same_path(path, expected_path)
         );
     }
-
     if let Some(rest) = strategy.strip_prefix("search_code:") {
-        let mut parts = rest.splitn(2, ':');
-        let first = parts.next().unwrap_or("").trim();
-        let second = parts.next().map(|s| s.trim());
-
-        return match second {
-            Some(expected_query) => {
-                let expected_path = first;
-                let expected_path_norm = expected_path.trim_end_matches('/');
-                let prefix = format!("{}/", expected_path_norm);
-
-                let actual_q = if let AgentAction::SearchCode { query, .. } = action {
-                    query.trim().to_lowercase()
-                } else {
-                    String::new()
-                };
-                let expected_q = expected_query.trim().to_lowercase();
-                let min_len = actual_q.len().min(expected_q.len());
-                let query_matches = actual_q == expected_q
-                    || (min_len >= 4
-                        && (actual_q.contains(&expected_q) || expected_q.contains(&actual_q)));
-
-                let path_ok = |p: &str| -> bool {
-                    let pt = p.trim();
-                    (expected_path_norm == "."
-                        && (pt == "."
-                            || same_path(pt, ".")
-                            || (!pt.split('/').any(|c| c == "..")
-                                && (!pt.starts_with('/')
-                                    || std::env::current_dir().is_ok_and(|cwd| {
-                                        let c = cwd.to_string_lossy();
-                                        let c = c.trim_end_matches('/');
-                                        pt == c || pt.starts_with(&format!("{}/", c))
-                                    })))))
-                        || pt == expected_path
-                        || (!expected_path_norm.is_empty()
-                            && pt.trim_end_matches('/') == expected_path_norm)
-                        || (pt.starts_with(&prefix) && !pt.contains(".."))
-                        || pt.ends_with(&format!("/{}", expected_path_norm))
-                        || (pt.contains(&format!("/{}/", expected_path_norm)) && !pt.contains(".."))
-                };
-
-                match action {
-                    AgentAction::SearchCode { path, .. } => path_ok(path) && query_matches,
-                    AgentAction::ReadFileChunk { path, .. } => path_ok(path),
-                    AgentAction::ReadFile { path, .. } => path_ok(path),
-                    AgentAction::ExecuteCommand { command, .. } => {
-                        let cmd = command.trim();
-                        let is_inspection_cmd = ["ls ", "ls -", "stat ", "test ", "file ", "find "]
-                            .iter()
-                            .any(|verb| cmd.starts_with(verb));
-                        let expected_query_lower = expected_query.trim().to_lowercase();
-                        let query_stem = expected_query_lower.trim_end_matches('/');
-                        let path_stem = expected_path.trim().trim_end_matches('/');
-                        is_inspection_cmd
-                            && (cmd.contains(expected_path)
-                                || (!path_stem.is_empty() && cmd.contains(path_stem))
-                                || cmd.to_lowercase().contains(&expected_query_lower)
-                                || (!query_stem.is_empty()
-                                    && cmd.to_lowercase().contains(query_stem)))
-                    }
-                    _ => false,
-                }
-            }
-            None => {
-                let expected_query = first;
-                matches!(
-                    action,
-                    AgentAction::SearchCode { query, .. } if query.trim() == expected_query
-                )
-            }
-        };
+        return action_matches_search_code(rest, action);
     }
-
     if strategy.strip_prefix("search_memory:").is_some() {
         return matches!(action, AgentAction::SearchMemory { .. });
     }
-
     if strategy == "execute_command" {
         return matches!(
             action,
-            AgentAction::ExecuteCommand { command, .. }
-                if !command.trim().is_empty()
+            AgentAction::ExecuteCommand { command, .. } if !command.trim().is_empty()
         );
     }
-
     if let Some(expected_command) = strategy.strip_prefix("execute_command:") {
         let expected = crate::cmd_match::normalize_cmd(expected_command);
         return matches!(
             action,
             AgentAction::ExecuteCommand { command, .. }
-                if expected.is_empty()
-                    || crate::cmd_match::normalize_cmd(command)
-                        == expected
+                if expected.is_empty() || crate::cmd_match::normalize_cmd(command) == expected
         );
     }
+    if let Some(matched) = action_matches_mutation_strategy(strategy, action) {
+        return matched;
+    }
 
+    true
+}
+
+fn action_matches_search_code(rest: &str, action: &AgentAction) -> bool {
+    let mut parts = rest.splitn(2, ':');
+    let first = parts.next().unwrap_or("").trim();
+    let Some(expected_query) = parts.next().map(|s| s.trim()) else {
+        return matches!(action, AgentAction::SearchCode { query, .. } if query.trim() == first);
+    };
+
+    let expected_path = first;
+    let expected_path_norm = expected_path.trim_end_matches('/');
+    let prefix = format!("{}/", expected_path_norm);
+    let actual_q = if let AgentAction::SearchCode { query, .. } = action {
+        query.trim().to_lowercase()
+    } else {
+        String::new()
+    };
+    let expected_q = expected_query.trim().to_lowercase();
+    let min_len = actual_q.len().min(expected_q.len());
+    let query_matches = actual_q == expected_q
+        || (min_len >= 4 && (actual_q.contains(&expected_q) || expected_q.contains(&actual_q)));
+
+    let path_ok = |p: &str| -> bool {
+        let pt = p.trim();
+        (expected_path_norm == "."
+            && (pt == "."
+                || same_path(pt, ".")
+                || (!pt.split('/').any(|c| c == "..")
+                    && (!pt.starts_with('/')
+                        || std::env::current_dir().is_ok_and(|cwd| {
+                            let c = cwd.to_string_lossy();
+                            let c = c.trim_end_matches('/');
+                            pt == c || pt.starts_with(&format!("{}/", c))
+                        })))))
+            || pt == expected_path
+            || (!expected_path_norm.is_empty() && pt.trim_end_matches('/') == expected_path_norm)
+            || (pt.starts_with(&prefix) && !pt.contains(".."))
+            || pt.ends_with(&format!("/{}", expected_path_norm))
+            || (pt.contains(&format!("/{}/", expected_path_norm)) && !pt.contains(".."))
+    };
+
+    match action {
+        AgentAction::SearchCode { path, .. } => path_ok(path) && query_matches,
+        AgentAction::ReadFileChunk { path, .. } | AgentAction::ReadFile { path, .. } => {
+            path_ok(path)
+        }
+        AgentAction::ExecuteCommand { command, .. } => {
+            let cmd = command.trim();
+            let is_inspection_cmd = ["ls ", "ls -", "stat ", "test ", "file ", "find "]
+                .iter()
+                .any(|verb| cmd.starts_with(verb));
+            let expected_query_lower = expected_query.trim().to_lowercase();
+            let query_stem = expected_query_lower.trim_end_matches('/');
+            let path_stem = expected_path.trim().trim_end_matches('/');
+            is_inspection_cmd
+                && (cmd.contains(expected_path)
+                    || (!path_stem.is_empty() && cmd.contains(path_stem))
+                    || cmd.to_lowercase().contains(&expected_query_lower)
+                    || (!query_stem.is_empty() && cmd.to_lowercase().contains(query_stem)))
+        }
+        _ => false,
+    }
+}
+
+fn action_matches_mutation_strategy(strategy: &str, action: &AgentAction) -> Option<bool> {
     if let Some(expected_path) = strategy.strip_prefix("write_file:") {
-        return matches!(
+        return Some(matches!(
             action,
-            AgentAction::WriteFile { path, .. }
-                if same_path(path, expected_path)
-        );
+            AgentAction::WriteFile { path, .. } if same_path(path, expected_path)
+        ));
     }
-
     if let Some(expected_path) = strategy.strip_prefix("replace_lines:") {
-        return matches!(
+        return Some(matches!(
             action,
-            AgentAction::ReplaceLines { path, .. }
-                if same_path(path, expected_path)
-        );
+            AgentAction::ReplaceLines { path, .. } if same_path(path, expected_path)
+        ));
     }
-
     if let Some(expected_path) = strategy.strip_prefix("diff_patch:") {
-        return matches!(
+        return Some(matches!(
             action,
-            AgentAction::DiffPatch { path, .. }
-                if same_path(path, expected_path)
-        );
+            AgentAction::DiffPatch { path, .. } if same_path(path, expected_path)
+        ));
     }
-
     if let Some(expected_path) = strategy.strip_prefix("edit_or_write:") {
-        return match action {
+        return Some(match action {
             AgentAction::DiffPatch { path, .. }
             | AgentAction::ReplaceLines { path, .. }
             | AgentAction::WriteFile { path, .. } => same_path(path, expected_path),
@@ -238,11 +213,10 @@ pub fn action_matches_strategy(strategy: &str, action: &AgentAction) -> bool {
                 same_path(path, expected_path) && !function_name.trim().is_empty()
             }
             _ => false,
-        };
+        });
     }
-
     if let Some(expected_path) = strategy.strip_prefix("surgical_edit:") {
-        return match action {
+        return Some(match action {
             AgentAction::DiffPatch { path, .. } | AgentAction::ReplaceLines { path, .. } => {
                 same_path(path, expected_path)
             }
@@ -250,11 +224,10 @@ pub fn action_matches_strategy(strategy: &str, action: &AgentAction) -> bool {
                 same_path(path, expected_path) && !function_name.trim().is_empty()
             }
             _ => false,
-        };
+        });
     }
-
     if let Some(expected_path) = strategy.strip_prefix("surgical_edit_or_inspect:") {
-        return match action {
+        return Some(match action {
             AgentAction::DiffPatch { path, .. } | AgentAction::ReplaceLines { path, .. } => {
                 same_path(path, expected_path)
             }
@@ -265,37 +238,30 @@ pub fn action_matches_strategy(strategy: &str, action: &AgentAction) -> bool {
             | AgentAction::ReadFileChunk { .. }
             | AgentAction::SearchCode { .. } => true,
             _ => false,
-        };
+        });
     }
-
     if let Some(rest) = strategy.strip_prefix("patch_function:") {
         let mut parts = rest.splitn(2, ':');
         let expected_path = parts.next().unwrap_or("").trim();
         let expected_function = parts.next().unwrap_or("").trim();
-
-        return matches!(
+        return Some(matches!(
             action,
-            AgentAction::PatchFunction {
-                path,
-                function_name,
-                ..
-            } if same_path(path, expected_path)
-                && !function_name.trim().is_empty()
-                && (expected_function.is_empty()
-                    || function_name.trim() == expected_function
-                    || !function_name.trim().starts_with("test_"))
-        );
+            AgentAction::PatchFunction { path, function_name, .. }
+                if same_path(path, expected_path)
+                    && !function_name.trim().is_empty()
+                    && (expected_function.is_empty()
+                        || function_name.trim() == expected_function
+                        || !function_name.trim().starts_with("test_"))
+        ));
     }
-
     if let Some(expected_path) = strategy.strip_prefix("synthesize_report:") {
-        return matches!(
+        return Some(matches!(
             action,
             AgentAction::SynthesizeReport { output_path, .. }
                 if output_path.trim() == expected_path.trim()
-        );
+        ));
     }
-
-    true
+    None
 }
 
 /// Return true if `action_path` is still a mandatory unread target.

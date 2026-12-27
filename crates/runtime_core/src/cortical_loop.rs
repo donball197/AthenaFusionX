@@ -437,27 +437,21 @@ fn inherit_physical_evidence(evidence: &str) -> (String, InheritStats) {
     (result, stats)
 }
 
-pub(crate) fn filter_claim_bound_lineage(
-    inherited: &str,
-    mission: &str,
+#[derive(Clone, Copy)]
+struct LineageConsumerFlags {
+    has_write_deliverable: bool,
+    write_or_patch_consumer: bool,
+    pure_synthesis_node: bool,
+    report_synthesis_node: bool,
+}
+
+fn extract_claimed_targets(
+    local_mission: &str,
     conditions: &[crate::completion_engine::CompletionCondition],
-) -> (String, usize, usize) {
+) -> (Vec<String>, Vec<String>) {
     use crate::completion_engine::CompletionCondition as CC;
-
-    if inherited.trim().is_empty() {
-        return (String::new(), 0, 0);
-    }
-
-    // Scope strictly to the node-local portion (before ROOT DIRECTIVE CONTEXT / LINEAGE CONTEXT).
-    let local_mission = mission
-        .find("\nROOT DIRECTIVE CONTEXT:")
-        .or_else(|| mission.find("\nLINEAGE CONTEXT:"))
-        .map(|i| &mission[..i])
-        .unwrap_or(mission);
-    let local_lower = local_mission.to_ascii_lowercase();
-
-    let mut claimed_paths: Vec<String> = Vec::new();
-    let mut claimed_cmds: Vec<String> = Vec::new();
+    let mut claimed_paths = Vec::new();
+    let mut claimed_cmds = Vec::new();
     for cond in conditions {
         match cond {
             CC::ReadPathAcquired { path }
@@ -477,8 +471,6 @@ pub(crate) fn filter_claim_bound_lineage(
             _ => {}
         }
     }
-
-    // Mine path-like tokens from the node-local objective for INHERIT_ONLY / prose nodes.
     for tok in local_mission.split_whitespace() {
         let cleaned =
             tok.trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | ',' | '.' | ';' | ':'));
@@ -486,9 +478,11 @@ pub(crate) fn filter_claim_bound_lineage(
             claimed_paths.push(cleaned.to_string());
         }
     }
+    (claimed_paths, claimed_cmds)
+}
 
+fn split_lineage_blocks(inherited: &str) -> Vec<Vec<&str>> {
     use crate::evidence_markers::LINEAGE_KEEP_TAGS as HEADERS;
-
     let mut blocks: Vec<Vec<&str>> = Vec::new();
     let mut cur: Option<Vec<&str>> = None;
     for line in inherited.lines() {
@@ -505,6 +499,114 @@ pub(crate) fn filter_claim_bound_lineage(
     if let Some(b) = cur.take() {
         blocks.push(b);
     }
+    blocks
+}
+
+fn lineage_block_overlaps(
+    header: &str,
+    local_lower: &str,
+    claimed_paths: &[String],
+    claimed_cmds: &[String],
+    flags: LineageConsumerFlags,
+) -> bool {
+    let h = header.trim_start();
+    if let Some(rest) = h.strip_prefix(crate::evidence_markers::tag::CMD_OK) {
+        let cmd = rest.trim().strip_prefix("Command:").unwrap_or(rest).trim();
+        let stripped_cd = crate::cmd_match::strip_workspace_cd_prefix(cmd);
+        let norm = crate::cmd_match::normalize_cmd(stripped_cd);
+        if norm.is_empty() {
+            return false;
+        }
+        if claimed_cmds.iter().any(|c| *c == norm || c.contains(&norm) || norm.contains(c)) {
+            return true;
+        }
+        let first_tok = norm.split_whitespace().next().unwrap_or("");
+        if !first_tok.is_empty() && local_lower.contains(first_tok) {
+            return true;
+        }
+        return flags.pure_synthesis_node
+            || (flags.has_write_deliverable && claimed_cmds.is_empty());
+    }
+    if let Some(rest) = h.strip_prefix(crate::evidence_markers::tag::SEARCH_CODE_OK) {
+        if flags.pure_synthesis_node {
+            return true;
+        }
+        let search_path = rest
+            .split("| Query:")
+            .next()
+            .and_then(|p| p.trim().strip_prefix("Path:"))
+            .map(str::trim)
+            .unwrap_or("");
+        if search_path.is_empty() {
+            return false;
+        }
+        return claimed_paths.iter().any(|cp| {
+            crate::evidence_paths::paths_equivalent(search_path, cp)
+                || crate::evidence_paths::normalize_path(search_path)
+                    == crate::evidence_paths::normalize_path(cp)
+        }) || local_lower.contains(&search_path.to_ascii_lowercase());
+    }
+
+    let block_path = if let Some(p) = crate::evidence_markers::parse_read_path(h) {
+        p
+    } else if let Some(p) = crate::evidence_markers::parse_write_ok_path(h) {
+        p
+    } else if let Some(r) = h.strip_prefix(crate::evidence_markers::tag::WRITE_NOOP) {
+        r.trim()
+            .strip_suffix("-- content identical to existing file")
+            .map(str::trim_end)
+            .unwrap_or(r.trim())
+    } else {
+        h.split(']')
+            .nth(1)
+            .unwrap_or("")
+            .split_whitespace()
+            .find(|t| t.contains('/') || t.contains('.'))
+            .unwrap_or("")
+    };
+
+    if block_path.is_empty() {
+        return false;
+    }
+    let basename_matches = std::path::Path::new(block_path)
+        .file_name()
+        .and_then(|f| f.to_str())
+        .map(|fname| {
+            let fname_lower = fname.to_ascii_lowercase();
+            claimed_paths.iter().any(|cp| !cp.contains('/') && cp.eq_ignore_ascii_case(fname))
+                || local_lower.contains(&fname_lower)
+        })
+        .unwrap_or(false);
+    let is_read_evidence =
+        crate::evidence_markers::starts_with_any(h, &crate::evidence_markers::READ_TAGS);
+    claimed_paths.iter().any(|cp| {
+        crate::evidence_paths::paths_equivalent(block_path, cp)
+            || crate::evidence_paths::normalize_path(block_path)
+                == crate::evidence_paths::normalize_path(cp)
+    }) || local_lower.contains(&block_path.to_ascii_lowercase())
+        || basename_matches
+        || ((flags.report_synthesis_node || flags.write_or_patch_consumer) && is_read_evidence)
+}
+
+pub(crate) fn filter_claim_bound_lineage(
+    inherited: &str,
+    mission: &str,
+    conditions: &[crate::completion_engine::CompletionCondition],
+) -> (String, usize, usize) {
+    use crate::completion_engine::CompletionCondition as CC;
+    if inherited.trim().is_empty() {
+        return (String::new(), 0, 0);
+    }
+
+    let local_mission = mission
+        .find("\nROOT DIRECTIVE CONTEXT:")
+        .or_else(|| mission.find("\nLINEAGE CONTEXT:"))
+        .map(|i| &mission[..i])
+        .unwrap_or(mission);
+    let local_lower = local_mission.to_ascii_lowercase();
+
+    let (claimed_paths, claimed_cmds) = extract_claimed_targets(local_mission, conditions);
+    let blocks = split_lineage_blocks(inherited);
 
     let has_write_deliverable = conditions
         .iter()
@@ -512,7 +614,6 @@ pub(crate) fn filter_claim_bound_lineage(
     let has_patch_deliverable = conditions
         .iter()
         .any(|c| matches!(c, CC::PatchPathAcquired { .. } | CC::PatchMarkerAcquired));
-    let write_or_patch_consumer = has_write_deliverable || has_patch_deliverable;
     let pure_synthesis_node = has_write_deliverable
         && !conditions.iter().any(|c| {
             matches!(
@@ -525,96 +626,22 @@ pub(crate) fn filter_claim_bound_lineage(
                     | CC::SearchCheckedAcquired { .. }
             )
         });
-    let report_synthesis_node = has_write_deliverable
-        && (pure_synthesis_node
-            || local_lower.contains("synthesize")
-            || local_lower.contains("audit")
-            || local_lower.contains("report"));
-
-    let block_overlaps = |header: &str| -> bool {
-        let h = header.trim_start();
-        if let Some(rest) = h.strip_prefix(crate::evidence_markers::tag::CMD_OK) {
-            let cmd = rest.trim().strip_prefix("Command:").unwrap_or(rest).trim();
-            let stripped_cd = crate::cmd_match::strip_workspace_cd_prefix(cmd);
-            let norm = crate::cmd_match::normalize_cmd(stripped_cd);
-            if norm.is_empty() {
-                return false;
-            }
-            if claimed_cmds.iter().any(|c| *c == norm || c.contains(&norm) || norm.contains(c)) {
-                return true;
-            }
-            let first_tok = norm.split_whitespace().next().unwrap_or("");
-            if !first_tok.is_empty() && local_lower.contains(first_tok) {
-                return true;
-            }
-            return pure_synthesis_node || (has_write_deliverable && claimed_cmds.is_empty());
-        }
-        if let Some(rest) = h.strip_prefix(crate::evidence_markers::tag::SEARCH_CODE_OK) {
-            if pure_synthesis_node {
-                return true;
-            }
-            let search_path = rest
-                .split("| Query:")
-                .next()
-                .and_then(|p| p.trim().strip_prefix("Path:"))
-                .map(str::trim)
-                .unwrap_or("");
-            if search_path.is_empty() {
-                return false;
-            }
-            return claimed_paths.iter().any(|cp| {
-                crate::evidence_paths::paths_equivalent(search_path, cp)
-                    || crate::evidence_paths::normalize_path(search_path)
-                        == crate::evidence_paths::normalize_path(cp)
-            }) || local_lower.contains(&search_path.to_ascii_lowercase());
-        }
-
-        let block_path = if let Some(p) = crate::evidence_markers::parse_read_path(h) {
-            p
-        } else if let Some(p) = crate::evidence_markers::parse_write_ok_path(h) {
-            p
-        } else if let Some(r) = h.strip_prefix(crate::evidence_markers::tag::WRITE_NOOP) {
-            r.trim()
-                .strip_suffix("-- content identical to existing file")
-                .map(str::trim_end)
-                .unwrap_or(r.trim())
-        } else {
-            h.split(']')
-                .nth(1)
-                .unwrap_or("")
-                .split_whitespace()
-                .find(|t| t.contains('/') || t.contains('.'))
-                .unwrap_or("")
-        };
-
-        if block_path.is_empty() {
-            return false;
-        }
-        let basename_matches = std::path::Path::new(block_path)
-            .file_name()
-            .and_then(|f| f.to_str())
-            .map(|fname| {
-                let fname_lower = fname.to_ascii_lowercase();
-                claimed_paths.iter().any(|cp| !cp.contains('/') && cp.eq_ignore_ascii_case(fname))
-                    || local_lower.contains(&fname_lower)
-            })
-            .unwrap_or(false);
-        let is_read_evidence =
-            crate::evidence_markers::starts_with_any(h, &crate::evidence_markers::READ_TAGS);
-        claimed_paths.iter().any(|cp| {
-            crate::evidence_paths::paths_equivalent(block_path, cp)
-                || crate::evidence_paths::normalize_path(block_path)
-                    == crate::evidence_paths::normalize_path(cp)
-        }) || local_lower.contains(&block_path.to_ascii_lowercase())
-            || basename_matches
-            || ((report_synthesis_node || write_or_patch_consumer) && is_read_evidence)
+    let flags = LineageConsumerFlags {
+        has_write_deliverable,
+        write_or_patch_consumer: has_write_deliverable || has_patch_deliverable,
+        pure_synthesis_node,
+        report_synthesis_node: has_write_deliverable
+            && (pure_synthesis_node
+                || local_lower.contains("synthesize")
+                || local_lower.contains("audit")
+                || local_lower.contains("report")),
     };
 
     let mut out = String::new();
     let mut kept = 0usize;
     let mut pruned = 0usize;
     for b in blocks {
-        if block_overlaps(b[0]) {
+        if lineage_block_overlaps(b[0], &local_lower, &claimed_paths, &claimed_cmds, flags) {
             kept += 1;
             for line in b {
                 out.push_str(line);
@@ -862,19 +889,22 @@ STDOUT:
 
 /// True only if the latest read of `path` has no mutation of `path` after it.
 fn read_is_fresh(evidence: &str, path: &str) -> bool {
-    let marker = format!("[READ_OK] {}", path);
-    let Some(pos) = evidence.rfind(&marker) else { return false };
-    let tail =
-        crate::cortical::util::strip_read_bodies_for_markers(&evidence[pos + marker.len()..]);
-    const MUT: [&str; 5] = [
-        "[WRITE_OK]",
-        "[DIFF_PATCH_OK]",
-        "[REPLACE_LINES_OK]",
-        "[PATCH_FUNCTION_OK]",
-        "[ATOMIC_PATCH_OK]",
-    ];
-    !tail
-        .lines()
-        .map(str::trim_start)
-        .any(|l| MUT.iter().any(|m| l.starts_with(m)) && l.contains(path))
+    let mut latest_read_end = None;
+    let mut pos = 0usize;
+    for line in evidence.split_inclusive('\n') {
+        if let Some(read_path) = crate::evidence_markers::parse_read_path(line.trim_start()) {
+            if crate::evidence_paths::paths_equivalent(read_path, path) {
+                latest_read_end = Some(pos + line.len());
+            }
+        }
+        pos += line.len();
+    }
+    let Some(end) = latest_read_end else { return false };
+    let tail = crate::cortical::util::strip_read_bodies_for_markers(&evidence[end..]);
+    !tail.lines().map(str::trim_start).any(|l| {
+        crate::evidence_markers::starts_with_any(l, &crate::evidence_markers::MUTATION_TAGS)
+            && crate::evidence_markers::parse_write_ok_path(l)
+                .map(|mp| crate::evidence_paths::paths_equivalent(mp, path))
+                .unwrap_or_else(|| l.contains(path))
+    })
 }

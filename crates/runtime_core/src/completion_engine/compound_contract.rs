@@ -4,30 +4,24 @@ use super::{
     CompletionCondition, MissionScopes, SubgoalContract,
 };
 
-/// Compound-intent contract: detects every material intent (read, search,
-/// write, patch, analysis) independently and assembles an AND contract.
-/// Runs only after every early-return branch has declined.
-pub(super) fn build_compound_contract(
-    node_id: &str,
-    objective: &str,
-    scopes: &MissionScopes<'_>,
-    classify_text: &str,
-    read_only: bool,
-) -> SubgoalContract {
-    let mut conditions = Vec::new();
-    let mut is_mutation_task = false;
+struct CompoundIntents {
+    has_patch: bool,
+    has_write: bool,
+    has_read_intent: bool,
+    has_search_memory_intent: bool,
+    has_search_intent: bool,
+    has_analysis_intent: bool,
+}
 
-    // Detect every material intent independently.
-    //
-    // A compound objective such as:
-    //   read X, search Y, analyze findings, write Z
-    //
-    // must produce an AND contract:
-    //   READ + SEARCH + WRITE + evidence threshold
-    //
-    // Previously the write/mutation branch was mutually exclusive with
-    // reconnaissance, causing WRITE_OK to masquerade as full completion.
+struct CompoundCriteria {
+    read_targets: Vec<String>,
+    write_targets: Vec<String>,
+    search_code_terms: Vec<String>,
+    search_checked_targets: Vec<String>,
+    search_memory_terms: Vec<String>,
+}
 
+fn classify_compound_intents(classify_text: &str) -> CompoundIntents {
     let has_targeted = classify_text.contains("targeted edit")
         || classify_text.contains("surgical edit")
         || classify_text.contains("minimal edit")
@@ -69,48 +63,52 @@ pub(super) fn build_compound_contract(
         ],
     );
 
-    // EXPLICIT NATIVE TOOL CONTRACT:
-    // SearchMemory is authoritative when explicitly requested. Do not
-    // reinterpret the directive as filesystem search, source analysis,
-    // command execution, or a generic belief-threshold task.
-    // SearchMemory is authoritative when explicitly requested -- BUT
-    // when the mission ALSO names path-bound criteria (READ_OK:,
-    // WRITE_OK:), do not discard them. Fall through so the intent
-    // block below preserves every declared criterion.
-    let has_explicit_path_bound = scopes.criteria.contains("READ_OK:")
-        || scopes.criteria.contains("WRITE_OK:")
-        || scopes.criteria.contains("SEARCH_CODE_OK:")
-        || scopes.criteria.contains("SEARCH_CHECKED_OK:")
-        || scopes.criteria.contains("SEARCH_MEMORY_OK:")
-        || scopes.criteria.contains("PATCH_FUNCTION_OK:")
-        || scopes.criteria.contains("READ_FUNCTION_OK:");
-    if has_search_memory_intent && !has_explicit_path_bound {
-        return SubgoalContract {
-            node_id: node_id.to_string(),
-            objective: objective.to_string(),
-            conditions: vec![CompletionCondition::SearchMemoryMarkerAcquired],
-            is_mutation_task: false,
-            read_only,
-            required_artifact_paths: Vec::new(),
-        };
+    CompoundIntents {
+        has_patch,
+        has_write,
+        has_read_intent,
+        has_search_memory_intent,
+        has_search_intent,
+        has_analysis_intent,
     }
+}
 
-    // Detect explicit path-bound criteria. When present, they are
-    // authoritative for their respective category: emit one typed
-    // condition per named target instead of the path-blind default.
-    // Every OTHER declared criterion is preserved.
-    let read_targets = extract_all_named_targets(scopes.criteria, "READ_OK:");
-    let write_targets = extract_all_named_targets(scopes.criteria, "WRITE_OK:");
-    let search_code_terms = extract_all_named_targets(scopes.criteria, "SEARCH_CODE_OK:");
-    let search_checked_targets = extract_all_named_targets(scopes.criteria, "SEARCH_CHECKED_OK:");
-    let search_memory_terms = extract_all_named_targets(scopes.criteria, "SEARCH_MEMORY_OK:");
-    let has_path_bound_reads = !read_targets.is_empty();
-    let has_path_bound_writes = !write_targets.is_empty();
-    let has_search_code_marker = !search_code_terms.is_empty();
-    let has_search_checked_marker = !search_checked_targets.is_empty();
-    let has_search_memory_marker = !search_memory_terms.is_empty();
+fn has_explicit_path_bound_criteria(criteria: &str) -> bool {
+    criteria.contains("READ_OK:")
+        || criteria.contains("WRITE_OK:")
+        || criteria.contains("SEARCH_CODE_OK:")
+        || criteria.contains("SEARCH_CHECKED_OK:")
+        || criteria.contains("SEARCH_MEMORY_OK:")
+        || criteria.contains("PATCH_FUNCTION_OK:")
+        || criteria.contains("READ_FUNCTION_OK:")
+}
 
-    if has_patch && !read_only {
+fn extract_compound_criteria(criteria: &str) -> CompoundCriteria {
+    CompoundCriteria {
+        read_targets: extract_all_named_targets(criteria, "READ_OK:"),
+        write_targets: extract_all_named_targets(criteria, "WRITE_OK:"),
+        search_code_terms: extract_all_named_targets(criteria, "SEARCH_CODE_OK:"),
+        search_checked_targets: extract_all_named_targets(criteria, "SEARCH_CHECKED_OK:"),
+        search_memory_terms: extract_all_named_targets(criteria, "SEARCH_MEMORY_OK:"),
+    }
+}
+
+fn assemble_compound_conditions(
+    objective: &str,
+    read_only: bool,
+    intents: &CompoundIntents,
+    criteria: &CompoundCriteria,
+) -> (Vec<CompletionCondition>, bool) {
+    let mut conditions = Vec::new();
+    let mut is_mutation_task = false;
+
+    let has_path_bound_reads = !criteria.read_targets.is_empty();
+    let has_path_bound_writes = !criteria.write_targets.is_empty();
+    let has_search_code_marker = !criteria.search_code_terms.is_empty();
+    let has_search_checked_marker = !criteria.search_checked_targets.is_empty();
+    let has_search_memory_marker = !criteria.search_memory_terms.is_empty();
+
+    if intents.has_patch && !read_only {
         is_mutation_task = true;
         conditions.push(CompletionCondition::PatchMarkerAcquired);
     }
@@ -118,13 +116,12 @@ pub(super) fn build_compound_contract(
     // FOREVER FIX: report writes (non-.rs) must not set is_mutation_task.
     // That flag arms the POST-READ MUTATION PIVOT; only real source
     // mutation may set it.
-    if (has_write || has_path_bound_writes) && !read_only {
-        let any_source_write = write_targets.iter().any(|p| p.trim().ends_with(".rs"));
-        if any_source_write {
+    if (intents.has_write || has_path_bound_writes) && !read_only {
+        if criteria.write_targets.iter().any(|p| p.trim().ends_with(".rs")) {
             is_mutation_task = true;
         }
         if has_path_bound_writes {
-            for path in &write_targets {
+            for path in &criteria.write_targets {
                 conditions.push(CompletionCondition::WritePathAcquired { path: path.clone() });
             }
         } else {
@@ -137,51 +134,40 @@ pub(super) fn build_compound_contract(
         && !has_path_bound_reads
         && !has_search_code_marker
         && !has_search_checked_marker
-        && !has_patch
-        && !has_write
+        && !intents.has_patch
+        && !intents.has_write
         && !objective.contains("READ_FUNCTION_OK:");
 
     if has_path_bound_reads {
-        for path in &read_targets {
+        for path in &criteria.read_targets {
             conditions.push(CompletionCondition::ReadPathAcquired { path: path.clone() });
         }
-    } else if has_read_intent && !has_search_code_marker && !structural_search_contract {
+    } else if intents.has_read_intent && !has_search_code_marker && !structural_search_contract {
         conditions.push(CompletionCondition::ReadMarkerAcquired);
     }
 
     if structural_search_contract {
         let path = structural_target.as_ref().expect("structural target checked above");
-
         conditions.push(CompletionCondition::SearchTermAcquired { term: format!("{}:fn", path) });
     } else if has_search_code_marker {
-        for term in &search_code_terms {
+        for term in &criteria.search_code_terms {
             conditions.push(CompletionCondition::SearchTermAcquired { term: term.clone() });
         }
-    } else if has_search_intent {
+    } else if intents.has_search_intent {
         conditions.push(CompletionCondition::SearchMarkerAcquired);
     }
 
-    for target in &search_checked_targets {
+    for target in &criteria.search_checked_targets {
         conditions.push(CompletionCondition::SearchCheckedAcquired { target: target.clone() });
     }
 
-    if has_search_memory_intent || has_search_memory_marker {
+    if intents.has_search_memory_intent || has_search_memory_marker {
         conditions.push(CompletionCondition::SearchMemoryMarkerAcquired);
     }
 
-    // Analysis/investigation over source code requires actual source
-    // evidence. This is deliberately independent of WRITE_OK.
-    // SourceCodeEvidenceRequired is skipped ONLY when path-bound reads
-    // exist. Named reads are strictly stronger than "any source file".
-    // Skip when a stronger SEARCH_CODE_OK: criterion already exists.
-    //
-    // NOTE: SEARCH_CHECKED_OK does NOT skip this. A checked-search
-    // criterion proves a search ran; it does not prove source was read.
-    // Removing the historical suppression closes the run a4530759
-    // search-only-completion loophole. See also outcome_verifier's
-    // SourceCodeEvidenceRequired arm, which now requires an actual
-    // [READ_OK]/[READ_CHUNK_OK] path.
-    if (has_analysis_intent || (has_read_intent && has_search_intent))
+    // Analysis/investigation over source code requires actual source evidence.
+    // Skipped only when named reads, SEARCH_CODE_OK, or structural search exist.
+    if (intents.has_analysis_intent || (intents.has_read_intent && intents.has_search_intent))
         && !has_path_bound_reads
         && !has_search_code_marker
         && !structural_search_contract
@@ -189,31 +175,29 @@ pub(super) fn build_compound_contract(
         conditions.push(CompletionCondition::SourceCodeEvidenceRequired);
     }
 
-    // Recon-only objectives still need a belief threshold. A mission
-    // that names specific READ_OK: targets counts as recon: the named
-    // reads are the reconnaissance contract.
-    let has_recon = has_read_intent
-        || has_search_intent
-        || has_analysis_intent
+    (conditions, is_mutation_task)
+}
+
+fn append_recon_or_command_conditions(
+    objective: &str,
+    intents: &CompoundIntents,
+    criteria: &CompoundCriteria,
+    conditions: &mut Vec<CompletionCondition>,
+) {
+    let has_path_bound_reads = !criteria.read_targets.is_empty();
+    let has_path_bound_writes = !criteria.write_targets.is_empty();
+    let has_search_checked_marker = !criteria.search_checked_targets.is_empty();
+    let has_search_memory_marker = !criteria.search_memory_terms.is_empty();
+
+    let has_recon = intents.has_read_intent
+        || intents.has_search_intent
+        || intents.has_analysis_intent
         || has_path_bound_reads
         || has_search_checked_marker
         || has_search_memory_marker;
 
-    // A contract whose substantive conditions are exclusively search
-    // markers does not need a belief threshold. The search marker is
-    // itself the physical evidence; the threshold requires an
-    // additional level of cognitive confidence that a search
-    // producing its matches does not, by itself, generate. That has
-    // blocked completion of search-only nodes whose physical criteria
-    // were already satisfied -- the post-search expansion in the
-    // cortical loop would inject read_file hypotheses to raise
-    // belief, and the injected strategy would pin the node in a loop
-    // instead of completing on the search result it already had.
-    //
-    // A belief threshold is still added when the contract requires
-    // reads, writes, patches, or analysis: in those cases belief is
-    // a proxy for "the cortex explored enough" before mutating the
-    // substrate or committing to an analysis conclusion.
+    // A contract whose substantive conditions are exclusively search markers
+    // does not need a belief threshold; search results are physical evidence.
     let only_search_markers = !conditions.is_empty()
         && conditions.iter().all(|c| {
             matches!(
@@ -227,14 +211,14 @@ pub(super) fn build_compound_contract(
 
     if has_recon {
         if !only_search_markers {
-            let threshold =
-                if has_write || has_patch || has_path_bound_writes { 0.75 } else { 0.65 };
+            let threshold = if intents.has_write || intents.has_patch || has_path_bound_writes {
+                0.75
+            } else {
+                0.65
+            };
             conditions.push(CompletionCondition::MinBeliefScore(threshold));
         }
-    } else if !has_write && !has_patch {
-        // Pure command objectives require physical evidence for the
-        // exact requested command. A generic [CMD_OK] only proves that
-        // some command succeeded and is therefore insufficient.
+    } else if !intents.has_write && !intents.has_patch {
         if let Some(command) = extract_required_command(objective) {
             conditions.push(CompletionCondition::CommandExecutionVerified { command });
         } else if crate::contract_status::objective_is_effectful(objective) {
@@ -242,37 +226,30 @@ pub(super) fn build_compound_contract(
                 command: crate::contract_status::UNBINDABLE_EFFECTFUL_COMMAND.to_string(),
             });
         } else {
-            // Preserve the legacy contract only when the objective does
-            // not expose a command string that can be bound deterministically.
             conditions.push(CompletionCondition::CommandMarkerAcquired);
             conditions.push(CompletionCondition::HaltDelivered);
         }
     }
+}
 
-    // When the mission declares read-only intent, no artifact can be
-    // produced -- handle_execute refuses every write/patch/synthesize
-    // action -- so required_artifact_paths must be empty. Otherwise
-    // ContractEvaluator would demand a [WRITE_OK] marker for a path
-    // that can never be written, and the node would never satisfy its
-    // contract.
+fn collect_compound_artifacts(
+    objective: &str,
+    scopes: &MissionScopes<'_>,
+    read_only: bool,
+    conditions: &mut Vec<CompletionCondition>,
+) -> Vec<crate::completion_engine::ArtifactSpec> {
     // REPORT-UNDER-READONLY: read-only protects source, not report deliverables.
     // Non-.rs WRITE_OK / required artifacts remain; .rs writes stay blocked.
     let mut arts = extract_required_artifact_paths(objective);
     if read_only {
         arts.retain(|a| !a.path.trim().ends_with(".rs"));
-    }
-    if read_only {
-        // Emit path-bound report writes from criteria (non-.rs only).
         for path in extract_all_named_targets(scopes.criteria, "WRITE_OK:") {
             if path.trim().ends_with(".rs") {
                 continue;
             }
-            if !conditions.iter().any(|c| {
-                matches!(
-                    c,
-                    CompletionCondition::WritePathAcquired { path: p } if p == &path
-                )
-            }) {
+            if !conditions.iter().any(
+                |c| matches!(c, CompletionCondition::WritePathAcquired { path: p } if p == &path),
+            ) {
                 conditions.push(CompletionCondition::WritePathAcquired { path: path.clone() });
             }
             if !arts.iter().any(|a| a.path == path) {
@@ -282,9 +259,7 @@ pub(super) fn build_compound_contract(
                 });
             }
         }
-    }
-    if !read_only
-        && !arts.is_empty()
+    } else if !arts.is_empty()
         && !conditions.iter().any(|c| {
             matches!(
                 c,
@@ -298,13 +273,48 @@ pub(super) fn build_compound_contract(
         conditions.push(CompletionCondition::WriteMarkerAcquired);
     }
 
+    arts
+}
+
+/// Compound-intent contract: detects every material intent (read, search,
+/// write, patch, analysis) independently and assembles an AND contract.
+/// Runs only after every early-return branch has declined.
+pub(super) fn build_compound_contract(
+    node_id: &str,
+    objective: &str,
+    scopes: &MissionScopes<'_>,
+    classify_text: &str,
+    read_only: bool,
+) -> SubgoalContract {
+    let intents = classify_compound_intents(classify_text);
+
+    // EXPLICIT NATIVE TOOL CONTRACT: SearchMemory is authoritative unless the
+    // mission also declares path-bound criteria that must be preserved.
+    if intents.has_search_memory_intent && !has_explicit_path_bound_criteria(scopes.criteria) {
+        return SubgoalContract {
+            node_id: node_id.to_string(),
+            objective: objective.to_string(),
+            conditions: vec![CompletionCondition::SearchMemoryMarkerAcquired],
+            is_mutation_task: false,
+            read_only,
+            required_artifact_paths: Vec::new(),
+        };
+    }
+
+    let criteria = extract_compound_criteria(scopes.criteria);
+    let (mut conditions, is_mutation_task) =
+        assemble_compound_conditions(objective, read_only, &intents, &criteria);
+
+    append_recon_or_command_conditions(objective, &intents, &criteria, &mut conditions);
+    let arts = collect_compound_artifacts(objective, scopes, read_only, &mut conditions);
+
     if super::has_declared_bare_marker(scopes.criteria, "ANALYSIS_OK", scopes.has_criteria_header())
         && !conditions.iter().any(|c| matches!(c, CompletionCondition::HaltDelivered))
     {
         conditions.push(CompletionCondition::HaltDelivered);
     }
 
-    crate::completion_engine::SubgoalContract {
+    SubgoalContract {
         node_id: node_id.to_string(),
         objective: objective.to_string(),
         conditions,

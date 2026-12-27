@@ -336,142 +336,163 @@ pub fn tool_declarations_for_phase(phase: CognitivePhase) -> Vec<FunctionDeclara
     }
 }
 
-pub fn parse_tool_call(tool_name: &str, args: &serde_json::Value) -> Result<AgentAction, String> {
-    let get_str = |field: &str| -> Result<String, String> {
-        if field == "reasoning" {
-            return Ok(args
-                .get("reasoning")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string());
-        }
-        let val =
-            args.get(field).or_else(|| if field == "path" { args.get("filepath") } else { None });
-        val.and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-            .ok_or_else(|| format!("Missing or invalid field '{}' in tool call args", field))
-    };
+fn tool_arg_str(args: &serde_json::Value, field: &str) -> Result<String, String> {
+    if field == "reasoning" {
+        return Ok(args
+            .get("reasoning")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string());
+    }
+    let val =
+        args.get(field).or_else(|| if field == "path" { args.get("filepath") } else { None });
+    val.and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .ok_or_else(|| format!("Missing or invalid field '{}' in tool call args", field))
+}
 
-    let get_int = |field: &str| -> Result<usize, String> {
-        let Some(v) = args.get(field) else {
-            return Err(format!("Missing or invalid integer field '{}'", field));
-        };
-        if let Some(n) = v.as_u64() {
-            return Ok(n as usize);
+fn tool_arg_int(args: &serde_json::Value, field: &str) -> Result<usize, String> {
+    let Some(v) = args.get(field) else {
+        return Err(format!("Missing or invalid integer field '{}'", field));
+    };
+    if let Some(n) = v.as_u64() {
+        return Ok(n as usize);
+    }
+    if let Some(f) = v.as_f64() {
+        if f >= 0.0 {
+            return Ok(f as usize);
         }
-        if let Some(f) = v.as_f64() {
+    }
+    if let Some(s) = v.as_str() {
+        if let Ok(f) = s.trim().parse::<f64>() {
             if f >= 0.0 {
                 return Ok(f as usize);
             }
         }
-        if let Some(s) = v.as_str() {
-            if let Ok(f) = s.trim().parse::<f64>() {
-                if f >= 0.0 {
-                    return Ok(f as usize);
+    }
+    Err(format!("Missing or invalid integer field '{}'", field))
+}
+
+fn parse_read_file_chunk_call(args: &serde_json::Value) -> Result<AgentAction, String> {
+    let start_line = tool_arg_int(args, "start_line")
+        .or_else(|_| tool_arg_int(args, "offset"))?
+        .max(1);
+    let get_chunk_len = |field: &str| -> Result<usize, String> {
+        match tool_arg_int(args, field) {
+            Ok(0) => Ok(600),
+            Ok(n) => Ok(n),
+            Err(e) => {
+                let is_non_pos = args.get(field).is_some_and(|v| {
+                    v.as_i64().is_some_and(|n| n <= 0)
+                        || v.as_f64().is_some_and(|f| f <= 0.0)
+                        || v.as_str()
+                            .is_some_and(|s| s.trim().parse::<f64>().is_ok_and(|f| f <= 0.0))
+                });
+                if is_non_pos { Ok(600) } else { Err(e) }
+            }
+        }
+    };
+    let max_lines = if args.get("max_lines").is_some() {
+        get_chunk_len("max_lines")?
+    } else if args.get("limit").is_some() {
+        get_chunk_len("limit")?
+    } else if args.get("end_line").is_some() {
+        tool_arg_int(args, "end_line")?.saturating_sub(start_line).saturating_add(1)
+    } else {
+        120
+    }
+    .max(1);
+    Ok(AgentAction::ReadFileChunk {
+        _thought_process: None,
+        path: tool_arg_str(args, "path")?,
+        start_line,
+        max_lines,
+        reasoning: tool_arg_str(args, "reasoning")?,
+    })
+}
+
+fn parse_write_file_call(args: &serde_json::Value) -> Result<AgentAction, String> {
+    let path = tool_arg_str(args, "path")?;
+    let mut content = tool_arg_str(args, "content")?;
+    let trimmed = content.trim_start();
+    if trimmed.starts_with('[') || trimmed.starts_with('{') {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            let obj_opt = val
+                .as_array()
+                .and_then(|arr| arr.first())
+                .and_then(|v| v.as_object())
+                .or_else(|| val.as_object());
+            if let Some(obj) = obj_opt {
+                let is_write = obj.get("type").and_then(|v| v.as_str()) == Some("write_file");
+                let same_path = obj.get("path").and_then(|v| v.as_str()).is_some_and(|p_val| {
+                    p_val.trim_start_matches("./") == path.trim_start_matches("./")
+                });
+                if is_write && same_path {
+                    if let Some(inner) = obj.get("content").and_then(|v| v.as_str()) {
+                        content = inner.to_string();
+                    }
                 }
             }
         }
-        Err(format!("Missing or invalid integer field '{}'", field))
-    };
+    }
+    Ok(AgentAction::WriteFile {
+        _thought_process: None,
+        path,
+        content,
+        reasoning: tool_arg_str(args, "reasoning")?,
+        confidence: 0.95,
+    })
+}
 
+fn parse_synthesize_report_call(args: &serde_json::Value) -> AgentAction {
+    let empty_vec = vec![];
+    let arr = args.get("source_files").and_then(|v| v.as_array()).unwrap_or(&empty_vec);
+    let source_files = arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
+    let out_path = args
+        .get("output_path")
+        .or_else(|| args.get("target_path"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("report.md")
+        .to_string();
+    AgentAction::SynthesizeReport {
+        _thought_process: None,
+        output_path: out_path,
+        source_files,
+        reasoning: args
+            .get("reasoning")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string(),
+    }
+}
+
+pub fn parse_tool_call(tool_name: &str, args: &serde_json::Value) -> Result<AgentAction, String> {
     match tool_name {
         "execute_command" => Ok(AgentAction::ExecuteCommand {
             _thought_process: None,
-            command: get_str("command")?,
-            reasoning: get_str("reasoning")?,
+            command: tool_arg_str(args, "command")?,
+            reasoning: tool_arg_str(args, "reasoning")?,
             confidence: 0.95,
         }),
         "read_file" => Ok(AgentAction::ReadFile {
             _thought_process: None,
-            path: get_str("path")?,
-            reasoning: get_str("reasoning")?,
+            path: tool_arg_str(args, "path")?,
+            reasoning: tool_arg_str(args, "reasoning")?,
         }),
         "read_function" => Ok(AgentAction::ReadFunction {
             _thought_process: None,
-            path: get_str("path")?,
-            function_name: get_str("function_name")?,
-            reasoning: get_str("reasoning")?,
+            path: tool_arg_str(args, "path")?,
+            function_name: tool_arg_str(args, "function_name")?,
+            reasoning: tool_arg_str(args, "reasoning")?,
         }),
-        "read_file_chunk" => {
-            let start_line = get_int("start_line").or_else(|_| get_int("offset"))?.max(1);
-            let get_chunk_len = |field: &str| -> Result<usize, String> {
-                match get_int(field) {
-                    Ok(0) => Ok(600),
-                    Ok(n) => Ok(n),
-                    Err(e) => {
-                        let is_non_pos = args.get(field).is_some_and(|v| {
-                            v.as_i64().is_some_and(|n| n <= 0)
-                                || v.as_f64().is_some_and(|f| f <= 0.0)
-                                || v.as_str().is_some_and(|s| {
-                                    s.trim().parse::<f64>().is_ok_and(|f| f <= 0.0)
-                                })
-                        });
-                        if is_non_pos {
-                            Ok(600)
-                        } else {
-                            Err(e)
-                        }
-                    }
-                }
-            };
-            let max_lines = if args.get("max_lines").is_some() {
-                get_chunk_len("max_lines")?
-            } else if args.get("limit").is_some() {
-                get_chunk_len("limit")?
-            } else if args.get("end_line").is_some() {
-                get_int("end_line")?.saturating_sub(start_line).saturating_add(1)
-            } else {
-                120
-            }
-            .max(1);
-            Ok(AgentAction::ReadFileChunk {
-                _thought_process: None,
-                path: get_str("path")?,
-                start_line,
-                max_lines,
-                reasoning: get_str("reasoning")?,
-            })
-        }
+        "read_file_chunk" => parse_read_file_chunk_call(args),
         "search_code" => Ok(AgentAction::SearchCode {
             _thought_process: None,
-            path: get_str("path")?,
-            query: get_str("query")?,
-            reasoning: get_str("reasoning")?,
+            path: tool_arg_str(args, "path")?,
+            query: tool_arg_str(args, "query")?,
+            reasoning: tool_arg_str(args, "reasoning")?,
         }),
-        "write_file" => {
-            let path = get_str("path")?;
-            let mut content = get_str("content")?;
-            let trimmed = content.trim_start();
-            if trimmed.starts_with('[') || trimmed.starts_with('{') {
-                if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
-                    let obj_opt = val
-                        .as_array()
-                        .and_then(|arr| arr.first())
-                        .and_then(|v| v.as_object())
-                        .or_else(|| val.as_object());
-                    if let Some(obj) = obj_opt {
-                        let is_write =
-                            obj.get("type").and_then(|v| v.as_str()) == Some("write_file");
-                        let same_path =
-                            obj.get("path").and_then(|v| v.as_str()).is_some_and(|p_val| {
-                                p_val.trim_start_matches("./") == path.trim_start_matches("./")
-                            });
-                        if is_write && same_path {
-                            if let Some(inner) = obj.get("content").and_then(|v| v.as_str()) {
-                                content = inner.to_string();
-                            }
-                        }
-                    }
-                }
-            }
-            Ok(AgentAction::WriteFile {
-                _thought_process: None,
-                path,
-                content,
-                reasoning: get_str("reasoning")?,
-                confidence: 0.95,
-            })
-        }
+        "write_file" => parse_write_file_call(args),
         "atomic_patch" => {
             let patches_val = args.get("patches").ok_or("Missing patches field".to_string())?;
             let patches: Vec<crate::agent_protocol::FilePatch> =
@@ -479,82 +500,58 @@ pub fn parse_tool_call(tool_name: &str, args: &serde_json::Value) -> Result<Agen
             Ok(AgentAction::AtomicPatch {
                 _thought_process: None,
                 patches,
-                reasoning: args
-                    .get("reasoning")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string(),
+                reasoning: tool_arg_str(args, "reasoning")?,
             })
         }
         "diff_patch" => Ok(AgentAction::DiffPatch {
             _thought_process: None,
-            path: get_str("path")?,
-            search: get_str("search")?,
-            replace: get_str("replace")?,
-            reasoning: get_str("reasoning")?,
+            path: tool_arg_str(args, "path")?,
+            search: tool_arg_str(args, "search")?,
+            replace: tool_arg_str(args, "replace")?,
+            reasoning: tool_arg_str(args, "reasoning")?,
         }),
         "replace_lines" => {
-            let rep = get_str("replacement")
-                .or_else(|_| get_str("new_content"))
-                .or_else(|_| get_str("content"))
-                .or_else(|_| get_str("new_body"))?;
+            let rep = tool_arg_str(args, "replacement")
+                .or_else(|_| tool_arg_str(args, "new_content"))
+                .or_else(|_| tool_arg_str(args, "content"))
+                .or_else(|_| tool_arg_str(args, "new_body"))?;
             Ok(AgentAction::ReplaceLines {
                 _thought_process: None,
-                path: get_str("path")?,
-                start_line: get_int("start_line")?,
-                end_line: get_int("end_line")?,
+                path: tool_arg_str(args, "path")?,
+                start_line: tool_arg_int(args, "start_line")?,
+                end_line: tool_arg_int(args, "end_line")?,
                 replacement: rep,
-                reasoning: get_str("reasoning")?,
+                reasoning: tool_arg_str(args, "reasoning")?,
             })
         }
         "patch_function" => Ok(AgentAction::PatchFunction {
             _thought_process: None,
-            path: get_str("path")?,
-            function_name: get_str("function_name")?,
-            new_body: get_str("new_body")?,
-            reasoning: get_str("reasoning")?,
+            path: tool_arg_str(args, "path")?,
+            function_name: tool_arg_str(args, "function_name")?,
+            new_body: tool_arg_str(args, "new_body")?,
+            reasoning: tool_arg_str(args, "reasoning")?,
         }),
         "run_tests" => Ok(AgentAction::RunTests {
             _thought_process: None,
-            test_target: get_str("test_target")?,
-            reasoning: get_str("reasoning")?,
+            test_target: tool_arg_str(args, "test_target")?,
+            reasoning: tool_arg_str(args, "reasoning")?,
         }),
         "search_memory" => Ok(AgentAction::SearchMemory {
             _thought_process: None,
-            query: get_str("query")?,
-            reasoning: get_str("reasoning")?,
+            query: tool_arg_str(args, "query")?,
+            reasoning: tool_arg_str(args, "reasoning")?,
         }),
         "scrape_url" => Ok(AgentAction::ScrapeUrl {
             _thought_process: None,
-            url: get_str("url")?,
-            prompt: get_str("prompt")?,
-            reasoning: get_str("reasoning")?,
+            url: tool_arg_str(args, "url")?,
+            prompt: tool_arg_str(args, "prompt")?,
+            reasoning: tool_arg_str(args, "reasoning")?,
         }),
-        "synthesize_report" => {
-            let empty_vec = vec![];
-            let arr = args.get("source_files").and_then(|v| v.as_array()).unwrap_or(&empty_vec);
-            let source_files =
-                arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
-            let out_path = args
-                .get("output_path")
-                .or_else(|| args.get("target_path"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("report.md")
-                .to_string();
-            Ok(AgentAction::SynthesizeReport {
-                _thought_process: None,
-                output_path: out_path,
-                source_files,
-                reasoning: args
-                    .get("reasoning")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string(),
-            })
-        }
-        "halt" => {
-            Ok(AgentAction::Halt { _thought_process: None, reasoning: get_str("reasoning")? })
-        }
+        "synthesize_report" => Ok(parse_synthesize_report_call(args)),
+        "halt" => Ok(AgentAction::Halt {
+            _thought_process: None,
+            reasoning: tool_arg_str(args, "reasoning")?,
+        }),
         other => Err(format!("Unrecognized tool identifier received: {}", other)),
     }
 }

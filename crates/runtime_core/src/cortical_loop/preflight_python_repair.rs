@@ -490,159 +490,144 @@ pub(in crate::cortical_loop) fn latest_pytest_pass_fail(
     best
 }
 
-pub(crate) fn stalled_python_repair_symbols(
-    evidence: &str,
-    target_path: Option<&str>,
-) -> std::collections::HashSet<String> {
-    let clean = strip_read_bodies_for_markers(evidence);
-    let mut stalled = std::collections::HashSet::<String>::new();
-    let mut persistent_stalled = std::collections::HashSet::<String>::new();
-    let mut unproductive_edits = std::collections::HashMap::<String, usize>::new();
-    let mut pending_patched: Vec<String> = Vec::new();
-    let mut recent_mutated_fn: Option<String> = None;
-    let mut last_conf_reason: Option<String> = None;
+#[derive(Default)]
+struct StalledPythonState {
+    stalled: std::collections::HashSet<String>,
+    persistent_stalled: std::collections::HashSet<String>,
+    unproductive_edits: std::collections::HashMap<String, usize>,
+    pending_patched: Vec<String>,
+    recent_mutated_fn: Option<String>,
+    last_conf_reason: Option<String>,
+}
 
-    for line in clean.lines() {
-        let t = line.trim();
+impl StalledPythonState {
+    fn clear_all(&mut self) {
+        self.stalled.clear();
+        self.persistent_stalled.clear();
+        self.unproductive_edits.clear();
+        self.pending_patched.clear();
+        self.recent_mutated_fn = None;
+    }
+
+    fn mark_patched_fn(&mut self, fn_trim: &str) -> bool {
+        if !is_valid_py_ident(fn_trim) {
+            return false;
+        }
+        if !self.pending_patched.iter().any(|s| s == fn_trim) {
+            self.pending_patched.push(fn_trim.to_string());
+        }
+        self.stalled.remove(fn_trim);
+        !fn_trim.starts_with("test_")
+    }
+
+    fn clear_helper_stall(&mut self) {
+        self.stalled.retain(|s| !s.starts_with("test_"));
+        self.persistent_stalled.clear();
+        self.unproductive_edits.clear();
+    }
+
+    fn target_matches(p: &str, target_path: Option<&str>) -> bool {
+        target_path.is_none_or(|tp| path_matches_python_target(p, Some(tp)) || tp.trim() == p.trim())
+    }
+
+    fn process_line(&mut self, t: &str, target_path: Option<&str>) {
+        if self.process_status_line(t, target_path) {
+            return;
+        }
+        self.process_mutation_or_veto_line(t, target_path);
+    }
+
+    fn process_status_line(&mut self, t: &str, target_path: Option<&str>) -> bool {
         if t.starts_with(crate::evidence_markers::tag::CONFORMANCE_PROGRESS_STEP) {
-            for fn_name in pending_patched.drain(..) {
-                unproductive_edits.remove(&fn_name);
-                stalled.remove(&fn_name);
-                persistent_stalled.remove(&fn_name);
+            for fn_name in self.pending_patched.drain(..) {
+                self.unproductive_edits.remove(&fn_name);
+                self.stalled.remove(&fn_name);
+                self.persistent_stalled.remove(&fn_name);
             }
-            continue;
+            return true;
         }
         if t.starts_with(crate::evidence_markers::tag::CODER_RECOVERY)
             || t.starts_with(crate::evidence_markers::tag::CONFORMANCE_PASSED)
         {
-            stalled.clear();
-            persistent_stalled.clear();
-            unproductive_edits.clear();
-            pending_patched.clear();
-            recent_mutated_fn = None;
-            continue;
+            self.clear_all();
+            return true;
         }
         if t.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
             || t.starts_with(crate::evidence_markers::tag::PRIOR_CONFORMANCE_FAILED)
         {
-            for fn_name in pending_patched.drain(..) {
+            for fn_name in self.pending_patched.drain(..) {
                 if fn_name.starts_with("test_") {
-                    let cnt = unproductive_edits.entry(fn_name.clone()).or_insert(0);
+                    let cnt = self.unproductive_edits.entry(fn_name.clone()).or_insert(0);
                     *cnt += 1;
                     if *cnt >= 2 {
-                        persistent_stalled.insert(fn_name);
+                        self.persistent_stalled.insert(fn_name);
                     }
                 }
             }
-            continue;
+            return true;
         }
         if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::CONF_STATE_REASON_PREFIX) {
             let trimmed = rest.trim_end_matches(']');
             let parts: Vec<&str> = trimmed.splitn(3, ':').collect();
             if parts.len() == 3 {
                 let (p, _hash, reason) = (parts[0], parts[1], parts[2]);
-                let matches_target = target_path.is_none_or(|tp| {
-                    path_matches_python_target(p, Some(tp)) || tp.trim() == p.trim()
-                });
-                if matches_target && !reason.is_empty() {
-                    if let Some(prev) = &last_conf_reason {
+                if Self::target_matches(p, target_path) && !reason.is_empty() {
+                    if let Some(prev) = &self.last_conf_reason {
                         if prev != reason {
-                            stalled.clear();
+                            self.stalled.clear();
                         }
                     }
-                    last_conf_reason = Some(reason.to_string());
+                    self.last_conf_reason = Some(reason.to_string());
                 }
             }
-            continue;
+            return true;
         }
+        false
+    }
+
+    fn process_mutation_or_veto_line(&mut self, t: &str, target_path: Option<&str>) {
         if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::CONFORMANCE_EDIT_NOTE) {
             let note_path = rest.split('`').nth(1).unwrap_or("").trim();
-            let matches_target = note_path.is_empty()
-                || target_path.is_none_or(|tp| {
-                    path_matches_python_target(note_path, Some(tp)) || tp.trim() == note_path
-                });
-            if matches_target {
+            if note_path.is_empty() || Self::target_matches(note_path, target_path) {
                 if let Some(p_idx) = rest.find("(patched:") {
                     let after = &rest[p_idx + "(patched:".len()..];
                     let fn_list = after.split(')').next().unwrap_or("");
                     let mut cleared_helper = false;
                     for raw_fn in fn_list.split(',') {
-                        let fn_trim = raw_fn.trim().trim_matches('`');
-                        if is_valid_py_ident(fn_trim) {
-                            if !pending_patched.iter().any(|s| s == fn_trim) {
-                                pending_patched.push(fn_trim.to_string());
-                            }
-                            stalled.remove(fn_trim);
-                            if !fn_trim.starts_with("test_") {
-                                cleared_helper = true;
-                            }
+                        if self.mark_patched_fn(raw_fn.trim().trim_matches('`')) {
+                            cleared_helper = true;
                         }
                     }
                     if cleared_helper {
-                        stalled.retain(|s| !s.starts_with("test_"));
-                        persistent_stalled.clear();
-                        unproductive_edits.clear();
+                        self.clear_helper_stall();
                     }
-                    recent_mutated_fn = None;
+                    self.recent_mutated_fn = None;
                 } else {
-                    stalled.clear();
-                    persistent_stalled.clear();
-                    unproductive_edits.clear();
-                    pending_patched.clear();
-                    recent_mutated_fn = None;
+                    self.clear_all();
                 }
             }
         } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::PATCH_FUNCTION_OK) {
             if let Some((p, fn_name)) = rest.trim().rsplit_once(':') {
-                if target_path.is_none_or(|tp| {
-                    path_matches_python_target(p, Some(tp)) || tp.trim() == p.trim()
-                }) {
+                if Self::target_matches(p, target_path) {
                     let fn_trim = fn_name.split_whitespace().next().unwrap_or("").trim();
-                    if is_valid_py_ident(fn_trim) {
-                        if !pending_patched.iter().any(|s| s == fn_trim) {
-                            pending_patched.push(fn_trim.to_string());
-                        }
-                        stalled.remove(fn_trim);
-                        if !fn_trim.starts_with("test_") {
-                            stalled.retain(|s| !s.starts_with("test_"));
-                            persistent_stalled.clear();
-                            unproductive_edits.clear();
-                        }
+                    if self.mark_patched_fn(fn_trim) {
+                        self.clear_helper_stall();
                     }
-                    recent_mutated_fn = None;
+                    self.recent_mutated_fn = None;
                 }
             }
         } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::WRITE_OK) {
             let p = rest.split_whitespace().next().unwrap_or("").trim();
-            let matches_target = p.is_empty()
-                || target_path
-                    .is_none_or(|tp| path_matches_python_target(p, Some(tp)) || tp.trim() == p);
-            if matches_target {
-                stalled.clear();
-                persistent_stalled.clear();
-                unproductive_edits.clear();
-                pending_patched.clear();
-                recent_mutated_fn = None;
+            if p.is_empty() || Self::target_matches(p, target_path) {
+                self.clear_all();
             }
-        } else if let Some(rest) =
-            t.strip_prefix(crate::evidence_markers::tag::AST_TARGET_STALLED_PREFIX)
-        {
-            if let Some((p, fn_name)) = rest.rsplit_once(':') {
-                if target_path.is_none_or(|tp| {
-                    path_matches_python_target(p, Some(tp)) || tp.trim() == p.trim()
-                }) && is_valid_py_ident(fn_name.trim())
-                {
-                    stalled.insert(fn_name.trim().to_string());
-                }
-            }
-        } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK)
+        } else if let Some(rest) = t
+            .strip_prefix(crate::evidence_markers::tag::AST_TARGET_STALLED_PREFIX)
+            .or_else(|| t.strip_prefix(crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK))
         {
             if let Some((p, fn_name)) = rest.trim().rsplit_once(':') {
-                if target_path.is_none_or(|tp| {
-                    path_matches_python_target(p, Some(tp)) || tp.trim() == p.trim()
-                }) && is_valid_py_ident(fn_name.trim())
-                {
-                    stalled.insert(fn_name.trim().to_string());
+                if Self::target_matches(p, target_path) && is_valid_py_ident(fn_name.trim()) {
+                    self.stalled.insert(fn_name.trim().to_string());
                 }
             }
         } else if t.starts_with(crate::evidence_markers::tag::LOOP_VETO) {
@@ -653,7 +638,7 @@ pub(crate) fn stalled_python_repair_symbols(
                 if let Some((prefix, _hash)) = token.rsplit_once(':') {
                     if let Some((_p, fn_name)) = prefix.rsplit_once(':') {
                         if is_valid_py_ident(fn_name.trim()) {
-                            stalled.insert(fn_name.trim().to_string());
+                            self.stalled.insert(fn_name.trim().to_string());
                         }
                     }
                 }
@@ -665,26 +650,36 @@ pub(crate) fn stalled_python_repair_symbols(
             if let Some((_p, fn_name)) = rest.trim().rsplit_once(':') {
                 let fn_trim = fn_name.split_whitespace().next().unwrap_or("").trim();
                 if is_valid_py_ident(fn_trim) {
-                    recent_mutated_fn = Some(fn_trim.to_string());
+                    self.recent_mutated_fn = Some(fn_trim.to_string());
                 }
             }
         } else if t.starts_with(crate::evidence_markers::tag::DIFF_PATCH_REJECTED) {
-            if let Some(fn_name) = recent_mutated_fn.take() {
-                stalled.insert(fn_name);
+            if let Some(fn_name) = self.recent_mutated_fn.take() {
+                self.stalled.insert(fn_name);
             }
             if let Some(idx) = t.find("FAILED ") {
                 let id = t[idx + "FAILED ".len()..].split_whitespace().next().unwrap_or("");
                 let fn_name =
                     id.rsplit("::").next().unwrap_or(id).split('[').next().unwrap_or("").trim();
                 if is_valid_py_ident(fn_name) {
-                    stalled.insert(fn_name.to_string());
+                    self.stalled.insert(fn_name.to_string());
                 }
             }
         }
     }
+}
 
-    stalled.extend(persistent_stalled);
-    stalled
+pub(crate) fn stalled_python_repair_symbols(
+    evidence: &str,
+    target_path: Option<&str>,
+) -> std::collections::HashSet<String> {
+    let clean = strip_read_bodies_for_markers(evidence);
+    let mut state = StalledPythonState::default();
+    for line in clean.lines() {
+        state.process_line(line.trim(), target_path);
+    }
+    state.stalled.extend(state.persistent_stalled);
+    state.stalled
 }
 
 pub(crate) fn unresolved_pytest_conformance_needs_inspection(evidence: &str) -> bool {

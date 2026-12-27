@@ -162,73 +162,16 @@ impl CorticalLoop {
         belief: f32,
         eval: crate::epistemic_engine::CriticResponse,
     ) -> std::result::Result<crate::epistemic_engine::CriticResponse, CortexState> {
-        // Search relevance must inspect the action that actually
-        // executed, never the strategist's natural-language proposal.
-        let executed_action_lower = executed_action.to_ascii_lowercase();
-        let mut search_relevance_score: Option<f32> = None;
-        let is_search_like = !executed_action_lower.contains("halt")
-            && (executed_action_lower.contains("search_code")
-                || executed_action_lower.contains("search_memory"));
-        if is_search_like {
-            let query_hint = executed_action
-                .lines()
-                .filter_map(|line| serde_json::from_str::<AgentAction>(line).ok())
-                .filter_map(|action| match action {
-                    AgentAction::SearchCode { query, .. }
-                    | AgentAction::SearchMemory { query, .. } => Some(query),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
+        let (mut eval, search_relevance_score) = self.score_executed_search(
+            session,
+            h_id,
+            h_content,
+            executed_action,
+            evidence,
+            belief,
+            eval,
+        )?;
 
-            if query_hint.trim().is_empty() {
-                self.log(
-                    "[SEARCH RELEVANCE] No query could be extracted from executed action JSON."
-                        .to_string(),
-                );
-                session.record_evidence(evidence, &eval, h_id);
-                let after =
-                    session.graph.nodes.get(&h_id).map(|n| n.belief_score).unwrap_or(belief);
-                append_eval_journal(
-                    session.best_hypothesis_id,
-                    h_content,
-                    "search_empty_query".into(),
-                    evidence,
-                    belief,
-                    after,
-                    eval.confidence_modifier,
-                );
-                return Err(CortexState::Strategize);
-            }
-
-            let rel = score_search_relevance(&query_hint, evidence);
-            search_relevance_score = Some(rel);
-            if !should_raise_belief(rel, 0.45) {
-                let mut eval = eval;
-                if eval.confidence_modifier > 0.0 {
-                    eval.confidence_modifier = 0.0;
-                }
-                session.record_evidence(evidence, &eval, h_id);
-                Self::floor_hypothesis_belief_after_failure(session, h_id, belief, 0.15);
-                let after =
-                    session.graph.nodes.get(&h_id).map(|n| n.belief_score).unwrap_or(belief);
-                append_eval_journal(
-                    session.best_hypothesis_id,
-                    h_content,
-                    format!("low_relevance:{:.2}", rel),
-                    evidence,
-                    belief,
-                    after,
-                    eval.confidence_modifier,
-                );
-                return Err(CortexState::Strategize);
-            }
-        }
-        // PROGRESS FLOOR & SEARCH RELEVANCE BOOST:
-        // 1) High-relevance search hits raise belief rather than only clamping down.
-        // 2) If this action's evidence reduced unmet non-belief conditions, it is
-        //    progress and may not be penalized.
-        let mut eval = eval;
         let ev_trim = evidence.trim_start();
         let is_failed_action_without_ok = (ev_trim
             .starts_with(crate::evidence_markers::tag::ACTION_FAILED)
@@ -248,8 +191,7 @@ impl CorticalLoop {
         {
             eval.confidence_modifier = 0.0;
         }
-        let is_read_or_search_only = is_read_or_search_only_evidence(evidence);
-        if is_read_or_search_only
+        if is_read_or_search_only_evidence(evidence)
             && session.contract.is_mutation_task
             && eval.confidence_modifier > 0.15
         {
@@ -279,81 +221,151 @@ impl CorticalLoop {
                 }
             }
         }
-        {
-            use crate::completion_engine::CompletionCondition as CC;
-            let conds: Vec<CC> = session
-                .contract
-                .conditions
-                .iter()
-                .filter(|c| !matches!(c, CC::MinBeliefScore(_)))
-                .cloned()
-                .collect();
-            // Evidence may already have been appended by execute.rs.
-            // Recover a pre-action view by stripping one trailing copy of
-            // `evidence` when present; otherwise use local_evidence as-is
-            // and synthesize the after view.
-            let pre_view = {
-                let ev = evidence;
-                if let Some(pos) = session.local_evidence.rfind(ev) {
-                    let mut s = session.local_evidence.clone();
-                    s.replace_range(pos..pos + ev.len(), "");
-                    s
-                } else {
-                    session.local_evidence.clone()
-                }
-            };
-            let before =
-                crate::outcome_verifier::OutcomeVerifier::unmet_conditions(&pre_view, 1.0, &conds)
-                    .len();
-            let after_current = crate::outcome_verifier::OutcomeVerifier::unmet_conditions(
-                &session.local_evidence,
-                1.0,
-                &conds,
-            )
-            .len();
-            let after_synth = if session.local_evidence.contains(evidence) {
-                after_current
-            } else {
-                let after_ev = format!("{}\n{}", session.local_evidence, evidence);
-                crate::outcome_verifier::OutcomeVerifier::unmet_conditions(&after_ev, 1.0, &conds)
-                    .len()
-            };
-            let after = after_current.min(after_synth);
-            let is_no_match_search = evidence.contains("No code matches found in specified path.");
-            // A halt that admits an unmet criterion / gate refusal reaches
-            // `after < before` only because HaltDelivered itself became satisfied.
-            // That is not progress; do not floor its (negative) modifier.
-            let halt_admits_failure = ev_trim.starts_with(crate::evidence_markers::tag::HALT) && {
-                let l = ev_trim.to_ascii_lowercase();
-                [
-                    "not met",
-                    "unmet",
-                    "not satisfied",
-                    "refused",
-                    "refusal",
-                    "could not",
-                    "unable to",
-                    "cannot ",
-                    "incomplete",
-                    "no command output",
-                ]
-                .iter()
-                .any(|m| l.contains(m))
-            };
-            if after < before
-                && eval.confidence_modifier < 0.10
-                && !is_no_match_search
-                && !halt_admits_failure
-                && !is_failed_action_without_ok
-            {
-                self.log(format!(
-                    "\x1b[1;36m>> [PROGRESS FLOOR] unmet {} -> {}; modifier {:.2} -> 0.10\x1b[0m",
-                    before, after, eval.confidence_modifier
-                ));
-                eval.confidence_modifier = 0.10;
-            }
-        }
+
+        self.apply_progress_floor(session, evidence, &mut eval, is_failed_action_without_ok);
         Ok(eval)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn score_executed_search(
+        &mut self,
+        session: &mut EpistemicSession,
+        h_id: Uuid,
+        h_content: &str,
+        executed_action: &str,
+        evidence: &str,
+        belief: f32,
+        mut eval: crate::epistemic_engine::CriticResponse,
+    ) -> std::result::Result<(crate::epistemic_engine::CriticResponse, Option<f32>), CortexState> {
+        let executed_action_lower = executed_action.to_ascii_lowercase();
+        let is_search_like = !executed_action_lower.contains("halt")
+            && (executed_action_lower.contains("search_code")
+                || executed_action_lower.contains("search_memory"));
+        if !is_search_like {
+            return Ok((eval, None));
+        }
+
+        let query_hint = executed_action
+            .lines()
+            .filter_map(|line| serde_json::from_str::<AgentAction>(line).ok())
+            .filter_map(|action| match action {
+                AgentAction::SearchCode { query, .. }
+                | AgentAction::SearchMemory { query, .. } => Some(query),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        if query_hint.trim().is_empty() {
+            self.log(
+                "[SEARCH RELEVANCE] No query could be extracted from executed action JSON."
+                    .to_string(),
+            );
+            session.record_evidence(evidence, &eval, h_id);
+            let after = session.graph.nodes.get(&h_id).map(|n| n.belief_score).unwrap_or(belief);
+            append_eval_journal(
+                session.best_hypothesis_id,
+                h_content,
+                "search_empty_query".into(),
+                evidence,
+                belief,
+                after,
+                eval.confidence_modifier,
+            );
+            return Err(CortexState::Strategize);
+        }
+
+        let rel = score_search_relevance(&query_hint, evidence);
+        if !should_raise_belief(rel, 0.45) {
+            if eval.confidence_modifier > 0.0 {
+                eval.confidence_modifier = 0.0;
+            }
+            session.record_evidence(evidence, &eval, h_id);
+            Self::floor_hypothesis_belief_after_failure(session, h_id, belief, 0.15);
+            let after = session.graph.nodes.get(&h_id).map(|n| n.belief_score).unwrap_or(belief);
+            append_eval_journal(
+                session.best_hypothesis_id,
+                h_content,
+                format!("low_relevance:{:.2}", rel),
+                evidence,
+                belief,
+                after,
+                eval.confidence_modifier,
+            );
+            return Err(CortexState::Strategize);
+        }
+        Ok((eval, Some(rel)))
+    }
+
+    fn apply_progress_floor(
+        &self,
+        session: &EpistemicSession,
+        evidence: &str,
+        eval: &mut crate::epistemic_engine::CriticResponse,
+        is_failed_action_without_ok: bool,
+    ) {
+        use crate::completion_engine::CompletionCondition as CC;
+        let conds: Vec<CC> = session
+            .contract
+            .conditions
+            .iter()
+            .filter(|c| !matches!(c, CC::MinBeliefScore(_)))
+            .cloned()
+            .collect();
+        let pre_view = if let Some(pos) = session.local_evidence.rfind(evidence) {
+            let mut s = session.local_evidence.clone();
+            s.replace_range(pos..pos + evidence.len(), "");
+            s
+        } else {
+            session.local_evidence.clone()
+        };
+        let before =
+            crate::outcome_verifier::OutcomeVerifier::unmet_conditions(&pre_view, 1.0, &conds)
+                .len();
+        let after_current = crate::outcome_verifier::OutcomeVerifier::unmet_conditions(
+            &session.local_evidence,
+            1.0,
+            &conds,
+        )
+        .len();
+        let after_synth = if session.local_evidence.contains(evidence) {
+            after_current
+        } else {
+            let after_ev = format!("{}\n{}", session.local_evidence, evidence);
+            crate::outcome_verifier::OutcomeVerifier::unmet_conditions(&after_ev, 1.0, &conds).len()
+        };
+        let after = after_current.min(after_synth);
+        let ev_trim = evidence.trim_start();
+        let is_no_match_search = evidence.contains("No code matches found in specified path.");
+        let halt_admits_failure = ev_trim.starts_with(crate::evidence_markers::tag::HALT) && {
+            let l = ev_trim.to_ascii_lowercase();
+            [
+                "not met",
+                "unmet",
+                "not satisfied",
+                "refused",
+                "refusal",
+                "could not",
+                "unable to",
+                "cannot ",
+                "incomplete",
+                "no command output",
+            ]
+            .iter()
+            .any(|m| l.contains(m))
+        };
+        if after < before
+            && eval.confidence_modifier < 0.10
+            && !is_no_match_search
+            && !halt_admits_failure
+            && !is_failed_action_without_ok
+        {
+            self.log(format!(
+                "\x1b[1;36m>> [PROGRESS FLOOR] unmet {} -> {}; modifier {:.2} -> 0.10\x1b[0m",
+                before, after, eval.confidence_modifier
+            ));
+            eval.confidence_modifier = 0.10;
+        }
     }
 }
 

@@ -109,16 +109,12 @@ pub(super) fn is_code_or_test_source_path(path: &str) -> bool {
     .any(|ext| p.ends_with(ext))
 }
 
-pub(super) fn declared_criteria_contract(
-    node_id: &str,
+fn append_declared_io_and_patch_conditions(
     criteria_text: &str,
-    full_text: &str,
     read_only: bool,
-    has_criteria_header: bool,
-) -> Option<SubgoalContract> {
-    let mut conditions: Vec<CompletionCondition> = Vec::new();
-    let mut required_artifact_paths: Vec<ArtifactSpec> = Vec::new();
-
+    conditions: &mut Vec<CompletionCondition>,
+    required_artifact_paths: &mut Vec<ArtifactSpec>,
+) {
     for path in extract_all_named_targets(criteria_text, "READ_OK:") {
         conditions.push(CompletionCondition::ReadPathAcquired { path });
     }
@@ -138,59 +134,62 @@ pub(super) fn declared_criteria_contract(
         });
     }
 
-    if !read_only {
-        let mut pushed_typed_patch = false;
-        for target in extract_all_named_targets(criteria_text, "DIFF_PATCH_OK:") {
-            let path = target.trim().to_string();
-            if !path.is_empty() {
-                conditions.push(CompletionCondition::PatchPathAcquired {
-                    kind: "DIFF_PATCH_OK".to_string(),
-                    path,
-                    function_name: None,
-                });
-                pushed_typed_patch = true;
-            }
-        }
-        for target in extract_all_named_targets(criteria_text, "REPLACE_LINES_OK:") {
-            let path = target.trim().to_string();
-            if !path.is_empty() {
-                conditions.push(CompletionCondition::PatchPathAcquired {
-                    kind: "REPLACE_LINES_OK".to_string(),
-                    path,
-                    function_name: None,
-                });
-                pushed_typed_patch = true;
-            }
-        }
-        for target in extract_all_named_targets(criteria_text, "PATCH_FUNCTION_OK:") {
-            let mut parts = target.splitn(2, ':');
-            let p = parts.next().unwrap_or("").trim().to_string();
-            let f = parts.next().unwrap_or("").trim().to_string();
-            if !p.is_empty() {
-                conditions.push(CompletionCondition::PatchPathAcquired {
-                    kind: "PATCH_FUNCTION_OK".to_string(),
-                    path: p,
-                    function_name: if f.is_empty() { None } else { Some(f) },
-                });
-                pushed_typed_patch = true;
-            }
-        }
-        if !pushed_typed_patch
-            && (criteria_text.contains("PATCH_FUNCTION_OK:")
-                || criteria_text.contains("DIFF_PATCH_OK:")
-                || criteria_text.contains("REPLACE_LINES_OK:"))
-        {
-            conditions.push(CompletionCondition::PatchMarkerAcquired);
-        }
+    if read_only {
+        return;
     }
 
+    let mut pushed_typed_patch = false;
+    for target in extract_all_named_targets(criteria_text, "DIFF_PATCH_OK:") {
+        let path = target.trim().to_string();
+        if !path.is_empty() {
+            conditions.push(CompletionCondition::PatchPathAcquired {
+                kind: "DIFF_PATCH_OK".to_string(),
+                path,
+                function_name: None,
+            });
+            pushed_typed_patch = true;
+        }
+    }
+    for target in extract_all_named_targets(criteria_text, "REPLACE_LINES_OK:") {
+        let path = target.trim().to_string();
+        if !path.is_empty() {
+            conditions.push(CompletionCondition::PatchPathAcquired {
+                kind: "REPLACE_LINES_OK".to_string(),
+                path,
+                function_name: None,
+            });
+            pushed_typed_patch = true;
+        }
+    }
+    for target in extract_all_named_targets(criteria_text, "PATCH_FUNCTION_OK:") {
+        let mut parts = target.splitn(2, ':');
+        let p = parts.next().unwrap_or("").trim().to_string();
+        let f = parts.next().unwrap_or("").trim().to_string();
+        if !p.is_empty() {
+            conditions.push(CompletionCondition::PatchPathAcquired {
+                kind: "PATCH_FUNCTION_OK".to_string(),
+                path: p,
+                function_name: if f.is_empty() { None } else { Some(f) },
+            });
+            pushed_typed_patch = true;
+        }
+    }
+    if !pushed_typed_patch
+        && (criteria_text.contains("PATCH_FUNCTION_OK:")
+            || criteria_text.contains("DIFF_PATCH_OK:")
+            || criteria_text.contains("REPLACE_LINES_OK:"))
+    {
+        conditions.push(CompletionCondition::PatchMarkerAcquired);
+    }
+}
+
+fn append_declared_search_and_read_fn_conditions(
+    criteria_text: &str,
+    has_criteria_header: bool,
+    conditions: &mut Vec<CompletionCondition>,
+) {
     for target in extract_all_named_targets(criteria_text, "SEARCH_CODE_OK:") {
-        // Preserve the full "<path>:<term>" form. Stripping the path collapsed
-        // `crates:unimplemented!` and `bins:unimplemented!` into one bare
-        // term, so a single `crates` search satisfied both criteria and the
-        // cortex declared terminal before the `bins` search ran. The DAG
-        // verifier must see the same path binding. search_term_satisfied
-        // already enforces the path:term contract.
+        // Preserve full "<path>:<term>" form so separate path searches stay distinct.
         conditions.push(CompletionCondition::SearchTermAcquired { term: target });
     }
 
@@ -213,11 +212,26 @@ pub(super) fn declared_criteria_contract(
         let path = parts.next().unwrap_or("").trim().to_string();
         let function_name = parts.next().unwrap_or("").trim().to_string();
         if !path.is_empty() && !function_name.is_empty() {
-            conditions
-                .push(CompletionCondition::ReadFunctionMarkerAcquired { path, function_name });
+            let lower = path.to_ascii_lowercase();
+            let is_non_code = [".toml", ".json", ".yaml", ".yml", ".md", ".txt", ".ini", ".cfg"]
+                .iter()
+                .any(|ext| lower.ends_with(ext));
+            if is_non_code {
+                conditions.push(CompletionCondition::ReadPathAcquired { path });
+            } else {
+                conditions
+                    .push(CompletionCondition::ReadFunctionMarkerAcquired { path, function_name });
+            }
         }
     }
+}
 
+fn append_declared_command_conditions(
+    criteria_text: &str,
+    full_text: &str,
+    has_criteria_header: bool,
+    conditions: &mut Vec<CompletionCondition>,
+) {
     let mut named_cmds = if has_criteria_header {
         extract_all_named_targets(criteria_text, "CMD_OK:")
     } else {
@@ -250,14 +264,8 @@ pub(super) fn declared_criteria_contract(
         conditions.push(CompletionCondition::ExpectedFailureEvidenced);
     }
 
-    // Infer command execution requirements from explicit "run:" directives
-    // in the objective body. A compound objective like "Create file X.
-    // After writing the file, run: <cmd>" must not complete on the write
-    // alone -- the run is a separate success criterion. Only fires when no
-    // explicit command condition was declared, so CMD_OK criteria always
-    // take priority. Without this, a write+run node completes after the
-    // write with zero execution proof (Mission 03: node 2 declared success
-    // after WRITE_OK without ever running pytest).
+    // Infer command execution requirements from explicit "run:" / "then run "
+    // directives when no explicit command condition was declared.
     if !conditions.iter().any(|c| {
         matches!(
             c,
@@ -268,18 +276,21 @@ pub(super) fn declared_criteria_contract(
         )
     }) {
         let body_lower = full_text.to_ascii_lowercase();
-        let has_run_directive = body_lower.contains("run:") || body_lower.contains("then run ");
-        if has_run_directive {
+        if body_lower.contains("run:") || body_lower.contains("then run ") {
             if let Some(command) = extract_required_command(full_text) {
                 conditions.push(CompletionCondition::CommandExecutionVerified { command });
             }
         }
     }
+}
 
-    if conditions.is_empty() {
-        return None;
-    }
-
+fn append_belief_analysis_and_halt_conditions(
+    criteria_text: &str,
+    full_text: &str,
+    has_criteria_header: bool,
+    has_output: bool,
+    conditions: &mut Vec<CompletionCondition>,
+) {
     let only_search_markers = conditions.iter().all(|c| {
         matches!(
             c,
@@ -287,15 +298,6 @@ pub(super) fn declared_criteria_contract(
                 | CompletionCondition::SearchCheckedAcquired { .. }
                 | CompletionCondition::SearchMarkerAcquired
                 | CompletionCondition::SearchMemoryMarkerAcquired
-        )
-    });
-    let has_output = conditions.iter().any(|c| {
-        matches!(
-            c,
-            CompletionCondition::WritePathAcquired { .. }
-                | CompletionCondition::WriteMarkerAcquired
-                | CompletionCondition::PatchMarkerAcquired
-                | CompletionCondition::PatchPathAcquired { .. }
         )
     });
     let has_recon = conditions.iter().any(|c| {
@@ -317,22 +319,8 @@ pub(super) fn declared_criteria_contract(
         conditions.push(CompletionCondition::MinBeliefScore(threshold));
     }
 
-    // Analysis-intent contract must also require source-code evidence,
-    // even when the criteria block declares only search markers.
-    //
-    // Confirmed defect (2026-11-13): a mission whose criteria were two
-    // SEARCH_CHECKED_OK: targets plus ANALYSIS_OK produced a contract of
-    // [SearchCheckedAcquired, SearchCheckedAcquired] that could be
-    // satisfied without reading any file. Patch G added the same check
-    // in infer_contract's intent-detection path, but that path is
-    // bypassed because declared_criteria_contract returns early when
-    // any recognized criterion is present. The fix must live HERE.
-    //
-    // SEARCH_CHECKED_OK accepts documented no-match as success, so it
-    // cannot establish that source was inspected. SEARCH_CODE_OK
-    // requires matches to be found, which is genuine evidence that
-    // code exists at the target. Only the checked form needs the
-    // additional constraint.
+    // SEARCH_CHECKED_OK accepts documented no-match, so analysis contracts must still
+    // require SourceCodeEvidenceRequired when no explicit read/positive search exists.
     let has_analysis_signal =
         has_declared_bare_marker(criteria_text, "ANALYSIS_OK", has_criteria_header)
             || requires_semantic_verification(full_text);
@@ -358,16 +346,61 @@ pub(super) fn declared_criteria_contract(
         conditions.push(CompletionCondition::SourceCodeEvidenceRequired);
     }
 
-    // ANALYSIS_OK means the deliverable is the halt report itself. A
-    // node that declares ANALYSIS_OK must produce one, no matter what
-    // other criteria it carries. Without this, a SEARCH_CHECKED_OK +
-    // ANALYSIS_OK node can satisfy its physical criteria and terminate
-    // without emitting the report its objective asked for.
     if has_declared_bare_marker(criteria_text, "ANALYSIS_OK", has_criteria_header)
         && !conditions.iter().any(|c| matches!(c, CompletionCondition::HaltDelivered))
     {
         conditions.push(CompletionCondition::HaltDelivered);
     }
+}
+
+pub(super) fn declared_criteria_contract(
+    node_id: &str,
+    criteria_text: &str,
+    full_text: &str,
+    read_only: bool,
+    has_criteria_header: bool,
+) -> Option<SubgoalContract> {
+    let mut conditions: Vec<CompletionCondition> = Vec::new();
+    let mut required_artifact_paths: Vec<ArtifactSpec> = Vec::new();
+
+    append_declared_io_and_patch_conditions(
+        criteria_text,
+        read_only,
+        &mut conditions,
+        &mut required_artifact_paths,
+    );
+    append_declared_search_and_read_fn_conditions(
+        criteria_text,
+        has_criteria_header,
+        &mut conditions,
+    );
+    append_declared_command_conditions(
+        criteria_text,
+        full_text,
+        has_criteria_header,
+        &mut conditions,
+    );
+
+    if conditions.is_empty() {
+        return None;
+    }
+
+    let has_output = conditions.iter().any(|c| {
+        matches!(
+            c,
+            CompletionCondition::WritePathAcquired { .. }
+                | CompletionCondition::WriteMarkerAcquired
+                | CompletionCondition::PatchMarkerAcquired
+                | CompletionCondition::PatchPathAcquired { .. }
+        )
+    });
+    append_belief_analysis_and_halt_conditions(
+        criteria_text,
+        full_text,
+        has_criteria_header,
+        has_output,
+        &mut conditions,
+    );
 
     let read_only = read_only
         && !conditions.iter().any(|c| matches!(c, CompletionCondition::ExpectedFailureEvidenced));

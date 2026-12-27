@@ -724,7 +724,9 @@ pub fn pass_count_conflicts(report: &str, evidence: &str) -> Vec<String> {
     for line in evidence.lines() {
         let t = line.trim_start();
         if t.starts_with('[') && !t.starts_with("[CMD_HASH]") {
-            in_cmd = t.starts_with("[CMD_OK]") || t.starts_with("[CMD_FAILED]") || t.starts_with("[CMD_ERR]");
+            in_cmd = t.starts_with("[CMD_OK]")
+                || t.starts_with("[CMD_FAILED]")
+                || t.starts_with("[CMD_ERR]");
         }
         if in_cmd
             && t.starts_with("test ")

@@ -738,7 +738,6 @@ fn strip_lineage_blocks(evidence: &str) -> String {
 /// - length soft-capped ~4 KB so the substrate 8 KB tool-call ceiling is never hit
 /// - varied sentence templates so the 48-byte repetition check stays green
 pub fn auto_halt_report_aggregated(evidence: &str) -> String {
-    // ---- 1. Strip marker noise so symbol extraction works on real text
     let stripped = strip_read_bodies_for_markers(evidence);
     let corpus = if stripped.len() > 200 { stripped.as_str() } else { evidence };
 
@@ -748,80 +747,94 @@ pub fn auto_halt_report_aggregated(evidence: &str) -> String {
     let has_source_evidence =
         crate::evidence_markers::SOURCE_RECON_TAGS.iter().any(|m| evidence.contains(m));
 
-    // ---- 2. Collect candidate identifiers (byte-level, no regex)
-    let mut candidates: Vec<String> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    let verified = if has_source_evidence {
+        collect_verified_digest_symbols(corpus)
+    } else {
+        Vec::new()
+    };
+    let search_findings = collect_search_findings(&stripped);
 
-    if has_source_evidence {
-        let bytes = corpus.as_bytes();
+    let mut out = String::with_capacity(3500);
+    out.push_str("Automated evidence digest (pre-gate safe).\n\n");
+    append_verified_symbols_section(&mut out, &verified);
 
-        // Keyword scan: fn / struct / enum / trait / type / mod
-        for kw in ["fn ", "struct ", "enum ", "trait ", "type ", "mod "] {
-            let kwb = kw.as_bytes();
-            let mut i = 0usize;
-            while i + kwb.len() <= bytes.len() {
-                if &bytes[i..i + kwb.len()] == kwb {
-                    let before_ok = i == 0 || !is_ident_byte(bytes[i - 1]);
-                    if before_ok {
-                        let start = i + kwb.len();
-                        let mut end = start;
-                        while end < bytes.len() && is_ident_byte(bytes[end]) {
-                            end += 1;
-                        }
-                        if end - start >= 3 {
-                            if let Ok(name) = std::str::from_utf8(&bytes[start..end]) {
-                                if is_ident(name)
-                                    && !SKIP.contains(&name)
-                                    && seen.insert(name.to_string())
-                                {
-                                    candidates.push(name.to_string());
-                                }
-                            }
-                        }
-                        i = end;
-                        continue;
-                    }
-                }
-                i += 1;
+    if !search_findings.is_empty() {
+        out.push_str("\nSearch & verification findings:\n");
+        for item in &search_findings {
+            let mut clean_item: String = item.chars().take(200).collect();
+            if !clean_item.matches('`').count().is_multiple_of(2) {
+                clean_item.push('`');
             }
-        }
-
-        // Backtick harvest: single byte-level pass
-        let mut in_bt = false;
-        let mut bt_start = 0usize;
-        for (j, &b) in bytes.iter().enumerate() {
-            if b == b'`' {
-                if in_bt {
-                    let span = &bytes[bt_start..j];
-                    let name = std::str::from_utf8(span)
-                        .unwrap_or("")
-                        .trim()
-                        .trim_end_matches("()")
-                        .rsplit("::")
-                        .next()
-                        .unwrap_or("")
-                        .trim();
-                    if is_ident(name)
-                        && name.len() >= 3
-                        && !SKIP.contains(&name)
-                        && !is_grounding_skip_token(name)
-                        && seen.insert(name.to_string())
-                    {
-                        candidates.push(name.to_string());
-                    }
-                }
-                in_bt = !in_bt;
-                bt_start = j + 1;
-            }
+            out.push_str("- ");
+            out.push_str(&clean_item);
+            out.push('\n');
         }
     }
 
-    // ---- 3. Keep only names present as whole words (load-bearing for backticks)
+    finalize_digest_report(&mut out);
+    out
+}
+
+fn collect_verified_digest_symbols(corpus: &str) -> Vec<String> {
+    let mut candidates: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let bytes = corpus.as_bytes();
+
+    for kw in ["fn ", "struct ", "enum ", "trait ", "type ", "mod "] {
+        let kwb = kw.as_bytes();
+        let mut i = 0usize;
+        while i + kwb.len() <= bytes.len() {
+            if &bytes[i..i + kwb.len()] == kwb && (i == 0 || !is_ident_byte(bytes[i - 1])) {
+                let start = i + kwb.len();
+                let mut end = start;
+                while end < bytes.len() && is_ident_byte(bytes[end]) {
+                    end += 1;
+                }
+                if end - start >= 3 {
+                    if let Ok(name) = std::str::from_utf8(&bytes[start..end]) {
+                        if is_ident(name) && !SKIP.contains(&name) && seen.insert(name.to_string()) {
+                            candidates.push(name.to_string());
+                        }
+                    }
+                }
+                i = end;
+                continue;
+            }
+            i += 1;
+        }
+    }
+
+    let mut in_bt = false;
+    let mut bt_start = 0usize;
+    for (j, &b) in bytes.iter().enumerate() {
+        if b == b'`' {
+            if in_bt {
+                let name = std::str::from_utf8(&bytes[bt_start..j])
+                    .unwrap_or("")
+                    .trim()
+                    .trim_end_matches("()")
+                    .rsplit("::")
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                if is_ident(name)
+                    && name.len() >= 3
+                    && !SKIP.contains(&name)
+                    && !is_grounding_skip_token(name)
+                    && seen.insert(name.to_string())
+                {
+                    candidates.push(name.to_string());
+                }
+            }
+            in_bt = !in_bt;
+            bt_start = j + 1;
+        }
+    }
+
     let mut verified: Vec<String> =
         candidates.into_iter().filter(|n| word_present(corpus, n)).take(12).collect();
 
-    // Fallback harvest when extraction produced too few symbols
-    if has_source_evidence && verified.len() < 3 {
+    if verified.len() < 3 {
         let mut word = String::new();
         for ch in corpus.chars().chain(std::iter::once(' ')) {
             if ch.is_ascii_alphanumeric() || ch == '_' {
@@ -845,37 +858,11 @@ pub fn auto_halt_report_aggregated(evidence: &str) -> String {
         }
     }
 
-    // ---- 4. Build report body (varied templates -> 48-byte window stays green)
-    let mut out = String::with_capacity(3500);
-    out.push_str("Automated evidence digest (pre-gate safe).\n\n");
+    verified
+}
 
-    if verified.is_empty() {
-        out.push_str(
-            "No high-confidence source identifiers could be extracted from the acquired evidence. \
-The node has read the available material but cannot produce a symbol-grounded audit. \
-Recommend a follow-up read of the primary source files before a final halt.\n",
-        );
-    } else {
-        out.push_str("Key symbols observed in the evidence:\n");
-        // Rotate sentence shapes so identical 48-byte windows cannot accumulate.
-        const TEMPLATES: [&str; 4] = [
-            "{n}. `{sym}` is present in the acquired evidence and anchors a concrete finding.\n",
-            "{n}. Evidence references `{sym}` as an implemented unit in the read corpus.\n",
-            "{n}. The symbol `{sym}` appears in source material gathered by this node.\n",
-            "{n}. `{sym}` was observed in the ledger and is treated as verified.\n",
-        ];
-        for (i, name) in verified.iter().take(8).enumerate() {
-            let t = TEMPLATES[i % TEMPLATES.len()];
-            out.push_str(&t.replace("{n}", &(i + 1).to_string()).replace("{sym}", name));
-        }
-        out.push('\n');
-        out.push_str(
-            "Findings are restricted to material actually read or searched in this node. \
-No claims are made about unread ranges or files outside the acquired corpus.\n",
-        );
-    }
-
-    let mut search_findings: Vec<String> = Vec::new();
+fn collect_search_findings(stripped: &str) -> Vec<String> {
+    let mut search_findings = Vec::new();
     let mut capture_search_body = 0usize;
     for raw_line in stripped.lines() {
         let t = raw_line.trim();
@@ -908,28 +895,52 @@ No claims are made about unread ranges or files outside the acquired corpus.\n",
             break;
         }
     }
-    if !search_findings.is_empty() {
-        out.push_str("\nSearch & verification findings:\n");
-        for item in &search_findings {
-            let clean_item: String = item.chars().take(200).collect();
-            out.push_str("- ");
-            out.push_str(&clean_item);
-            out.push('\n');
-        }
+    search_findings
+}
+
+fn append_verified_symbols_section(out: &mut String, verified: &[String]) {
+    if verified.is_empty() {
+        out.push_str(
+            "No high-confidence source identifiers could be extracted from the acquired evidence. \
+The node has read the available material but cannot produce a symbol-grounded audit. \
+Recommend a follow-up read of the primary source files before a final halt.\n",
+        );
+        return;
     }
 
-    // ---- 5. Length soft-cap (stay under substrate 8 KB ceiling)
+    out.push_str("Key symbols observed in the evidence:\n");
+    const TEMPLATES: [&str; 4] = [
+        "{n}. `{sym}` is present in the acquired evidence and anchors a concrete finding.\n",
+        "{n}. Evidence references `{sym}` as an implemented unit in the read corpus.\n",
+        "{n}. The symbol `{sym}` appears in source material gathered by this node.\n",
+        "{n}. `{sym}` was observed in the ledger and is treated as verified.\n",
+    ];
+    for (i, name) in verified.iter().take(8).enumerate() {
+        let t = TEMPLATES[i % TEMPLATES.len()];
+        out.push_str(&t.replace("{n}", &(i + 1).to_string()).replace("{sym}", name));
+    }
+    out.push('\n');
+    out.push_str(
+        "Findings are restricted to material actually read or searched in this node. \
+No claims are made about unread ranges or files outside the acquired corpus.\n",
+    );
+}
+
+fn finalize_digest_report(out: &mut String) {
     const SOFT_CAP: usize = 3800;
     if out.len() > SOFT_CAP {
-        let mut cut = SOFT_CAP;
-        if let Some(pos) = out[..SOFT_CAP].rfind(['.', '\n']) {
+        let mut safe_cap = SOFT_CAP;
+        while safe_cap > 0 && !out.is_char_boundary(safe_cap) {
+            safe_cap -= 1;
+        }
+        let mut cut = safe_cap;
+        if let Some(pos) = out[..safe_cap].rfind(['.', '\n']) {
             cut = pos + 1;
         }
         out.truncate(cut);
         out.push_str("\n[digest truncated to stay under substrate limit]");
     }
 
-    // ---- 6. Hard guarantees for pre-gate truncation checks
     if !out.matches('`').count().is_multiple_of(2) {
         out.push('`');
     }
@@ -940,8 +951,6 @@ No claims are made about unread ranges or files outside the acquired corpus.\n",
     }
     // NO trailing newline — existing test asserts r.ends_with("END OF REPORT")
     out.push_str("\n\nEND OF REPORT");
-
-    out
 }
 
 #[inline]
@@ -957,63 +966,93 @@ fn is_ident_byte(b: u8) -> bool {
 /// - leads with backticked symbol citations so they survive any truncation
 /// - uses lexically varied prose to clear the diversity heuristic
 /// - hard-caps output length and guarantees a clean `END OF REPORT` terminator
-pub(crate) fn auto_halt_report_gate_pass(evidence: &str) -> String {
-    fn is_evidence_boundary(t: &str) -> bool {
-        if [
-            crate::evidence_markers::tag::READ_OK,
-            crate::evidence_markers::tag::READ_CHUNK_OK,
-            crate::evidence_markers::tag::READ_FUNCTION_OK,
-            crate::evidence_markers::tag::CMD_OK,
-            crate::evidence_markers::tag::CMD_ERR,
-            crate::evidence_markers::tag::SEARCH_CODE_OK,
-            crate::evidence_markers::tag::SEARCH_CHECKED_OK,
-            crate::evidence_markers::tag::WRITE_OK,
-            crate::evidence_markers::tag::WRITE_NOOP,
-            crate::evidence_markers::tag::WRITE_ACCEPTED,
-            crate::evidence_markers::tag::WRITE_CONFORMANCE_PREFIX,
-            crate::evidence_markers::tag::PROPOSITION,
-            crate::evidence_markers::tag::CRITIC_VETO,
-            crate::evidence_markers::tag::HALT_REJECTED_PREFIX,
-            crate::evidence_markers::tag::AUTO_HALT_REJECT,
-            crate::evidence_markers::tag::COVERAGE_PREFIX,
-            crate::evidence_markers::tag::PARSE_FAULT,
-        ]
-        .iter()
-        .any(|m| t.starts_with(m))
-        {
-            return true;
-        }
-        if let Some(rest) = t.strip_prefix('[') {
-            if let Some(tag) = rest.split(']').next() {
-                if !tag.is_empty()
-                    && tag.contains('_')
-                    && tag
-                        .bytes()
-                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-                {
-                    return true;
-                }
-            }
-        }
-        false
+fn is_evidence_boundary_line(t: &str) -> bool {
+    if [
+        crate::evidence_markers::tag::READ_OK,
+        crate::evidence_markers::tag::READ_CHUNK_OK,
+        crate::evidence_markers::tag::READ_FUNCTION_OK,
+        crate::evidence_markers::tag::CMD_OK,
+        crate::evidence_markers::tag::CMD_ERR,
+        crate::evidence_markers::tag::SEARCH_CODE_OK,
+        crate::evidence_markers::tag::SEARCH_CHECKED_OK,
+        crate::evidence_markers::tag::WRITE_OK,
+        crate::evidence_markers::tag::WRITE_NOOP,
+        crate::evidence_markers::tag::WRITE_ACCEPTED,
+        crate::evidence_markers::tag::WRITE_CONFORMANCE_PREFIX,
+        crate::evidence_markers::tag::PROPOSITION,
+        crate::evidence_markers::tag::CRITIC_VETO,
+        crate::evidence_markers::tag::HALT_REJECTED_PREFIX,
+        crate::evidence_markers::tag::AUTO_HALT_REJECT,
+        crate::evidence_markers::tag::COVERAGE_PREFIX,
+        crate::evidence_markers::tag::PARSE_FAULT,
+    ]
+    .iter()
+    .any(|m| t.starts_with(m))
+    {
+        return true;
     }
-
-    fn strip_lineno(s: &str) -> &str {
-        let digits = s.bytes().take_while(|b| b.is_ascii_digit()).count();
-        if digits > 0 {
-            let rest = &s[digits..];
-            if let Some(after) = rest
-                .strip_prefix(':')
-                .or_else(|| rest.strip_prefix('|'))
-                .or_else(|| rest.strip_prefix('-'))
+    if let Some(rest) = t.strip_prefix('[') {
+        if let Some(tag) = rest.split(']').next() {
+            if !tag.is_empty()
+                && tag.contains('_')
+                && tag.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
             {
-                return after.trim_start();
+                return true;
             }
         }
-        s
     }
+    false
+}
 
-    // 1. Extract verified declarations across all read files, balanced per file.
+fn strip_gate_lineno(s: &str) -> &str {
+    let digits = s.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digits > 0 {
+        let rest = &s[digits..];
+        if let Some(after) = rest
+            .strip_prefix(':')
+            .or_else(|| rest.strip_prefix('|'))
+            .or_else(|| rest.strip_prefix('-'))
+        {
+            return after.trim_start();
+        }
+    }
+    s
+}
+
+fn scan_decl_symbol(decl: &str) -> Option<(&'static str, String)> {
+    for (prefix, kind) in [
+        ("pub async fn ", "pub async fn"),
+        ("pub unsafe fn ", "pub unsafe fn"),
+        ("pub const fn ", "pub const fn"),
+        ("pub fn ", "pub fn"),
+        ("pub(crate) fn ", "pub(crate) fn"),
+        ("pub(super) fn ", "pub(super) fn"),
+        ("async fn ", "async fn"),
+        ("pub struct ", "pub struct"),
+        ("pub(crate) struct ", "pub(crate) struct"),
+        ("pub enum ", "pub enum"),
+        ("pub(crate) enum ", "pub(crate) enum"),
+        ("pub trait ", "pub trait"),
+        ("fn ", "fn"),
+        ("struct ", "struct"),
+        ("enum ", "enum"),
+        ("trait ", "trait"),
+        ("async def ", "async def"),
+        ("def ", "def"),
+        ("class ", "class"),
+    ] {
+        if let Some(rest) = decl.strip_prefix(prefix) {
+            let name: String =
+                rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            return Some((kind, name));
+        }
+    }
+    None
+}
+
+fn extract_verified_file_declarations(
+    evidence: &str,
+) -> (Vec<String>, Vec<(String, String, String)>) {
     let mut read_files: Vec<String> = Vec::new();
     let mut by_file: Vec<(String, String, String)> = Vec::new();
     let mut seen_names: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -1056,52 +1095,27 @@ pub(crate) fn auto_halt_report_gate_pass(evidence: &str) -> String {
             in_body = true;
             continue;
         }
-        if in_body {
-            if is_evidence_boundary(t) {
-                in_body = false;
-                continue;
-            }
-            let decl = strip_lineno(t);
-            let per_file_count = by_file.iter().filter(|(f, _, _)| f == &current_file).count();
-            if per_file_count >= 4 {
-                continue;
-            }
-            for (prefix, kind) in [
-                ("pub async fn ", "pub async fn"),
-                ("pub unsafe fn ", "pub unsafe fn"),
-                ("pub const fn ", "pub const fn"),
-                ("pub fn ", "pub fn"),
-                ("pub(crate) fn ", "pub(crate) fn"),
-                ("pub(super) fn ", "pub(super) fn"),
-                ("async fn ", "async fn"),
-                ("pub struct ", "pub struct"),
-                ("pub(crate) struct ", "pub(crate) struct"),
-                ("pub enum ", "pub enum"),
-                ("pub(crate) enum ", "pub(crate) enum"),
-                ("pub trait ", "pub trait"),
-                ("fn ", "fn"),
-                ("struct ", "struct"),
-                ("enum ", "enum"),
-                ("trait ", "trait"),
-                ("async def ", "async def"),
-                ("def ", "def"),
-                ("class ", "class"),
-            ] {
-                if let Some(rest) = decl.strip_prefix(prefix) {
-                    let name: String = rest
-                        .chars()
-                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                        .collect();
-                    if name.len() >= 3 && seen_names.insert(name.clone()) && by_file.len() < 24 {
-                        by_file.push((current_file.clone(), kind.to_string(), name));
-                    }
-                    break;
-                }
+        if !in_body {
+            continue;
+        }
+        if is_evidence_boundary_line(t) {
+            in_body = false;
+            continue;
+        }
+        if by_file.iter().filter(|(f, _, _)| f == &current_file).count() >= 4 {
+            continue;
+        }
+        if let Some((kind, name)) = scan_decl_symbol(strip_gate_lineno(t)) {
+            if name.len() >= 3 && seen_names.insert(name.clone()) && by_file.len() < 24 {
+                by_file.push((current_file.clone(), kind.to_string(), name));
             }
         }
     }
 
-    // 2. Harvest search outcomes & command observations.
+    (read_files, by_file)
+}
+
+fn harvest_searches_and_commands(evidence: &str) -> (Vec<String>, Vec<(String, String)>) {
     let ev: Vec<&str> = evidence.lines().collect();
     let mut searches: Vec<String> = Vec::new();
     let mut commands: Vec<(String, String)> = Vec::new();
@@ -1124,7 +1138,7 @@ pub(crate) fn auto_halt_report_gate_pass(evidence: &str) -> String {
                 let mut out_lines: Vec<String> = Vec::new();
                 for nxt in ev.iter().skip(i + 1) {
                     let nt = nxt.trim_start();
-                    if is_evidence_boundary(nt)
+                    if is_evidence_boundary_line(nt)
                         && !nt.starts_with(crate::evidence_markers::tag::CMD_HASH)
                     {
                         break;
@@ -1150,34 +1164,15 @@ pub(crate) fn auto_halt_report_gate_pass(evidence: &str) -> String {
             }
         }
     }
+    (searches, commands)
+}
 
-    // 3. Assemble a lexically diverse report (> 2000 chars when evidence is large,
-    //    never repeating any 48-byte phrase, ending cleanly with END OF REPORT).
-    let mut r = String::with_capacity(4800);
-    r.push_str("## Grounded Evidence Audit Summary\n\n");
-    r.push_str(&format!(
-        "Physical reconnaissance inspected {} target file(s), {} code search query/queries, and {} command execution(s).\n\n",
-        read_files.len(),
-        searches.len(),
-        commands.len()
-    ));
-
-    if !read_files.is_empty() {
-        r.push_str("### 1. Physically Read Files\n\n");
-        for (idx, f) in read_files.iter().enumerate() {
-            let tag = match idx % 6 {
-                0 => "inspected",
-                1 => "loaded",
-                2 => "captured",
-                3 => "examined",
-                4 => "scanned",
-                _ => "indexed",
-            };
-            r.push_str(&format!("{}. {}: {}\n", idx + 1, f, tag));
-        }
-        r.push('\n');
-    }
-
+fn append_halt_report_symbols_and_traces(
+    r: &mut String,
+    by_file: &[(String, String, String)],
+    searches: &[String],
+    commands: &[(String, String)],
+) {
     r.push_str("### 2. Verified Symbols Across Acquired Modules\n\n");
     if !by_file.is_empty() {
         for (idx, (file, kind, sym)) in by_file.iter().enumerate() {
@@ -1222,6 +1217,38 @@ pub(crate) fn auto_halt_report_gate_pass(evidence: &str) -> String {
         }
         r.push('\n');
     }
+}
+
+pub(crate) fn auto_halt_report_gate_pass(evidence: &str) -> String {
+    let (read_files, by_file) = extract_verified_file_declarations(evidence);
+    let (searches, commands) = harvest_searches_and_commands(evidence);
+
+    let mut r = String::with_capacity(4800);
+    r.push_str("## Grounded Evidence Audit Summary\n\n");
+    r.push_str(&format!(
+        "Physical reconnaissance inspected {} target file(s), {} code search query/queries, and {} command execution(s).\n\n",
+        read_files.len(),
+        searches.len(),
+        commands.len()
+    ));
+
+    if !read_files.is_empty() {
+        r.push_str("### 1. Physically Read Files\n\n");
+        for (idx, f) in read_files.iter().enumerate() {
+            let tag = match idx % 6 {
+                0 => "inspected",
+                1 => "loaded",
+                2 => "captured",
+                3 => "examined",
+                4 => "scanned",
+                _ => "indexed",
+            };
+            r.push_str(&format!("{}. {}: {}\n", idx + 1, f, tag));
+        }
+        r.push('\n');
+    }
+
+    append_halt_report_symbols_and_traces(&mut r, &by_file, &searches, &commands);
 
     r.push_str("### 5. Coverage & Synthesis Conclusion\n\n");
     r.push_str(

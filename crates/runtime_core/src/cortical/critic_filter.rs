@@ -10,6 +10,24 @@ pub(crate) enum AntiLoopOutcome {
     StuckNodeFailed { belief: f32 },
 }
 
+struct AntiLoopBatchState {
+    filtered_actions: Vec<AgentAction>,
+    vetoed_keys: Vec<String>,
+    condition_satisfied_seen: bool,
+    refused_cmds: Vec<String>,
+}
+
+impl AntiLoopBatchState {
+    fn new(capacity: usize) -> Self {
+        Self {
+            filtered_actions: Vec::with_capacity(capacity),
+            vetoed_keys: Vec::new(),
+            condition_satisfied_seen: false,
+            refused_cmds: Vec::new(),
+        }
+    }
+}
+
 impl CorticalLoop {
     /// Filters duplicate actions, applies retention bypass during compile remediation,
     /// enforces anti-loop belief penalties, and trips the stuck-node budget.
@@ -18,371 +36,415 @@ impl CorticalLoop {
         session: &mut EpistemicSession,
         actions: Vec<AgentAction>,
     ) -> AntiLoopOutcome {
-        let mut filtered_actions: Vec<AgentAction> = Vec::with_capacity(actions.len());
-        let mut vetoed_keys: Vec<String> = Vec::new();
-        let mut condition_satisfied_seen = false;
-        let mut refused_cmds: Vec<String> = Vec::new();
-
+        let mut state = AntiLoopBatchState::new(actions.len());
         for action in actions {
-            let action_key = attempt_key(session, &action);
-            let attempt_count = session.global_action_attempt_count(&action_key);
+            self.evaluate_action_for_batch(session, action, &mut state);
+        }
 
-            // REFUSED-ACTION VETO: the read-only gate refuses before an action
-            // ever counts as attempted, so classify_duplicate never sees it and
-            // the same refused proposal was re-admitted every turn (60-turn
-            // spin). Once a refusal marker exists, veto repeats of any action
-            // the gate would refuse again.
-            if session.contract.read_only
-                && crate::cortical::read_only_gate::violates_read_only(&action)
-                && !crate::cortical::read_only_gate::is_required_report_write(
-                    &action,
-                    &session.contract.required_artifact_paths,
-                )
-                && crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
-                    .contains(crate::evidence_markers::tag::READ_ONLY_VIOLATION)
-            {
-                self.log(format!(
-                    "\x1b[1;31m>> [ANTI-LOOP] Action [{}] was already refused by the read-only gate; vetoing re-proposal.\x1b[0m",
-                    action_key
-                ));
-                refused_cmds.push(match &action {
-                    AgentAction::ExecuteCommand { command, .. } => command.clone(),
-                    _ => action_key.clone(),
-                });
-                vetoed_keys.push(action_key);
-                continue;
+        if state.filtered_actions.is_empty() {
+            if let Some(halt) = self.try_convert_refusal_to_halt(session, &state.refused_cmds) {
+                return halt;
             }
-
-            // STRICT ANTI-LOOP:
-            // An identical action that has already crossed the execution
-            // boundary is not new evidence. Drop it from the batch, but
-            // let never-attempted sibling actions in the same proposal
-            // proceed -- one stale action must not starve the rest.
-            //
-            // EXCEPTION — active compile remediation:
-            // While a retention episode is open, the on-disk source is
-            // known to have changed since the previously-recorded attempt.
-            if let AgentAction::DiffPatch { path, search, replace, .. } = &action {
-                if patch_already_applied(path, search, replace, &session.local_evidence) {
-                    self.log(format!(">> [ANTI-LOOP] Patch already applied to {}; dropped.", path));
-                    session.local_evidence.push_str(&format!(
-                        "\n{} diff_patch already applied to {}; do not repeat it.\n",
-                        crate::evidence_markers::tag::ANTI_LOOP,
-                        path
-                    ));
-                    vetoed_keys.push(action_key);
-                    continue;
-                }
-            }
-
-            let bypass_antiloop_for_retention = session.compile_remediation.is_active()
-                && matches!(
-                    action,
-                    AgentAction::PatchFunction { _thought_process: None, .. }
-                        | AgentAction::ReadFunction { _thought_process: None, .. }
-                        | AgentAction::ReadFileChunk { _thought_process: None, .. }
-                        | AgentAction::ReadFile { _thought_process: None, .. }
+            if state.condition_satisfied_seen && state.vetoed_keys.is_empty() {
+                self.log(
+                    "[ANTI-LOOP RESOLVED] All proposed actions already satisfy their required command condition; returning to Strategize for any remaining verification or remediation."
+                        .to_string(),
                 );
-
-            // A repeated WriteFile is not a duplicate if its previous effect is
-            // gone (reverted, or never landed): the target is physically absent.
-            // Capped so an identical write that keeps failing still trips the veto.
-            let write_target_absent = is_retryable_absent_write(&action, attempt_count)
-                || is_retryable_rejected_halt(
-                    &action,
-                    attempt_count as usize,
-                    &session.local_evidence,
-                );
-
-            if attempt_count >= 1 && !bypass_antiloop_for_retention && !write_target_absent {
-                match crate::anti_loop::classify_duplicate(
-                    &action,
-                    &session.contract,
-                    &session.local_evidence,
-                ) {
-                    crate::anti_loop::FilterOutcome::ConditionSatisfied => {
-                        self.log(
-                            "\x1b[1;32m>> [ANTI-LOOP RESOLVED] Required command already executed; condition satisfied. Skipping redispatch.\x1b[0m"
-                                .to_string(),
-                        );
-                        condition_satisfied_seen = true;
-                    }
-                    crate::anti_loop::FilterOutcome::AllowRetry => {
-                        // RETRY CAP: AllowRetry exists for transient failures. A
-                        // deterministic failure (e.g. permission denied) would be
-                        // retried until the turn budget is gone, so stop
-                        // re-admitting the same command after 3 attempts.
-                        if attempt_count >= 3
-                            && matches!(
-                                &action,
-                                AgentAction::ExecuteCommand { .. } | AgentAction::WriteFile { .. }
-                            )
-                        {
-                            self.log(format!(
-                                "\x1b[1;31m>> [ANTI-LOOP] Command [{}] already attempted {} times without satisfying its contract; vetoing further retries.\x1b[0m",
-                                action_key, attempt_count
-                            ));
-                            vetoed_keys.push(action_key);
-                            continue;
-                        }
-                        self.log(
-                            "\x1b[1;33m>> [ANTI-LOOP] Duplicate required by contract with no marker; permitting retry.\x1b[0m"
-                                .to_string(),
-                        );
-                        filtered_actions.push(action);
-                    }
-                    crate::anti_loop::FilterOutcome::FilterAndDecay => {
-                        self.log(format!(
-                            "\x1b[1;31m>> [ANTI-LOOP] Duplicate action [{}] filtered from batch.\x1b[0m",
-                            action_key
-                        ));
-                        vetoed_keys.push(action_key);
-                    }
-                }
-            } else {
-                if attempt_count >= 1 {
-                    self.log(format!(
-                        "\x1b[1;33m>> [ANTI-LOOP] Permitting repeated action [{}] (retention bypass or absent write target).\x1b[0m",
-                        action_key
-                    ));
-                }
-                filtered_actions.push(action);
+                return AntiLoopOutcome::NeedsStrategize;
             }
+            return self.handle_empty_filtered_batch(session, &state.vetoed_keys);
         }
 
-        // REFUSAL -> HALT: when every proposed action was refused by the
-        // read-only gate, report the refusal as a halt finding (once per node)
-        // instead of spinning until belief decays.
-        if filtered_actions.is_empty()
-            && !refused_cmds.is_empty()
-            && !crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
-                .contains(crate::evidence_markers::tag::REFUSAL_HALT_EMITTED)
-        {
-            let cmds: Vec<String> = refused_cmds.iter().map(|c| c.replace('`', "")).collect();
-            let report = format!(
-                "Read-only gate refusal finding: the read-only command gate refused the required command before execution, so no command output was collected and this audit criterion is not met. Refused command: {}. The read-only gate permits only allowlisted inspection commands and safe flags (rejecting non-allowlisted binaries/scripts, unsupported cargo subcommands, mutating flags, command substitution, and redirection).",
-                cmds.join(" ; ")
-            );
-            session.local_evidence.push_str("[REFUSAL_HALT_EMITTED]\n");
-            self.log(
-                "\x1b[1;36m>> [ANTI-LOOP] Converting read-only refusal into a halt finding.\x1b[0m"
-                    .to_string(),
-            );
-            return AntiLoopOutcome::Proceed(vec![AgentAction::Halt {
-                _thought_process: None,
-                reasoning: report,
-            }]);
-        }
-
-        if filtered_actions.is_empty() && condition_satisfied_seen && vetoed_keys.is_empty() {
-            self.log(
-                "[ANTI-LOOP RESOLVED] All proposed actions already satisfy their required command condition; returning to Strategize for any remaining verification or remediation."
-                    .to_string(),
-            );
-            return AntiLoopOutcome::NeedsStrategize;
-        }
-
-        if filtered_actions.is_empty() {
-            let patch_fn_repeat = vetoed_keys.iter().any(|k| k.starts_with("patch_function:"));
-            let edit_repeat = patch_fn_repeat
-                || vetoed_keys
-                    .iter()
-                    .any(|k| k.starts_with("replace_lines:") || k.starts_with("diff_patch:"));
-            let in_conformance_repair =
-                crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
-                    .contains(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED);
-            let decay_amount = if in_conformance_repair {
-                if edit_repeat {
-                    0.10
-                } else {
-                    0.08
-                }
-            } else {
-                0.20
-            };
-            if let Some(h_id) = session.best_hypothesis_id {
-                Self::decay_hypothesis_belief(session, h_id, decay_amount);
-                if let Some(node) = session.graph.nodes.get(&h_id) {
-                    self.log(format!(
-                        "\x1b[1;31m>> [ANTI-LOOP] Repeated stale proposal -- decaying hypothesis belief to {:.2}\x1b[0m",
-                        node.belief_score
-                    ));
-                }
-            }
-
-            let write_repeat = vetoed_keys.iter().any(|k| k.starts_with("write_file:"));
-            let loop_obs = if patch_fn_repeat {
-                format!(
-                    "[LOOP_VETO] Identical patch_function body already attempted ({}). Do NOT repeat that body or keep editing that stalled symbol; write a genuinely different fix or patch the NEXT failing symbol.",
-                    vetoed_keys.join(", ")
-                )
-            } else if edit_repeat {
-                format!(
-                    "[LOOP_VETO] Identical replace_lines/diff_patch already attempted ({}). Change the target line range, fix indentation, or use `diff_patch` -- NEVER repeat the prior edit.",
-                    vetoed_keys.join(", ")
-                )
-            } else if write_repeat {
-                format!(
-                    "[LOOP_VETO] Identical write_file content already attempted ({}). \
-                     You MUST rewrite `content` with substantially new, expanded findings from evidence — NEVER repeat the prior text.",
-                    vetoed_keys.join(", ")
-                )
-            } else {
-                format!(
-                    "[LOOP_VETO] All proposed actions already attempted: {}. \
-                     Must choose different action(s).",
-                    vetoed_keys.join(", ")
-                )
-            };
-            session.local_evidence.push_str(&loop_obs);
-            session.local_evidence.push('\n');
-
-            const LOOP_VETO_BUDGET: usize = 6;
-            const MIRROR_DELEGATION_TRIGGER: usize = 3;
-            let stuck_count = consecutive_loop_vetoes(&session.local_evidence);
-
-            if stuck_count >= MIRROR_DELEGATION_TRIGGER
-                && std::env::var("NEXUS_MIRROR_DELEGATION").as_deref() == Ok("1")
-                && !crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
-                    .contains(crate::evidence_markers::tag::MIRROR_DELEGATION_REQUESTED)
-            {
-                if let Some(target_art) = session.contract.required_artifact_paths.first() {
-                    self.log(format!(
-                        "\x1b[1;36m>> [MIRROR] {} consecutive loop vetoes; requesting mirror delegation for `{}`.\x1b[0m",
-                        stuck_count, target_art.path
-                    ));
-                    session
-                        .local_evidence
-                        .push_str(&format!("[MIRROR_DELEGATION_REQUESTED] {}\n", target_art.path));
-                    return AntiLoopOutcome::NeedsStrategize;
-                }
-            }
-
-            if stuck_count >= LOOP_VETO_BUDGET {
-                let recon_done =
-                    crate::completion_engine::SubgoalCompletionEngine::reconnaissance_complete(
-                        &session.contract,
-                        &session.local_evidence,
-                        1.0,
-                    );
-                let already_injected =
-                    crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
-                        .contains(crate::evidence_markers::tag::STUCK_HALT_INJECTED);
-                if recon_done
-                    && !already_injected
-                    && !session.contract.is_mutation_task
-                    && session.contract.required_artifact_paths.is_empty()
-                {
-                    self.log(
-                        "\x1b[1;33m>> [STUCK NODE] Recon complete; injecting evidence-derived halt instead of failing.\x1b[0m"
-                            .to_string(),
-                    );
-                    session.local_evidence.push_str(
-                        "[STUCK_HALT_INJECTED] Injecting evidence-derived halt after repeated duplicate proposals.\n",
-                    );
-                    return AntiLoopOutcome::Proceed(vec![AgentAction::Halt {
-                        _thought_process: None,
-                        reasoning: crate::cortical_loop::strategize::auto_halt_report_gate_pass(
-                            &session.local_evidence,
-                        ),
-                    }]);
-                }
-                // STUCK-FORCED-REREAD: if stuck during conformance repair,
-                // inject a forced re-read of the failing file instead of
-                // failing the node. The strategist's file-state model is
-                // stale after patches; a re-read breaks the spiral.
-                {
-                    let reread_count = crate::cortical::util::strip_read_bodies_for_markers(
-                        &session.local_evidence,
-                    )
-                    .matches("[STUCK_FORCED_REREAD]")
-                    .count();
-                    if reread_count < 2
-                        && session
-                            .local_evidence
-                            .contains(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
-                    {
-                        let failing_path = session
-                            .local_evidence
-                            .lines()
-                            .rev()
-                            .find(|l| {
-                                l.starts_with(
-                                    crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED,
-                                )
-                            })
-                            .and_then(|l| {
-                                l.find('`').and_then(|i| {
-                                    l[i + 1..].find('`').map(|j| l[i + 1..i + 1 + j].to_string())
-                                })
-                            })
-                            .filter(|path| {
-                                let last_read =
-                                    session.local_evidence.rfind(&format!("[READ_OK] {}", path));
-                                let last_mut = [
-                                    session.local_evidence.rfind(&format!("[WRITE_OK] {}", path)),
-                                    session
-                                        .local_evidence
-                                        .rfind(&format!("[REPLACE_LINES_OK] {}", path)),
-                                    session
-                                        .local_evidence
-                                        .rfind(&format!("[DIFF_PATCH_OK] {}", path)),
-                                    session.local_evidence.rfind(&format!(
-                                        "[CONFORMANCE_EDIT_NOTE] Surgical edit applied to `{}`",
-                                        path
-                                    )),
-                                ]
-                                .into_iter()
-                                .flatten()
-                                .max();
-                                last_mut.is_some_and(|m| last_read.is_none_or(|r| m > r))
-                            });
-                        if let Some(path) = failing_path {
-                            self.log(format!(
-                                "\x1b[1;33m>> [STUCK FORCED REREAD] Stuck during conformance repair; forcing re-read of `{}`.\x1b[0m",
-                                path
-                            ));
-                            session.local_evidence.push_str(&format!(
-                                "[STUCK_FORCED_REREAD] Stuck during conformance repair. The next action MUST be read_file:{} to see the current file state. Do NOT propose any diff_patch until you have re-read the file.\n",
-                                path
-                            ));
-                            return AntiLoopOutcome::NeedsStrategize;
-                        }
-                    }
-                }
-                self.log(format!(
-                    "\x1b[1;31m>> [STUCK NODE] {} all-duplicate proposal batches with no new evidence. Failing node early.\x1b[0m",
-                    stuck_count
-                ));
-                session.local_evidence.push_str(
-                    "[STUCK_NODE] Repeated duplicate proposals with no new evidence; contract still unmet.\n",
-                );
-                return AntiLoopOutcome::StuckNodeFailed {
-                    belief: session.graph.best_hypothesis_belief(),
-                };
-            }
-
-            self.log(
-                "[ANTI-LOOP RECOVERY] All actions in batch were duplicates; \
-                 hypothesis belief decayed to force pivot. Re-entering Strategize."
-                    .to_string(),
-            );
-
-            return AntiLoopOutcome::NeedsStrategize;
-        }
-
-        if !vetoed_keys.is_empty() {
+        if !state.vetoed_keys.is_empty() {
             let loop_obs = format!(
                 "[LOOP_VETO] Dropped already-attempted action(s) from batch: {}. \
                  Proceeding with remaining valid action(s).",
-                vetoed_keys.join(", ")
+                state.vetoed_keys.join(", ")
             );
             session.local_evidence.push_str(&loop_obs);
             session.local_evidence.push('\n');
         }
 
-        AntiLoopOutcome::Proceed(filtered_actions)
+        AntiLoopOutcome::Proceed(state.filtered_actions)
     }
+
+    fn evaluate_action_for_batch(
+        &self,
+        session: &mut EpistemicSession,
+        action: AgentAction,
+        state: &mut AntiLoopBatchState,
+    ) {
+        let action_key = attempt_key(session, &action);
+        let attempt_count = session.global_action_attempt_count(&action_key);
+
+        if is_refused_read_only_repeat(session, &action) {
+            self.log(format!(
+                "\x1b[1;31m>> [ANTI-LOOP] Action [{}] was already refused by the read-only gate; vetoing re-proposal.\x1b[0m",
+                action_key
+            ));
+            state.refused_cmds.push(match &action {
+                AgentAction::ExecuteCommand { command, .. } => command.clone(),
+                _ => action_key.clone(),
+            });
+            state.vetoed_keys.push(action_key);
+            return;
+        }
+
+        if let AgentAction::DiffPatch { path, search, replace, .. } = &action {
+            if patch_already_applied(path, search, replace, &session.local_evidence) {
+                self.log(format!(">> [ANTI-LOOP] Patch already applied to {}; dropped.", path));
+                session.local_evidence.push_str(&format!(
+                    "\n{} diff_patch already applied to {}; do not repeat it.\n",
+                    crate::evidence_markers::tag::ANTI_LOOP,
+                    path
+                ));
+                state.vetoed_keys.push(action_key);
+                return;
+            }
+        }
+
+        let bypass_antiloop_for_retention = session.compile_remediation.is_active()
+            && matches!(
+                action,
+                AgentAction::PatchFunction { _thought_process: None, .. }
+                    | AgentAction::ReadFunction { _thought_process: None, .. }
+                    | AgentAction::ReadFileChunk { _thought_process: None, .. }
+                    | AgentAction::ReadFile { _thought_process: None, .. }
+            );
+
+        let write_target_absent = is_retryable_absent_write(&action, attempt_count)
+            || is_retryable_rejected_halt(&action, attempt_count as usize, &session.local_evidence);
+
+        if attempt_count >= 1 && !bypass_antiloop_for_retention && !write_target_absent {
+            self.handle_duplicate_action(session, action, action_key, attempt_count, state);
+        } else {
+            if attempt_count >= 1 {
+                self.log(format!(
+                    "\x1b[1;33m>> [ANTI-LOOP] Permitting repeated action [{}] (retention bypass or absent write target).\x1b[0m",
+                    action_key
+                ));
+            }
+            state.filtered_actions.push(action);
+        }
+    }
+
+    fn handle_duplicate_action(
+        &self,
+        session: &EpistemicSession,
+        action: AgentAction,
+        action_key: String,
+        attempt_count: u32,
+        state: &mut AntiLoopBatchState,
+    ) {
+        match crate::anti_loop::classify_duplicate(
+            &action,
+            &session.contract,
+            &session.local_evidence,
+        ) {
+            crate::anti_loop::FilterOutcome::ConditionSatisfied => {
+                self.log(
+                    "\x1b[1;32m>> [ANTI-LOOP RESOLVED] Required command already executed; condition satisfied. Skipping redispatch.\x1b[0m"
+                        .to_string(),
+                );
+                state.condition_satisfied_seen = true;
+            }
+            crate::anti_loop::FilterOutcome::AllowRetry => {
+                if attempt_count >= 3
+                    && matches!(
+                        &action,
+                        AgentAction::ExecuteCommand { .. }
+                            | AgentAction::WriteFile { .. }
+                            | AgentAction::ReadFunction { .. }
+                            | AgentAction::ReadFile { .. }
+                            | AgentAction::ReadFileChunk { .. }
+                    )
+                {
+                    self.log(format!(
+                        "\x1b[1;31m>> [ANTI-LOOP] Command [{}] already attempted {} times without satisfying its contract; vetoing further retries.\x1b[0m",
+                        action_key, attempt_count
+                    ));
+                    state.vetoed_keys.push(action_key);
+                    return;
+                }
+                self.log(
+                    "\x1b[1;33m>> [ANTI-LOOP] Duplicate required by contract with no marker; permitting retry.\x1b[0m"
+                        .to_string(),
+                );
+                state.filtered_actions.push(action);
+            }
+            crate::anti_loop::FilterOutcome::FilterAndDecay => {
+                self.log(format!(
+                    "\x1b[1;31m>> [ANTI-LOOP] Duplicate action [{}] filtered from batch.\x1b[0m",
+                    action_key
+                ));
+                state.vetoed_keys.push(action_key);
+            }
+        }
+    }
+
+    fn try_convert_refusal_to_halt(
+        &self,
+        session: &mut EpistemicSession,
+        refused_cmds: &[String],
+    ) -> Option<AntiLoopOutcome> {
+        if refused_cmds.is_empty()
+            || crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
+                .contains(crate::evidence_markers::tag::REFUSAL_HALT_EMITTED)
+        {
+            return None;
+        }
+        let cmds: Vec<String> = refused_cmds.iter().map(|c| c.replace('`', "")).collect();
+        let report = format!(
+            "Read-only gate refusal finding: the read-only command gate refused the required command before execution, so no command output was collected and this audit criterion is not met. Refused command: {}. The read-only gate permits only allowlisted inspection commands and safe flags (rejecting non-allowlisted binaries/scripts, unsupported cargo subcommands, mutating flags, command substitution, and redirection).",
+            cmds.join(" ; ")
+        );
+        session.local_evidence.push_str("[REFUSAL_HALT_EMITTED]\n");
+        self.log(
+            "\x1b[1;36m>> [ANTI-LOOP] Converting read-only refusal into a halt finding.\x1b[0m"
+                .to_string(),
+        );
+        Some(AntiLoopOutcome::Proceed(vec![AgentAction::Halt {
+            _thought_process: None,
+            reasoning: report,
+        }]))
+    }
+
+    fn handle_empty_filtered_batch(
+        &self,
+        session: &mut EpistemicSession,
+        vetoed_keys: &[String],
+    ) -> AntiLoopOutcome {
+        self.decay_belief_for_vetoed_batch(session, vetoed_keys);
+
+        let loop_obs = format_loop_veto_observation(vetoed_keys);
+        session.local_evidence.push_str(&loop_obs);
+        session.local_evidence.push('\n');
+
+        const LOOP_VETO_BUDGET: usize = 6;
+        const MIRROR_DELEGATION_TRIGGER: usize = 3;
+        let stuck_count = consecutive_loop_vetoes(&session.local_evidence);
+
+        if let Some(mirror_outcome) =
+            self.try_trigger_mirror_delegation(session, stuck_count, MIRROR_DELEGATION_TRIGGER)
+        {
+            return mirror_outcome;
+        }
+
+        if stuck_count >= LOOP_VETO_BUDGET {
+            return self.handle_stuck_node_budget(session, stuck_count);
+        }
+
+        self.log(
+            "[ANTI-LOOP RECOVERY] All actions in batch were duplicates; \
+             hypothesis belief decayed to force pivot. Re-entering Strategize."
+                .to_string(),
+        );
+
+        AntiLoopOutcome::NeedsStrategize
+    }
+
+    fn decay_belief_for_vetoed_batch(
+        &self,
+        session: &mut EpistemicSession,
+        vetoed_keys: &[String],
+    ) {
+        let patch_fn_repeat = vetoed_keys.iter().any(|k| k.starts_with("patch_function:"));
+        let edit_repeat = patch_fn_repeat
+            || vetoed_keys
+                .iter()
+                .any(|k| k.starts_with("replace_lines:") || k.starts_with("diff_patch:"));
+        let in_conformance_repair =
+            crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
+                .contains(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED);
+        let decay_amount = if in_conformance_repair {
+            if edit_repeat {
+                0.10
+            } else {
+                0.08
+            }
+        } else {
+            0.20
+        };
+        if let Some(h_id) = session.best_hypothesis_id {
+            Self::decay_hypothesis_belief(session, h_id, decay_amount);
+            if let Some(node) = session.graph.nodes.get(&h_id) {
+                self.log(format!(
+                    "\x1b[1;31m>> [ANTI-LOOP] Repeated stale proposal -- decaying hypothesis belief to {:.2}\x1b[0m",
+                    node.belief_score
+                ));
+            }
+        }
+    }
+
+    fn try_trigger_mirror_delegation(
+        &self,
+        session: &mut EpistemicSession,
+        stuck_count: usize,
+        trigger: usize,
+    ) -> Option<AntiLoopOutcome> {
+        if stuck_count < trigger
+            || std::env::var("NEXUS_MIRROR_DELEGATION").as_deref() != Ok("1")
+            || crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
+                .contains(crate::evidence_markers::tag::MIRROR_DELEGATION_REQUESTED)
+        {
+            return None;
+        }
+        let target_art = session.contract.required_artifact_paths.first()?;
+        self.log(format!(
+            "\x1b[1;36m>> [MIRROR] {} consecutive loop vetoes; requesting mirror delegation for `{}`.\x1b[0m",
+            stuck_count, target_art.path
+        ));
+        session
+            .local_evidence
+            .push_str(&format!("[MIRROR_DELEGATION_REQUESTED] {}\n", target_art.path));
+        Some(AntiLoopOutcome::NeedsStrategize)
+    }
+
+    fn handle_stuck_node_budget(
+        &self,
+        session: &mut EpistemicSession,
+        stuck_count: usize,
+    ) -> AntiLoopOutcome {
+        if let Some(halt) = self.try_inject_stuck_halt(session) {
+            return halt;
+        }
+        if let Some(reread) = self.try_force_conformance_reread(session) {
+            return reread;
+        }
+        self.log(format!(
+            "\x1b[1;31m>> [STUCK NODE] {} all-duplicate proposal batches with no new evidence. Failing node early.\x1b[0m",
+            stuck_count
+        ));
+        session.local_evidence.push_str(
+            "[STUCK_NODE] Repeated duplicate proposals with no new evidence; contract still unmet.\n",
+        );
+        AntiLoopOutcome::StuckNodeFailed { belief: session.graph.best_hypothesis_belief() }
+    }
+
+    fn try_inject_stuck_halt(&self, session: &mut EpistemicSession) -> Option<AntiLoopOutcome> {
+        let recon_done = crate::completion_engine::SubgoalCompletionEngine::reconnaissance_complete(
+            &session.contract,
+            &session.local_evidence,
+            1.0,
+        );
+        let already_injected =
+            crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
+                .contains(crate::evidence_markers::tag::STUCK_HALT_INJECTED);
+        if !recon_done
+            || already_injected
+            || session.contract.is_mutation_task
+            || !session.contract.required_artifact_paths.is_empty()
+        {
+            return None;
+        }
+        self.log(
+            "\x1b[1;33m>> [STUCK NODE] Recon complete; injecting evidence-derived halt instead of failing.\x1b[0m"
+                .to_string(),
+        );
+        session.local_evidence.push_str(
+            "[STUCK_HALT_INJECTED] Injecting evidence-derived halt after repeated duplicate proposals.\n",
+        );
+        Some(AntiLoopOutcome::Proceed(vec![AgentAction::Halt {
+            _thought_process: None,
+            reasoning: crate::cortical_loop::strategize::auto_halt_report_gate_pass(
+                &session.local_evidence,
+            ),
+        }]))
+    }
+
+    fn try_force_conformance_reread(
+        &self,
+        session: &mut EpistemicSession,
+    ) -> Option<AntiLoopOutcome> {
+        let reread_count =
+            crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
+                .matches("[STUCK_FORCED_REREAD]")
+                .count();
+        if reread_count >= 2
+            || !session
+                .local_evidence
+                .contains(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
+        {
+            return None;
+        }
+        let path = find_stale_conformance_read_path(&session.local_evidence)?;
+        self.log(format!(
+            "\x1b[1;33m>> [STUCK FORCED REREAD] Stuck during conformance repair; forcing re-read of `{}`.\x1b[0m",
+            path
+        ));
+        session.local_evidence.push_str(&format!(
+            "[STUCK_FORCED_REREAD] Stuck during conformance repair. The next action MUST be read_file:{} to see the current file state. Do NOT propose any diff_patch until you have re-read the file.\n",
+            path
+        ));
+        Some(AntiLoopOutcome::NeedsStrategize)
+    }
+}
+
+fn is_refused_read_only_repeat(session: &EpistemicSession, action: &AgentAction) -> bool {
+    session.contract.read_only
+        && crate::cortical::read_only_gate::violates_read_only(action)
+        && !crate::cortical::read_only_gate::is_required_report_write(
+            action,
+            &session.contract.required_artifact_paths,
+        )
+        && crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
+            .contains(crate::evidence_markers::tag::READ_ONLY_VIOLATION)
+}
+
+fn format_loop_veto_observation(vetoed_keys: &[String]) -> String {
+    let patch_fn_repeat = vetoed_keys.iter().any(|k| k.starts_with("patch_function:"));
+    let edit_repeat = patch_fn_repeat
+        || vetoed_keys
+            .iter()
+            .any(|k| k.starts_with("replace_lines:") || k.starts_with("diff_patch:"));
+    let write_repeat = vetoed_keys.iter().any(|k| k.starts_with("write_file:"));
+    if patch_fn_repeat {
+        format!(
+            "[LOOP_VETO] Identical patch_function body already attempted ({}). Do NOT repeat that body or keep editing that stalled symbol; write a genuinely different fix or patch the NEXT failing symbol.",
+            vetoed_keys.join(", ")
+        )
+    } else if edit_repeat {
+        format!(
+            "[LOOP_VETO] Identical replace_lines/diff_patch already attempted ({}). Change the target line range, fix indentation, or use `diff_patch` -- NEVER repeat the prior edit.",
+            vetoed_keys.join(", ")
+        )
+    } else if write_repeat {
+        format!(
+            "[LOOP_VETO] Identical write_file content already attempted ({}). \
+             You MUST rewrite `content` with substantially new, expanded findings from evidence — NEVER repeat the prior text.",
+            vetoed_keys.join(", ")
+        )
+    } else {
+        format!(
+            "[LOOP_VETO] All proposed actions already attempted: {}. \
+             Must choose different action(s).",
+            vetoed_keys.join(", ")
+        )
+    }
+}
+
+fn find_stale_conformance_read_path(evidence: &str) -> Option<String> {
+    evidence
+        .lines()
+        .rev()
+        .find(|l| l.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED))
+        .and_then(|l| {
+            l.find('`').and_then(|i| l[i + 1..].find('`').map(|j| l[i + 1..i + 1 + j].to_string()))
+        })
+        .filter(|path| {
+            let last_read = evidence.rfind(&format!("[READ_OK] {}", path));
+            let last_mut = [
+                evidence.rfind(&format!("[WRITE_OK] {}", path)),
+                evidence.rfind(&format!("[REPLACE_LINES_OK] {}", path)),
+                evidence.rfind(&format!("[DIFF_PATCH_OK] {}", path)),
+                evidence
+                    .rfind(&format!("[CONFORMANCE_EDIT_NOTE] Surgical edit applied to `{}`", path)),
+            ]
+            .into_iter()
+            .flatten()
+            .max();
+            last_mut.is_some_and(|m| last_read.is_none_or(|r| m > r))
+        })
 }
 
 /// Actions whose result depends on the current state of the workspace. The same

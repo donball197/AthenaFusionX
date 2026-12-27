@@ -22,198 +22,159 @@ pub(crate) fn action_advances_unmet_contract_condition(
     session: &EpistemicSession,
     mission: &str,
 ) -> bool {
+    session
+        .contract
+        .conditions
+        .iter()
+        .filter(|cond| !condition_is_met(cond, &session.local_evidence))
+        .any(|cond| condition_advances_action(cond, action, mission))
+}
+
+fn condition_advances_action(
+    cond: &crate::completion_engine::CompletionCondition,
+    action: &AgentAction,
+    mission: &str,
+) -> bool {
     use crate::completion_engine::CompletionCondition as CC;
-
-    for cond in &session.contract.conditions {
-        if condition_is_met(cond, &session.local_evidence) {
-            continue;
+    match cond {
+        CC::ReadMarkerAcquired => {
+            match crate::cortical::util::extract_named_target(mission, "READ_OK:") {
+                Some(target) => matches!(
+                    action,
+                    AgentAction::ReadFile { path, .. }
+                    | AgentAction::ReadFileChunk { path, .. } if path.trim() == target
+                ),
+                None => matches!(
+                    action,
+                    AgentAction::ReadFile { .. } | AgentAction::ReadFileChunk { .. }
+                ),
+            }
         }
-        let advances = match cond {
-            CC::ReadMarkerAcquired => {
-                match crate::cortical::util::extract_named_target(mission, "READ_OK:") {
-                    Some(target) => {
-                        matches!(
-                            action,
-                            AgentAction::ReadFile { path, .. } if path.trim() == target
-                        ) || matches!(
-                            action,
-                            AgentAction::ReadFileChunk { path, .. } if path.trim() == target
-                        )
-                    }
-                    None => matches!(
-                        action,
-                        AgentAction::ReadFile { .. } | AgentAction::ReadFileChunk { .. }
-                    ),
-                }
-            }
-            CC::ReadPathAcquired { path: target } => {
-                matches!(
-                    action,
-                    AgentAction::ReadFile { path, .. } if same_workspace_path(path, target)
-                ) || matches!(
-                    action,
-                    AgentAction::ReadFileChunk { path, .. } if same_workspace_path(path, target)
-                )
-            }
-            CC::SearchMarkerAcquired => matches!(action, AgentAction::SearchCode { .. }),
-            CC::SearchTermAcquired { term } => {
-                let expected = term.trim();
-
-                if expected.is_empty() {
-                    false
-                } else {
-                    // Match the evidence verifier's path:term convention.
-                    // A colon is a path separator only when its prefix
-                    // actually resembles a workspace path.
-                    let (expected_path, expected_term) = match expected.split_once(':') {
-                        Some((candidate_path, candidate_term))
-                            if crate::evidence_markers::looks_like_workspace_path(
-                                candidate_path.trim(),
-                            ) =>
-                        {
-                            (Some(candidate_path.trim()), candidate_term.trim())
-                        }
-                        _ => (None, expected),
-                    };
-
-                    if expected_term.is_empty() {
-                        false
-                    } else {
-                        matches!(
-                            action,
-                            AgentAction::SearchCode { path, query, .. }
-                                if !query.trim().is_empty()
-                                    && query
-                                        .trim()
-                                        .to_lowercase()
-                                        .contains(
-                                            &expected_term.to_lowercase()
-                                        )
-                                    && expected_path.is_none_or(
-                                        |target| {
-                                            let effective_path =
-                                                if path.trim().is_empty() {
-                                                    "crates"
-                                                } else {
-                                                    path.trim()
-                                                };
-
-                                            workspace_path_covers(
-                                                effective_path,
-                                                target,
-                                            )
-                                        }
-                                    )
-                        )
-                    }
-                }
-            }
-            CC::SearchCheckedAcquired { target } => search_action_matches_target(action, target),
-            CC::SearchMemoryMarkerAcquired => {
-                matches!(action, AgentAction::SearchMemory { .. })
-            }
-            CC::WriteMarkerAcquired => {
-                match crate::cortical::util::extract_named_target(mission, "WRITE_OK:") {
-                    Some(target) => {
-                        matches!(
-                            action,
-                            AgentAction::WriteFile { path, .. } if path.trim() == target
-                        ) || matches!(
+        CC::ReadPathAcquired { path: target } => matches!(
+            action,
+            AgentAction::ReadFile { path, .. }
+            | AgentAction::ReadFileChunk { path, .. } if same_workspace_path(path, target)
+        ),
+        CC::SearchMarkerAcquired => matches!(action, AgentAction::SearchCode { .. }),
+        CC::SearchTermAcquired { term } => search_term_advances_action(action, term),
+        CC::SearchCheckedAcquired { target } => search_action_matches_target(action, target),
+        CC::SearchMemoryMarkerAcquired => matches!(action, AgentAction::SearchMemory { .. }),
+        CC::WriteMarkerAcquired => {
+            match crate::cortical::util::extract_named_target(mission, "WRITE_OK:") {
+                Some(target) => {
+                    matches!(action, AgentAction::WriteFile { path, .. } if path.trim() == target)
+                        || matches!(
                             action,
                             AgentAction::SynthesizeReport { output_path, .. }
                                 if output_path.trim() == target
                         )
-                    }
-                    None => matches!(
-                        action,
-                        AgentAction::WriteFile { .. } | AgentAction::SynthesizeReport { .. }
-                    ),
                 }
-            }
-            CC::WritePathAcquired { path: target } => {
-                matches!(
+                None => matches!(
                     action,
-                    AgentAction::WriteFile { path, .. } if path.trim() == target
-                ) || matches!(
+                    AgentAction::WriteFile { .. } | AgentAction::SynthesizeReport { .. }
+                ),
+            }
+        }
+        CC::WritePathAcquired { path: target } => {
+            matches!(action, AgentAction::WriteFile { path, .. } if path.trim() == target)
+                || matches!(
                     action,
                     AgentAction::SynthesizeReport { output_path, .. }
                         if output_path.trim() == target
                 )
-            }
-            CC::PatchMarkerAcquired => {
-                match crate::cortical::util::extract_named_target(mission, "PATCH_FUNCTION_OK:") {
-                    Some(target) => {
-                        let mut parts = target.splitn(2, ':');
-                        let expected_path = parts.next().unwrap_or("").trim();
-                        let expected_fn = parts.next().unwrap_or("").trim();
-                        if expected_path.is_empty() || expected_fn.is_empty() {
-                            matches!(
-                                action,
-                                AgentAction::PatchFunction { .. }
-                                    | AgentAction::DiffPatch { .. }
-                                    | AgentAction::ReplaceLines { .. }
-                            )
-                        } else {
-                            matches!(
-                                action,
-                                AgentAction::PatchFunction { path, function_name, .. }
-                                    if path.trim() == expected_path
-                                        && function_name.trim() == expected_fn
-                            )
-                        }
-                    }
-                    None => matches!(
-                        action,
-                        AgentAction::PatchFunction { .. }
-                            | AgentAction::DiffPatch { .. }
-                            | AgentAction::ReplaceLines { .. }
-                    ),
-                }
-            }
-            CC::PatchPathAcquired { kind, path: target_path, function_name } => {
-                patch_action_matches_condition(action, kind, target_path, function_name.as_deref())
-            }
-            CC::CommandMarkerAcquired => {
-                matches!(action, AgentAction::ExecuteCommand { .. })
-            }
-            CC::CommandExecutionVerified { .. } | CC::MathematicalExecutionVerified { .. } => {
-                matches!(action, AgentAction::ExecuteCommand { .. })
-            }
-            CC::ReadFunctionMarkerAcquired { .. } => {
-                match crate::cortical::util::extract_named_target(mission, "READ_FUNCTION_OK:") {
-                    Some(target) => {
-                        let mut parts = target.splitn(2, ':');
-                        let expected_path = parts.next().unwrap_or("").trim();
-                        let expected_fn = parts.next().unwrap_or("").trim();
-                        if expected_path.is_empty() || expected_fn.is_empty() {
-                            matches!(action, AgentAction::ReadFunction { .. })
-                        } else {
-                            matches!(
-                                action,
-                                AgentAction::ReadFunction { path, function_name, .. }
-                                    if path.trim() == expected_path
-                                        && function_name.trim() == expected_fn
-                            )
-                        }
-                    }
-                    None => matches!(action, AgentAction::ReadFunction { .. }),
-                }
-            }
-            CC::SourceCodeEvidenceRequired => matches!(
-                action,
-                AgentAction::ReadFile { .. }
-                    | AgentAction::ReadFileChunk { .. }
-                    | AgentAction::SearchCode { .. }
-            ),
-            CC::HaltDelivered => matches!(action, AgentAction::Halt { .. }),
-            CC::ExpectedFailureEvidenced => matches!(action, AgentAction::ExecuteCommand { .. }),
-            CC::LineageEvidenceAcquired | CC::MinBeliefScore(_) => false,
-        };
-        if advances {
-            return true;
         }
+        CC::PatchMarkerAcquired => {
+            named_function_marker_advances_action(action, mission, "PATCH_FUNCTION_OK:", true)
+        }
+        CC::PatchPathAcquired { kind, path: target_path, function_name } => {
+            patch_action_matches_condition(action, kind, target_path, function_name.as_deref())
+        }
+        CC::CommandMarkerAcquired
+        | CC::CommandExecutionVerified { .. }
+        | CC::MathematicalExecutionVerified { .. }
+        | CC::ExpectedFailureEvidenced => matches!(action, AgentAction::ExecuteCommand { .. }),
+        CC::ReadFunctionMarkerAcquired { .. } => {
+            named_function_marker_advances_action(action, mission, "READ_FUNCTION_OK:", false)
+        }
+        CC::SourceCodeEvidenceRequired => matches!(
+            action,
+            AgentAction::ReadFile { .. }
+                | AgentAction::ReadFileChunk { .. }
+                | AgentAction::SearchCode { .. }
+        ),
+        CC::HaltDelivered => matches!(action, AgentAction::Halt { .. }),
+        CC::LineageEvidenceAcquired | CC::MinBeliefScore(_) => false,
     }
-    false
+}
+
+fn search_term_advances_action(action: &AgentAction, term: &str) -> bool {
+    let expected = term.trim();
+    if expected.is_empty() {
+        return false;
+    }
+    let (expected_path, expected_term) = match expected.split_once(':') {
+        Some((candidate_path, candidate_term))
+            if crate::evidence_markers::looks_like_workspace_path(candidate_path.trim()) =>
+        {
+            (Some(candidate_path.trim()), candidate_term.trim())
+        }
+        _ => (None, expected),
+    };
+    if expected_term.is_empty() {
+        return false;
+    }
+    matches!(
+        action,
+        AgentAction::SearchCode { path, query, .. }
+            if !query.trim().is_empty()
+                && query.trim().to_lowercase().contains(&expected_term.to_lowercase())
+                && expected_path.is_none_or(|target| {
+                    let effective_path = if path.trim().is_empty() { "crates" } else { path.trim() };
+                    workspace_path_covers(effective_path, target)
+                })
+    )
+}
+
+fn named_function_marker_advances_action(
+    action: &AgentAction,
+    mission: &str,
+    marker_prefix: &str,
+    is_patch: bool,
+) -> bool {
+    let fallback_matches = |act: &AgentAction| {
+        if is_patch {
+            matches!(
+                act,
+                AgentAction::PatchFunction { .. }
+                    | AgentAction::DiffPatch { .. }
+                    | AgentAction::ReplaceLines { .. }
+            )
+        } else {
+            matches!(act, AgentAction::ReadFunction { .. })
+        }
+    };
+    let Some(target) = crate::cortical::util::extract_named_target(mission, marker_prefix) else {
+        return fallback_matches(action);
+    };
+    let mut parts = target.splitn(2, ':');
+    let expected_path = parts.next().unwrap_or("").trim();
+    let expected_fn = parts.next().unwrap_or("").trim();
+    if expected_path.is_empty() || expected_fn.is_empty() {
+        return fallback_matches(action);
+    }
+    if is_patch {
+        matches!(
+            action,
+            AgentAction::PatchFunction { path, function_name, .. }
+                if path.trim() == expected_path && function_name.trim() == expected_fn
+        )
+    } else {
+        matches!(
+            action,
+            AgentAction::ReadFunction { path, function_name, .. }
+                if path.trim() == expected_path && function_name.trim() == expected_fn
+        )
+    }
 }
 
 /// True when a SearchCode action targets the path and query declared

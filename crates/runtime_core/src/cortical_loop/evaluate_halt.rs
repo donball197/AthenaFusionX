@@ -89,103 +89,35 @@ impl CorticalLoop {
         eval: &crate::epistemic_engine::CriticResponse,
         eval_after: f32,
     ) -> Option<CortexState> {
-        let has_unwritten_artifacts = !session.contract.read_only
-            && session.contract.required_artifact_paths.iter().any(|a| {
-                let marker_ok = format!("{} {}", crate::evidence_markers::tag::WRITE_OK, a.path);
-                let accepted_ok =
-                    format!("{} {}", crate::evidence_markers::tag::WRITE_ACCEPTED, a.path);
-                !crate::evidence_markers::has_artifact_write(&session.local_evidence, &a.path)
-                    && !session.local_evidence.contains(&marker_ok)
-                    && !session.local_evidence.contains(&accepted_ok)
-            });
-
-        if is_halt_action && has_unwritten_artifacts {
-            self.log(format!("\x1b[1;33m>> [CORTEX] Terminal HALT rejected: Required deliverable(s) {:?} not yet written.\x1b[0m",
-                session.contract.required_artifact_paths.iter().map(|a| &a.path).collect::<Vec<_>>()));
-            if let Some(pos) = session.local_evidence.rfind(evidence) {
-                session.local_evidence.replace_range(pos..pos + evidence.len(), "");
-            }
-            session.local_evidence.push_str("\n[HALT_REJECTED] You cannot halt. The required output deliverable has not been written yet. You MUST write the final file now.\n");
-            append_eval_journal(
-                session.best_hypothesis_id,
+        if is_halt_action && has_unwritten_required_artifacts(session) {
+            self.log(format!(
+                "\x1b[1;33m>> [CORTEX] Terminal HALT rejected: Required deliverable(s) {:?} not yet written.\x1b[0m",
+                session.contract.required_artifact_paths.iter().map(|a| &a.path).collect::<Vec<_>>()
+            ));
+            return Some(reject_halt_to_strategize(
+                session,
                 h_content,
-                "halt_rejected:unwritten_artifacts".into(),
+                "halt_rejected:unwritten_artifacts",
                 evidence,
+                "\n[HALT_REJECTED] You cannot halt. The required output deliverable has not been written yet. You MUST write the final file now.\n",
                 belief,
                 eval_after,
                 eval.confidence_modifier,
-            );
-            return Some(CortexState::Strategize);
+                false,
+            ));
         }
 
-        // DETERMINISTIC HALT-CLAIM GATE (read-only audits): every backticked
-        // symbol in the report must exist in evidence actually read.
-        if is_halt_action && session.contract.read_only {
-            let corpus = crate::cortical::halt_claims::verification_corpus(
-                &session.local_evidence,
-                evidence,
-            );
-            let bad =
-                crate::cortical::halt_claims::unverified_symbols_in_halt(executed_action, &corpus);
-            if !bad.is_empty() {
-                self.log(format!(
-                    "\x1b[1;31m>> [HALT CLAIM GATE] Unverified symbols in report: {:?}. Rejecting halt.\x1b[0m",
-                    bad
-                ));
-                if let Some(pos) = session.local_evidence.rfind(evidence) {
-                    session.local_evidence.replace_range(pos..pos + evidence.len(), "");
-                }
-                session.local_evidence.push_str(&format!(
-                    "\n[HALT_REJECTED_SYMBOLS] Report named symbols not found in any file content read: {}. Re-read the relevant ranges and cite only functions that appear in the evidence.\n",
-                    bad.join(", ")
-                ));
-                append_eval_journal(
-                    session.best_hypothesis_id,
-                    h_content,
-                    "halt_rejected:unverified_symbols".into(),
-                    evidence,
-                    belief,
-                    eval_after,
-                    eval.confidence_modifier,
-                );
-                return Some(CortexState::Strategize);
-            }
-        }
-
-        // HALT REPORT GATE: the report must be findings, not process or intent.
-        if is_halt_action
-            && session.contract.read_only
-            && session.contract.required_artifact_paths.is_empty()
-        {
-            let corpus = crate::cortical::halt_claims::verification_corpus(
-                &session.local_evidence,
-                evidence,
-            );
-            let report = crate::cortical::halt_claims::report_text(executed_action);
-            let defects = crate::cortical::halt_claims::report_defects(&report, &corpus);
-            if !defects.is_empty() {
-                self.log(format!(
-                    "\x1b[1;31m>> [HALT REPORT GATE] Rejecting halt: {:?}\x1b[0m",
-                    defects
-                ));
-                if let Some(pos) = session.local_evidence.rfind(evidence) {
-                    session.local_evidence.replace_range(pos..pos + evidence.len(), "");
-                }
-                session.local_evidence.push_str(&format!(
-                    "\n[HALT_REJECTED_REPORT] The halt `reasoning` field is this node's report. Do NOT call write_file unless this node's objective names a file to write; a later node writes the final file. Put the audit in the halt, citing only symbols present in THIS node's own evidence: each large function by name with its line range, plus concrete findings. Defects: {}\n",
-                    defects.join("; ")
-                ));
-                append_eval_journal(
-                    session.best_hypothesis_id,
-                    h_content,
-                    "halt_rejected:report_defects".into(),
-                    evidence,
-                    belief,
-                    eval_after,
-                    eval.confidence_modifier,
-                );
-                return Some(CortexState::Strategize);
-            }
+        if let Some(state) = self.check_readonly_halt_gates(
+            session,
+            h_content,
+            executed_action,
+            evidence,
+            belief,
+            is_halt_action,
+            eval.confidence_modifier,
+            eval_after,
+        ) {
+            return Some(state);
         }
 
         let current_belief = session
@@ -203,8 +135,6 @@ impl CorticalLoop {
                 if is_halt_action && session.contract.read_only { 1.0 } else { current_belief },
             );
 
-        // Physical-only completion: allow halt when all non-belief conditions
-        // are met even if MinBeliefScore is unmet.
         let physical_completion_ready = is_halt_action
             && !deterministic_contract_satisfied
             && crate::outcome_verifier::OutcomeVerifier::physical_contract_satisfied(
@@ -213,49 +143,16 @@ impl CorticalLoop {
                 &session.contract.conditions,
             );
 
-        // VERIFY-READ GATE: a written artifact must be read back (READ_OK after
-        // VERIFY_READ_PENDING) before a halt can complete the mission. Bounded:
-        // after 3 rejections the halt is allowed so the run cannot livelock.
         if is_halt_action && (deterministic_contract_satisfied || physical_completion_ready) {
-            let mut pending: Vec<String> = Vec::new();
-            for line in session.local_evidence.lines() {
-                let t = line.trim();
-                if let Some(p) = t.strip_prefix(crate::evidence_markers::tag::VERIFY_READ_PENDING) {
-                    let p = p.trim().to_string();
-                    if !p.is_empty() && !pending.contains(&p) {
-                        pending.push(p);
-                    }
-                } else if let Some(p) = t.strip_prefix(crate::evidence_markers::tag::READ_OK) {
-                    let p = p.trim();
-                    pending.retain(|q| q.as_str() != p);
-                }
-            }
-            let prior_rejects = session
-                .local_evidence
-                .matches(crate::evidence_markers::tag::HALT_REJECTED_VERIFY_READ)
-                .count();
-            if !pending.is_empty() && prior_rejects < 3 {
-                self.log(format!(
-                    "\x1b[1;33m>> [CORTEX] HALT rejected: artifact(s) {:?} written but never read back.\x1b[0m",
-                    pending
-                ));
-                if let Some(pos) = session.local_evidence.rfind(evidence) {
-                    session.local_evidence.replace_range(pos..pos + evidence.len(), "");
-                }
-                session.local_evidence.push_str(&format!(
-                    "\n[HALT_REJECTED_VERIFY_READ] Cannot halt: {} was written but not read back. read_file it now, check every file:line citation against the READ_OK body, then halt.\n",
-                    pending.join(", ")
-                ));
-                append_eval_journal(
-                    session.best_hypothesis_id,
-                    h_content,
-                    "halt_rejected:verify_read_pending".into(),
-                    evidence,
-                    belief,
-                    eval_after,
-                    eval.confidence_modifier,
-                );
-                return Some(CortexState::Strategize);
+            if let Some(state) = self.check_verify_read_pending_gate(
+                session,
+                h_content,
+                evidence,
+                belief,
+                eval_after,
+                eval.confidence_modifier,
+            ) {
+                return Some(state);
             }
         }
 
@@ -266,42 +163,19 @@ impl CorticalLoop {
             && deterministic_contract_satisfied
             && term_gate.is_command_halt_satisfied()
         {
-            self.log(
-                "\x1b[1;36m>> [CORTEX TERMINAL] Deterministic command contract satisfied by physical CMD_OK evidence. No additional model verification required. Node complete.\x1b[0m"
-                    .to_string(),
+            return Some(
+                self.complete_command_halt(
+                    session,
+                    h_id,
+                    h_content,
+                    executed_action,
+                    evidence,
+                    belief,
+                    current_belief,
+                    eval.confidence_modifier,
+                )
+                .await,
             );
-            append_eval_journal(
-                session.best_hypothesis_id,
-                h_content,
-                executed_action.chars().take(80).collect(),
-                evidence,
-                belief,
-                current_belief.max(0.95),
-                eval.confidence_modifier,
-            );
-
-            {
-                let conds: Vec<String> =
-                    session.contract.conditions.iter().map(|c| format!("{:?}", c)).collect();
-                let label =
-                    crate::episodic::canonical_strategy_label(h_content, &session.local_evidence);
-                if !label.is_empty() {
-                    crate::episodic::record_outcome_with_signature(
-                        &self.client,
-                        "http://127.0.0.1:9380/v1/embeddings",
-                        &session.contract.objective,
-                        &conds,
-                        &label,
-                        crate::episodic::EpisodeOutcome::Completed,
-                        &format!("{:?}", h_id),
-                    )
-                    .await;
-                }
-            }
-            return Some(CortexState::Complete {
-                belief: current_belief.max(0.95),
-                evidence: session.collect_evidence(h_id),
-            });
         }
 
         let eval_unresolved =
@@ -339,54 +213,231 @@ impl CorticalLoop {
         }
 
         if is_halt_action && !deterministic_contract_satisfied && !physical_completion_ready {
-            let unmet = crate::outcome_verifier::OutcomeVerifier::unmet_conditions(
-                &session.local_evidence,
-                current_belief,
-                &session.contract.conditions,
-            );
-            let halt_diag = {
-                let has_halt = session
-                    .local_evidence
-                    .lines()
-                    .any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::HALT));
-                let cited = crate::halt_gate::cited_ranges(&session.local_evidence);
-                let gate = crate::halt_gate::halt_range_gate(&session.local_evidence);
-                let ledgers: Vec<String> =
-                    crate::coverage::CoverageLedger::ingest_all_files(&session.local_evidence)
-                        .iter()
-                        .map(|l| format!("{:?}/{:.0}%", l.total_lines(), l.coverage_pct()))
-                        .collect();
-                format!(
-                    " [diag has_halt={} cited={:?} gate={:?} ledgers={:?}]",
-                    has_halt, cited, gate, ledgers
-                )
-            };
-            eprintln!("[HALT UNMET] {:?}{}", unmet, halt_diag);
-            eprintln!("[HALT UNMET] {:?}{}", unmet, halt_diag);
-            self.log(format!(
-                "\x1b[1;33m>> [CORTEX] HALT rejected: deterministic completion contract is not satisfied. Unmet: {:?}\x1b[0m",
-                unmet
-            ));
-            if let Some(pos) = session.local_evidence.rfind(evidence) {
-                session.local_evidence.replace_range(pos..pos + evidence.len(), "");
-            }
-            session.local_evidence.push_str(&format!(
-                "\n[HALT_REJECTED] Deterministic completion contract not satisfied. Unmet: {:?}{}\n",
-                unmet, halt_diag
-            ));
-            append_eval_journal(
-                session.best_hypothesis_id,
+            return Some(self.reject_unmet_halt_contract(
+                session,
                 h_content,
-                "halt_rejected:contract_unmet".into(),
                 evidence,
                 belief,
+                current_belief,
                 eval_after,
                 eval.confidence_modifier,
-            );
-            return Some(CortexState::Strategize);
+            ));
         }
 
         None
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn complete_command_halt(
+        &mut self,
+        session: &EpistemicSession,
+        h_id: Uuid,
+        h_content: &str,
+        executed_action: &str,
+        evidence: &str,
+        belief: f32,
+        current_belief: f32,
+        eval_modifier: f32,
+    ) -> CortexState {
+        self.log(
+            "\x1b[1;36m>> [CORTEX TERMINAL] Deterministic command contract satisfied by physical CMD_OK evidence. No additional model verification required. Node complete.\x1b[0m"
+                .to_string(),
+        );
+        append_eval_journal(
+            session.best_hypothesis_id,
+            h_content,
+            executed_action.chars().take(80).collect(),
+            evidence,
+            belief,
+            current_belief.max(0.95),
+            eval_modifier,
+        );
+        self.record_halt_episode_outcome(
+            session,
+            h_id,
+            h_content,
+            crate::episodic::EpisodeOutcome::Completed,
+        )
+        .await;
+        CortexState::Complete {
+            belief: current_belief.max(0.95),
+            evidence: session.collect_evidence(h_id),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_readonly_halt_gates(
+        &mut self,
+        session: &mut EpistemicSession,
+        h_content: &str,
+        executed_action: &str,
+        evidence: &str,
+        belief: f32,
+        is_halt_action: bool,
+        eval_modifier: f32,
+        eval_after: f32,
+    ) -> Option<CortexState> {
+        if !(is_halt_action && session.contract.read_only) {
+            return None;
+        }
+        let corpus =
+            crate::cortical::halt_claims::verification_corpus(&session.local_evidence, evidence);
+        let bad =
+            crate::cortical::halt_claims::unverified_symbols_in_halt(executed_action, &corpus);
+        if !bad.is_empty() {
+            self.log(format!(
+                "\x1b[1;31m>> [HALT CLAIM GATE] Unverified symbols in report: {:?}. Rejecting halt.\x1b[0m",
+                bad
+            ));
+            let marker = format!(
+                "\n[HALT_REJECTED_SYMBOLS] Report named symbols not found in any file content read: {}. Re-read the relevant ranges and cite only functions that appear in the evidence.\n",
+                bad.join(", ")
+            );
+            return Some(reject_halt_to_strategize(
+                session,
+                h_content,
+                "halt_rejected:unverified_symbols",
+                evidence,
+                &marker,
+                belief,
+                eval_after,
+                eval_modifier,
+                false,
+            ));
+        }
+
+        if session.contract.required_artifact_paths.is_empty() {
+            let report = crate::cortical::halt_claims::report_text(executed_action);
+            let defects = crate::cortical::halt_claims::report_defects(&report, &corpus);
+            if !defects.is_empty() {
+                self.log(format!(
+                    "\x1b[1;31m>> [HALT REPORT GATE] Rejecting halt: {:?}\x1b[0m",
+                    defects
+                ));
+                let marker = format!(
+                    "\n[HALT_REJECTED_REPORT] The halt `reasoning` field is this node's report. Do NOT call write_file unless this node's objective names a file to write; a later node writes the final file. Put the audit in the halt, citing only symbols present in THIS node's own evidence: each large function by name with its line range, plus concrete findings. Defects: {}\n",
+                    defects.join("; ")
+                );
+                return Some(reject_halt_to_strategize(
+                    session,
+                    h_content,
+                    "halt_rejected:report_defects",
+                    evidence,
+                    &marker,
+                    belief,
+                    eval_after,
+                    eval_modifier,
+                    false,
+                ));
+            }
+        }
+        None
+    }
+
+    fn check_verify_read_pending_gate(
+        &mut self,
+        session: &mut EpistemicSession,
+        h_content: &str,
+        evidence: &str,
+        belief: f32,
+        eval_after: f32,
+        eval_modifier: f32,
+    ) -> Option<CortexState> {
+        let mut pending: Vec<String> = Vec::new();
+        for line in session.local_evidence.lines() {
+            let t = line.trim();
+            if let Some(p) = t.strip_prefix(crate::evidence_markers::tag::VERIFY_READ_PENDING) {
+                let p = p.trim().to_string();
+                if !p.is_empty() && !pending.contains(&p) {
+                    pending.push(p);
+                }
+            } else if let Some(p) = t.strip_prefix(crate::evidence_markers::tag::READ_OK) {
+                let p = p.trim();
+                pending.retain(|q| q.as_str() != p);
+            }
+        }
+        let prior_rejects = session
+            .local_evidence
+            .matches(crate::evidence_markers::tag::HALT_REJECTED_VERIFY_READ)
+            .count();
+        if !pending.is_empty() && prior_rejects < 3 {
+            self.log(format!(
+                "\x1b[1;33m>> [CORTEX] HALT rejected: artifact(s) {:?} written but never read back.\x1b[0m",
+                pending
+            ));
+            let marker = format!(
+                "\n[HALT_REJECTED_VERIFY_READ] Cannot halt: {} was written but not read back. read_file it now, check every file:line citation against the READ_OK body, then halt.\n",
+                pending.join(", ")
+            );
+            return Some(reject_halt_to_strategize(
+                session,
+                h_content,
+                "halt_rejected:verify_read_pending",
+                evidence,
+                &marker,
+                belief,
+                eval_after,
+                eval_modifier,
+                false,
+            ));
+        }
+        None
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn reject_unmet_halt_contract(
+        &mut self,
+        session: &mut EpistemicSession,
+        h_content: &str,
+        evidence: &str,
+        belief: f32,
+        current_belief: f32,
+        eval_after: f32,
+        eval_modifier: f32,
+    ) -> CortexState {
+        let unmet = crate::outcome_verifier::OutcomeVerifier::unmet_conditions(
+            &session.local_evidence,
+            current_belief,
+            &session.contract.conditions,
+        );
+        let halt_diag = {
+            let has_halt = session
+                .local_evidence
+                .lines()
+                .any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::HALT));
+            let cited = crate::halt_gate::cited_ranges(&session.local_evidence);
+            let gate = crate::halt_gate::halt_range_gate(&session.local_evidence);
+            let ledgers: Vec<String> =
+                crate::coverage::CoverageLedger::ingest_all_files(&session.local_evidence)
+                    .iter()
+                    .map(|l| format!("{:?}/{:.0}%", l.total_lines(), l.coverage_pct()))
+                    .collect();
+            format!(
+                " [diag has_halt={} cited={:?} gate={:?} ledgers={:?}]",
+                has_halt, cited, gate, ledgers
+            )
+        };
+        eprintln!("[HALT UNMET] {:?}{}", unmet, halt_diag);
+        eprintln!("[HALT UNMET] {:?}{}", unmet, halt_diag);
+        self.log(format!(
+            "\x1b[1;33m>> [CORTEX] HALT rejected: deterministic completion contract is not satisfied. Unmet: {:?}\x1b[0m",
+            unmet
+        ));
+        let marker = format!(
+            "\n[HALT_REJECTED] Deterministic completion contract not satisfied. Unmet: {:?}{}\n",
+            unmet, halt_diag
+        );
+        reject_halt_to_strategize(
+            session,
+            h_content,
+            "halt_rejected:contract_unmet",
+            evidence,
+            &marker,
+            belief,
+            eval_after,
+            eval_modifier,
+            false,
+        )
     }
 
     fn check_halt_doc_contracts(
@@ -424,31 +475,51 @@ impl CorticalLoop {
             if !defs.is_empty() {
                 let msg = defs.join("; ");
                 self.log(format!(
-                    "\x1b[1;33m>> [CORTEX] Terminal HALT rejected: \
-`{}` invalid: {}\x1b[0m",
+                    "\x1b[1;33m>> [CORTEX] Terminal HALT rejected: `{}` invalid: {}\x1b[0m",
                     p.path, msg
                 ));
-                if let Some(pos) = session.local_evidence.rfind(evidence) {
-                    session.local_evidence.replace_range(pos..pos + evidence.len(), "");
-                }
-                session.local_evidence.push_str(&format!(
-                    "\n[HALT_REJECTED] Deliverable `{}` fails \
-verification: {}. Rewrite the complete artifact before halting.\n",
+                let marker = format!(
+                    "\n[HALT_REJECTED] Deliverable `{}` fails verification: {}. Rewrite the complete artifact before halting.\n",
                     p.path, msg
-                ));
-                append_eval_journal(
-                    session.best_hypothesis_id,
+                );
+                return Some(reject_halt_to_strategize(
+                    session,
                     h_content,
-                    "halt_rejected:artifact_contract".into(),
+                    "halt_rejected:artifact_contract",
                     evidence,
+                    &marker,
                     belief,
                     eval_after,
                     eval_modifier,
-                );
-                return Some(CortexState::Strategize);
+                    false,
+                ));
             }
         }
         None
+    }
+
+    async fn record_halt_episode_outcome(
+        &self,
+        session: &EpistemicSession,
+        h_id: Uuid,
+        h_content: &str,
+        outcome: crate::episodic::EpisodeOutcome,
+    ) {
+        let conds: Vec<String> =
+            session.contract.conditions.iter().map(|c| format!("{:?}", c)).collect();
+        let label = crate::episodic::canonical_strategy_label(h_content, &session.local_evidence);
+        if !label.is_empty() {
+            crate::episodic::record_outcome_with_signature(
+                &self.client,
+                "http://127.0.0.1:9380/v1/embeddings",
+                &session.contract.objective,
+                &conds,
+                &label,
+                outcome,
+                &format!("{:?}", h_id),
+            )
+            .await;
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -471,50 +542,9 @@ verification: {}. Rewrite the complete artifact before halting.\n",
             "MISSION OBJECTIVE:\n{}\n\nCURRENT STRATEGY:\n{}",
             session.contract.objective, h_content
         );
-
         self.log(
             "\x1b[1;35m>> [CORTEX] HALT proposed. Running node-level epistemic verification...\x1b[0m"
                 .to_string(),
-        );
-
-        let sanitized_history = {
-            let mut kept = Vec::new();
-            let mut in_halt = false;
-            for line in session.local_evidence.lines() {
-                let t = line.trim_start();
-                if t.starts_with(crate::evidence_markers::tag::HALT) {
-                    in_halt = true;
-                    continue;
-                }
-                if in_halt {
-                    if t.starts_with('[')
-                        && t.find(']').is_some_and(|i| {
-                            i >= 3
-                                && t[1..i].chars().all(|c| {
-                                    c.is_ascii_uppercase()
-                                        || c.is_ascii_digit()
-                                        || matches!(c, '_' | ' ' | '-' | ':')
-                                })
-                        })
-                    {
-                        in_halt = false;
-                    } else {
-                        continue;
-                    }
-                }
-                if !line.contains(crate::evidence_markers::tag::HALT_REJECTED_PREFIX)
-                    && !line.contains(crate::evidence_markers::tag::LOOP_VETO)
-                    && !line.contains(crate::evidence_markers::tag::CRITIC_REPEAT_VETO)
-                {
-                    kept.push(line);
-                }
-            }
-            kept.join("\n")
-        };
-
-        let verification_evidence = format!(
-            "CURRENT-TURN PHYSICAL EVIDENCE:\n{}\n\n                         HISTORICAL TASK EVIDENCE (CONTEXT ONLY):\n{}",
-            evidence, sanitized_history
         );
 
         if let Some(state) = self.check_halt_doc_contracts(
@@ -528,34 +558,8 @@ verification: {}. Rewrite the complete artifact before halting.\n",
             return state;
         }
 
-        // A write-artifact mission is judged on the artifact itself: the evidence
-        // otherwise holds only `[WRITE_OK] <path>`, never the content.
-        let mut halt_summary_mismatch: Option<(String, String)> = None;
-        let verification_evidence = {
-            let mut v = verification_evidence;
-            for p in &session.contract.required_artifact_paths {
-                if let Ok(body) = std::fs::read_to_string(&p.path) {
-                    if halt_summary_mismatch.is_none()
-                        && crate::cortical::halt_claims::is_report_artifact(&p.path)
-                    {
-                        if let Some(reason) =
-                            crate::cortical::halt_claims::halt_root_cause_conflicts_with_artifact(
-                                executed_action,
-                                &body,
-                            )
-                        {
-                            halt_summary_mismatch = Some((p.path.clone(), reason));
-                        }
-                    }
-                    let body: String = body.chars().take(12_000).collect();
-                    v.push_str(&format!("\n\nARTIFACT CONTENT ({}):\n{}", p.path, body));
-                }
-            }
-            v
-        };
-
-        let _ = halt_summary_mismatch;
-
+        let verification_evidence =
+            build_halt_verification_evidence(session, executed_action, evidence);
         let (det_artifacts_verified, mut det_defects) =
             verify_halt_deterministic_artifacts(session, executed_action);
         det_defects.extend(crate::cortical::halt_claims::quoted_signature_conflicts(
@@ -571,6 +575,98 @@ verification: {}. Rewrite the complete artifact before halting.\n",
             has_unread_gap,
         );
 
+        if let Some(state) = self.check_halt_deterministic_defects(
+            session,
+            h_content,
+            executed_action,
+            evidence,
+            belief,
+            eval_after,
+            eval.confidence_modifier,
+            &det_defects,
+        ) {
+            return state;
+        }
+
+        match EpistemicEngine::verify_outcome(
+            &self.client,
+            &self.api_key,
+            &strategy_for_verification,
+            executed_action,
+            &verification_evidence,
+        )
+        .await
+        .map(|mut r| {
+            r.deterministic_checks_passed = det_checks_passed;
+            r
+        }) {
+            Ok(report)
+                if report.goal_satisfied
+                    && report.model_review_passed
+                    && report.deterministic_checks_passed
+                    && report.evidence_confidence >= 0.75 =>
+            {
+                self.complete_verified_halt(
+                    session,
+                    h_id,
+                    h_content,
+                    executed_action,
+                    evidence,
+                    belief,
+                    eval.confidence_modifier,
+                    report.evidence_confidence,
+                )
+                .await
+            }
+            Ok(report) => {
+                self.reject_verified_halt_report(
+                    session,
+                    h_id,
+                    h_content,
+                    evidence,
+                    belief,
+                    eval_after,
+                    eval.confidence_modifier,
+                    report.goal_satisfied,
+                    report.model_review_passed,
+                    report.deterministic_checks_passed,
+                    report.evidence_confidence,
+                    &report.rationale,
+                )
+                .await
+            }
+            Err(e) => {
+                self.log(format!(
+                    "\x1b[1;33m>> [CORTEX] HALT verification unavailable: {}. Continuing mission instead of terminating.\x1b[0m",
+                    e
+                ));
+                reject_halt_to_strategize(
+                    session,
+                    h_content,
+                    "halt_rejected:verify_err",
+                    evidence,
+                    "",
+                    belief,
+                    eval_after,
+                    eval.confidence_modifier,
+                    true,
+                )
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_halt_deterministic_defects(
+        &mut self,
+        session: &mut EpistemicSession,
+        h_content: &str,
+        executed_action: &str,
+        evidence: &str,
+        belief: f32,
+        eval_after: f32,
+        eval_modifier: f32,
+        det_defects: &[String],
+    ) -> Option<CortexState> {
         let mut pc = crate::cortical::halt_claims::pass_count_conflicts(
             executed_action,
             &session.local_evidence,
@@ -580,12 +676,10 @@ verification: {}. Rewrite the complete artifact before halting.\n",
             let msg = pc.join(" | ");
             self.log(format!(">> [CORTEX] Pass-count gate rejected HALT: {msg}"));
             session.local_evidence.push_str(&format!(
-                "
-[HALT_REJECTED_SUMMARY_MISMATCH] {msg}. Rewrite the HALT text to match the command output. Do not modify files or add tests.
-"
+                "\n[HALT_REJECTED_SUMMARY_MISMATCH] {msg}. Rewrite the HALT text to match the command output. Do not modify files or add tests.\n"
             ));
             session.forget_last_halt();
-            return CortexState::Strategize;
+            return Some(CortexState::Strategize);
         }
 
         if !det_defects.is_empty() {
@@ -606,152 +700,207 @@ verification: {}. Rewrite the complete artifact before halting.\n",
                 evidence,
                 belief,
                 eval_after,
-                eval.confidence_modifier,
+                eval_modifier,
             );
-            return CortexState::Strategize;
+            return Some(CortexState::Strategize);
         }
+        None
+    }
 
-        match EpistemicEngine::verify_outcome(
-            &self.client,
-            &self.api_key,
-            &strategy_for_verification,
-            executed_action,
-            &verification_evidence,
+    #[allow(clippy::too_many_arguments)]
+    async fn complete_verified_halt(
+        &mut self,
+        session: &EpistemicSession,
+        h_id: Uuid,
+        h_content: &str,
+        executed_action: &str,
+        evidence: &str,
+        belief: f32,
+        eval_modifier: f32,
+        evidence_confidence: f32,
+    ) -> CortexState {
+        self.log(format!(
+            "\x1b[1;36m>> [CORTEX TERMINAL] DAG node passed deterministic gates and model review. Confidence: {:.2}. Node complete.\x1b[0m",
+            evidence_confidence
+        ));
+        let final_belief = belief.max(evidence_confidence).max(0.95);
+        append_eval_journal(
+            session.best_hypothesis_id,
+            h_content,
+            executed_action.chars().take(80).collect(),
+            evidence,
+            belief,
+            final_belief,
+            eval_modifier,
+        );
+        self.record_halt_episode_outcome(
+            session,
+            h_id,
+            h_content,
+            crate::episodic::EpisodeOutcome::Completed,
         )
-        .await
-        .map(|mut r| {
-            // Artifact contracts require all deliverables verified on disk;
-            // non-artifact contracts require contract + clean gates.
-            r.deterministic_checks_passed = det_checks_passed;
-            r
-        }) {
-            Ok(report)
-                if report.goal_satisfied
-                    && report.model_review_passed
-                    && report.deterministic_checks_passed
-                    && report.evidence_confidence >= 0.75 =>
+        .await;
+        CortexState::Complete { belief: final_belief, evidence: session.collect_evidence(h_id) }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn reject_verified_halt_report(
+        &mut self,
+        session: &mut EpistemicSession,
+        h_id: Uuid,
+        h_content: &str,
+        evidence: &str,
+        belief: f32,
+        eval_after: f32,
+        eval_modifier: f32,
+        goal_satisfied: bool,
+        model_review_passed: bool,
+        deterministic_checks_passed: bool,
+        evidence_confidence: f32,
+        rationale: &str,
+    ) -> CortexState {
+        self.record_halt_episode_outcome(
+            session,
+            h_id,
+            h_content,
+            crate::episodic::EpisodeOutcome::HaltRejected,
+        )
+        .await;
+        self.log(format!(
+            "\x1b[1;33m>> [CORTEX] HALT rejected at mission level. goal_satisfied={} model_review_passed={} deterministic_checks_passed={} confidence={:.2}. Continuing.\x1b[0m",
+            goal_satisfied, model_review_passed, deterministic_checks_passed, evidence_confidence
+        ));
+        let conf_note = if evidence_confidence < 0.75 {
+            format!("confidence={:.2} < 0.75 required", evidence_confidence)
+        } else {
+            format!("confidence={:.2}", evidence_confidence)
+        };
+        let marker = format!(
+            "\n[HALT_REJECTED] Mission verification failed (goal_satisfied={} model_review_passed={} deterministic_checks_passed={} {}): {}\n",
+            goal_satisfied, model_review_passed, deterministic_checks_passed, conf_note, rationale
+        );
+        reject_halt_to_strategize(
+            session,
+            h_content,
+            "halt_rejected:verify_outcome",
+            evidence,
+            &marker,
+            belief,
+            eval_after,
+            eval_modifier,
+            true,
+        )
+    }
+}
+fn has_unwritten_required_artifacts(session: &EpistemicSession) -> bool {
+    !session.contract.read_only
+        && session.contract.required_artifact_paths.iter().any(|a| {
+            let marker_ok = format!("{} {}", crate::evidence_markers::tag::WRITE_OK, a.path);
+            let accepted_ok =
+                format!("{} {}", crate::evidence_markers::tag::WRITE_ACCEPTED, a.path);
+            !crate::evidence_markers::has_artifact_write(&session.local_evidence, &a.path)
+                && !session.local_evidence.contains(&marker_ok)
+                && !session.local_evidence.contains(&accepted_ok)
+        })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reject_halt_to_strategize(
+    session: &mut EpistemicSession,
+    h_content: &str,
+    journal_action: &str,
+    evidence: &str,
+    marker: &str,
+    belief: f32,
+    eval_after: f32,
+    eval_modifier: f32,
+    forget_halt: bool,
+) -> CortexState {
+    if let Some(pos) = session.local_evidence.rfind(evidence) {
+        session.local_evidence.replace_range(pos..pos + evidence.len(), "");
+    }
+    if !marker.is_empty() {
+        session.local_evidence.push_str(marker);
+    }
+    if forget_halt {
+        session.forget_last_halt();
+    }
+    append_eval_journal(
+        session.best_hypothesis_id,
+        h_content,
+        journal_action.into(),
+        evidence,
+        belief,
+        eval_after,
+        eval_modifier,
+    );
+    CortexState::Strategize
+}
+
+fn sanitize_halt_history(local_evidence: &str) -> String {
+    let mut kept = Vec::new();
+    let mut in_halt = false;
+    for line in local_evidence.lines() {
+        let t = line.trim_start();
+        if t.starts_with(crate::evidence_markers::tag::HALT) {
+            in_halt = true;
+            continue;
+        }
+        if in_halt {
+            if t.starts_with('[')
+                && t.find(']').is_some_and(|i| {
+                    i >= 3
+                        && t[1..i].chars().all(|c| {
+                            c.is_ascii_uppercase()
+                                || c.is_ascii_digit()
+                                || matches!(c, '_' | ' ' | '-' | ':')
+                        })
+                })
             {
-                self.log(format!(
-                    "\x1b[1;36m>> [CORTEX TERMINAL] DAG node passed deterministic gates and model review. Confidence: {:.2}. Node complete.\x1b[0m",
-                    report.evidence_confidence
-                ));
-                let final_belief = belief.max(report.evidence_confidence).max(0.95);
-                append_eval_journal(
-                    session.best_hypothesis_id,
-                    h_content,
-                    executed_action.chars().take(80).collect(),
-                    evidence,
-                    belief,
-                    final_belief,
-                    eval.confidence_modifier,
-                );
-
-                {
-                    let conds: Vec<String> =
-                        session.contract.conditions.iter().map(|c| format!("{:?}", c)).collect();
-                    let label = crate::episodic::canonical_strategy_label(
-                        h_content,
-                        &session.local_evidence,
-                    );
-                    if !label.is_empty() {
-                        crate::episodic::record_outcome_with_signature(
-                            &self.client,
-                            "http://127.0.0.1:9380/v1/embeddings",
-                            &session.contract.objective,
-                            &conds,
-                            &label,
-                            crate::episodic::EpisodeOutcome::Completed,
-                            &format!("{:?}", h_id),
-                        )
-                        .await;
-                    }
-                }
-                CortexState::Complete {
-                    belief: final_belief,
-                    evidence: session.collect_evidence(h_id),
-                }
+                in_halt = false;
+            } else {
+                continue;
             }
-
-            Ok(report) => {
-                {
-                    let conds: Vec<String> =
-                        session.contract.conditions.iter().map(|c| format!("{:?}", c)).collect();
-                    let label = crate::episodic::canonical_strategy_label(
-                        h_content,
-                        &session.local_evidence,
-                    );
-                    if !label.is_empty() {
-                        crate::episodic::record_outcome_with_signature(
-                            &self.client,
-                            "http://127.0.0.1:9380/v1/embeddings",
-                            &session.contract.objective,
-                            &conds,
-                            &label,
-                            crate::episodic::EpisodeOutcome::HaltRejected,
-                            &format!("{:?}", h_id),
-                        )
-                        .await;
-                    }
-                }
-                self.log(format!(
-                    "\x1b[1;33m>> [CORTEX] HALT rejected at mission level. goal_satisfied={} model_review_passed={} deterministic_checks_passed={} confidence={:.2}. Continuing.\x1b[0m",
-                    report.goal_satisfied,
-                    report.model_review_passed,
-                    report.deterministic_checks_passed,
-                    report.evidence_confidence
-                ));
-                if let Some(pos) = session.local_evidence.rfind(evidence) {
-                    session.local_evidence.replace_range(pos..pos + evidence.len(), "");
-                }
-
-                let conf_note = if report.evidence_confidence < 0.75 {
-                    format!("confidence={:.2} < 0.75 required", report.evidence_confidence)
-                } else {
-                    format!("confidence={:.2}", report.evidence_confidence)
-                };
-                session.local_evidence.push_str(&format!(
-                    "\n[HALT_REJECTED] Mission verification failed (goal_satisfied={} model_review_passed={} deterministic_checks_passed={} {}): {}\n",
-                    report.goal_satisfied,
-                    report.model_review_passed,
-                    report.deterministic_checks_passed,
-                    conf_note,
-                    report.rationale
-                ));
-                session.forget_last_halt();
-                append_eval_journal(
-                    session.best_hypothesis_id,
-                    h_content,
-                    "halt_rejected:verify_outcome".into(),
-                    evidence,
-                    belief,
-                    eval_after,
-                    eval.confidence_modifier,
-                );
-
-                CortexState::Strategize
-            }
-
-            Err(e) => {
-                self.log(format!(
-                    "\x1b[1;33m>> [CORTEX] HALT verification unavailable: {}. Continuing mission instead of terminating.\x1b[0m",
-                    e
-                ));
-                if let Some(pos) = session.local_evidence.rfind(evidence) {
-                    session.local_evidence.replace_range(pos..pos + evidence.len(), "");
-                }
-                session.forget_last_halt();
-                append_eval_journal(
-                    session.best_hypothesis_id,
-                    h_content,
-                    "halt_rejected:verify_err".into(),
-                    evidence,
-                    belief,
-                    eval_after,
-                    eval.confidence_modifier,
-                );
-
-                CortexState::Strategize
-            }
+        }
+        if !line.contains(crate::evidence_markers::tag::HALT_REJECTED_PREFIX)
+            && !line.contains(crate::evidence_markers::tag::LOOP_VETO)
+            && !line.contains(crate::evidence_markers::tag::CRITIC_REPEAT_VETO)
+        {
+            kept.push(line);
         }
     }
+    kept.join("\n")
+}
+
+fn build_halt_verification_evidence(
+    session: &EpistemicSession,
+    executed_action: &str,
+    evidence: &str,
+) -> String {
+    let sanitized_history = sanitize_halt_history(&session.local_evidence);
+    let mut v = format!(
+        "CURRENT-TURN PHYSICAL EVIDENCE:\n{}\n\n                         HISTORICAL TASK EVIDENCE (CONTEXT ONLY):\n{}",
+        evidence, sanitized_history
+    );
+    let mut halt_summary_mismatch: Option<(String, String)> = None;
+    for p in &session.contract.required_artifact_paths {
+        if let Ok(body) = std::fs::read_to_string(&p.path) {
+            if halt_summary_mismatch.is_none()
+                && crate::cortical::halt_claims::is_report_artifact(&p.path)
+            {
+                if let Some(reason) =
+                    crate::cortical::halt_claims::halt_root_cause_conflicts_with_artifact(
+                        executed_action,
+                        &body,
+                    )
+                {
+                    halt_summary_mismatch = Some((p.path.clone(), reason));
+                }
+            }
+            let body: String = body.chars().take(12_000).collect();
+            v.push_str(&format!("\n\nARTIFACT CONTENT ({}):\n{}", p.path, body));
+        }
+    }
+    let _ = halt_summary_mismatch;
+    v
 }

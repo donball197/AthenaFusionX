@@ -85,9 +85,26 @@ fn python_deliverable_stub_defects_inner(
         return defects;
     }
 
+    if check_python_stub_body_defects(path, content, &mut defects) {
+        return defects;
+    }
+
+    if has_bad_python_init_import(content) {
+        defects.push(
+            "invalid Python import (`from __init__ import` / `import __init__`); import directly from the real package module (e.g. `from pkg.module import ...`)".to_string(),
+        );
+    }
+
+    if is_python_test_file(path) {
+        check_python_test_stub_defects(objective, path, content, &mut defects);
+    }
+
+    defects
+}
+
+fn check_python_stub_body_defects(path: &str, content: &str, defects: &mut Vec<String>) -> bool {
     let trimmed = content.trim();
     let is_short = trimmed.len() < 40;
-
     let mut has_def_or_class = false;
     let mut has_non_stub_stmt = false;
     let mut has_real_def_body = false;
@@ -147,7 +164,7 @@ fn python_deliverable_stub_defects_inner(
             "Python deliverable is too short ({} bytes); likely a stub",
             trimmed.len()
         ));
-        return defects;
+        return true;
     }
 
     if !has_def_or_class && !has_non_stub_stmt {
@@ -159,9 +176,11 @@ fn python_deliverable_stub_defects_inner(
             "Python deliverable contains TODO/FIXME placeholders without function or class definitions".to_string(),
         );
     }
+    false
+}
 
+fn has_bad_python_init_import(content: &str) -> bool {
     let mut in_doc: Option<&str> = None;
-    let mut has_bad_init_import = false;
     for line in content.lines() {
         let t = line.trim();
         if let Some(delim) = in_doc {
@@ -193,150 +212,147 @@ fn python_deliverable_stub_defects_inner(
             || t.starts_with("import __init__.")
             || t.starts_with("import __init__;")
         {
-            has_bad_init_import = true;
-            break;
+            return true;
         }
     }
-    if has_bad_init_import {
+    false
+}
+
+fn check_python_test_stub_defects(
+    objective: Option<&str>,
+    path: &str,
+    content: &str,
+    defects: &mut Vec<String>,
+) {
+    let lines: Vec<&str> = content.lines().collect();
+    let mut test_fn_count = 0usize;
+    let mut real_test_body_count = 0usize;
+    let mut i = 0usize;
+
+    while i < lines.len() {
+        let ts = lines[i].trim_start();
+        if ts.starts_with("def test_") || ts.starts_with("async def test_") {
+            test_fn_count += 1;
+            let (next_i, is_real) = python_test_def_has_real_body(&lines, i);
+            if is_real {
+                real_test_body_count += 1;
+            }
+            i = next_i;
+        } else {
+            i += 1;
+        }
+    }
+
+    defects.extend(python_test_tautology_defects(path, content));
+
+    if test_fn_count == 0 {
+        let allows_plain = objective.is_some_and(allows_plain_assert_python_script);
+        let has_plain_assert_entry = content.lines().any(|l| {
+            let ts = l.trim_start();
+            (ts.starts_with("assert ") && ts != "assert True")
+                || (!l.starts_with(' ')
+                    && !l.starts_with('\t')
+                    && ts.starts_with("test_")
+                    && ts.contains('('))
+        });
+        if !(allows_plain && has_plain_assert_entry) {
+            defects.push(if allows_plain {
+                "Python test script defines zero `def test_*` functions and zero `assert` checks".to_string()
+            } else {
+                "Python test file defines zero `def test_*` functions/methods (pytest would collect 0 items)".to_string()
+            });
+        }
+    } else if real_test_body_count == 0 {
         defects.push(
-            "invalid Python import (`from __init__ import` / `import __init__`); import directly from the real package module (e.g. `from pkg.module import ...`)".to_string(),
+            "all `def test_*` functions in Python test file are empty/pass/NotImplementedError stubs".to_string(),
         );
     }
+}
 
-    if is_python_test_file(path) {
-        let lines: Vec<&str> = content.lines().collect();
-        let mut test_fn_count = 0usize;
-        let mut real_test_body_count = 0usize;
-        let mut i = 0usize;
+fn python_test_def_has_real_body(lines: &[&str], def_idx: usize) -> (usize, bool) {
+    let raw = lines[def_idx];
+    let ts = raw.trim_start();
+    let def_indent = raw.len() - ts.len();
 
-        while i < lines.len() {
-            let raw = lines[i];
-            let ts = raw.trim_start();
-            if ts.starts_with("def test_") || ts.starts_with("async def test_") {
-                test_fn_count += 1;
-                let def_indent = raw.len() - ts.len();
+    // Advance past multi-line signature if needed.
+    let mut sig_end = def_idx;
+    let mut paren_depth: i32 = ts.matches('(').count() as i32 - ts.matches(')').count() as i32;
+    while paren_depth > 0 && sig_end + 1 < lines.len() {
+        sig_end += 1;
+        let s = lines[sig_end];
+        paren_depth += s.matches('(').count() as i32 - s.matches(')').count() as i32;
+    }
 
-                // Advance past multi-line signature if needed.
-                let mut sig_end = i;
-                let mut paren_depth: i32 =
-                    ts.matches('(').count() as i32 - ts.matches(')').count() as i32;
-                while paren_depth > 0 && sig_end + 1 < lines.len() {
-                    sig_end += 1;
-                    let s = lines[sig_end];
-                    paren_depth += s.matches('(').count() as i32 - s.matches(')').count() as i32;
-                }
-
-                // Check inline single-line body (`def test_x(): ...`)
-                let sig_line = lines[sig_end];
-                if let Some(colon_idx) = sig_line.rfind(':') {
-                    let after = sig_line[colon_idx + 1..].trim();
-                    let after_code = after.split('#').next().unwrap_or("").trim();
-                    if !after_code.is_empty() {
-                        if after_code != "pass"
-                            && after_code != "..."
-                            && !after_code.starts_with("raise NotImplementedError")
-                            && !after_code.starts_with("pytest.skip")
-                        {
-                            real_test_body_count += 1;
-                        }
-                        i = sig_end + 1;
-                        continue;
-                    }
-                }
-
-                // Multi-line body scan.
-                let mut j = sig_end + 1;
-                let mut in_docstring: Option<&str> = None;
-                let mut has_real_stmt = false;
-                while j < lines.len() {
-                    let b_raw = lines[j];
-                    let b_trim = b_raw.trim();
-                    if b_trim.is_empty() {
-                        j += 1;
-                        continue;
-                    }
-                    let indent = b_raw.len() - b_raw.trim_start().len();
-                    if in_docstring.is_none() && indent <= def_indent {
-                        break;
-                    }
-                    if let Some(delim) = in_docstring {
-                        if b_trim.contains(delim) {
-                            in_docstring = None;
-                        }
-                        j += 1;
-                        continue;
-                    }
-                    if b_trim.starts_with('#') {
-                        j += 1;
-                        continue;
-                    }
-                    for delim in ["\x22\x22\x22", "'''"] {
-                        if let Some(rest) = b_trim.strip_prefix(delim) {
-                            if !rest.contains(delim) {
-                                in_docstring = Some(delim);
-                            }
-                            break;
-                        }
-                    }
-                    if in_docstring.is_some()
-                        || ((b_trim.starts_with("\x22\x22\x22")
-                            && b_trim.ends_with("\x22\x22\x22")
-                            && b_trim.len() >= 6)
-                            || (b_trim.starts_with("'''")
-                                && b_trim.ends_with("'''")
-                                && b_trim.len() >= 6))
-                    {
-                        j += 1;
-                        continue;
-                    }
-                    let code_part = b_trim.split('#').next().unwrap_or("").trim();
-                    if !code_part.is_empty()
-                        && code_part != "pass"
-                        && code_part != "..."
-                        && !code_part.starts_with("raise NotImplementedError")
-                        && !code_part.starts_with("pytest.skip")
-                    {
-                        has_real_stmt = true;
-                        break;
-                    }
-                    j += 1;
-                }
-                if has_real_stmt {
-                    real_test_body_count += 1;
-                }
-                i = sig_end + 1;
-            } else {
-                i += 1;
-            }
-        }
-
-        defects.extend(python_test_tautology_defects(path, content));
-
-        if test_fn_count == 0 {
-            let allows_plain = objective.is_some_and(allows_plain_assert_python_script);
-            let has_plain_assert_entry = content.lines().any(|l| {
-                let ts = l.trim_start();
-                (ts.starts_with("assert ") && ts != "assert True")
-                    || (!l.starts_with(' ')
-                        && !l.starts_with('\t')
-                        && ts.starts_with("test_")
-                        && ts.contains('('))
-            });
-            if !(allows_plain && has_plain_assert_entry) {
-                defects.push(if allows_plain {
-                    "Python test script defines zero `def test_*` functions and zero `assert` checks".to_string()
-                } else {
-                    "Python test file defines zero `def test_*` functions/methods (pytest would collect 0 items)".to_string()
-                });
-            }
-        } else if real_test_body_count == 0 {
-            defects.push(
-                "all `def test_*` functions in Python test file are empty/pass/NotImplementedError stubs".to_string(),
-            );
+    // Check inline single-line body (`def test_x(): ...`)
+    let sig_line = lines[sig_end];
+    if let Some(colon_idx) = sig_line.rfind(':') {
+        let after = sig_line[colon_idx + 1..].trim();
+        let after_code = after.split('#').next().unwrap_or("").trim();
+        if !after_code.is_empty() {
+            let is_real = after_code != "pass"
+                && after_code != "..."
+                && !after_code.starts_with("raise NotImplementedError")
+                && !after_code.starts_with("pytest.skip");
+            return (sig_end + 1, is_real);
         }
     }
 
-    defects
+    // Multi-line body scan.
+    let mut j = sig_end + 1;
+    let mut in_docstring: Option<&str> = None;
+    let mut has_real_stmt = false;
+    while j < lines.len() {
+        let b_raw = lines[j];
+        let b_trim = b_raw.trim();
+        if b_trim.is_empty() {
+            j += 1;
+            continue;
+        }
+        let indent = b_raw.len() - b_raw.trim_start().len();
+        if in_docstring.is_none() && indent <= def_indent {
+            break;
+        }
+        if let Some(delim) = in_docstring {
+            if b_trim.contains(delim) {
+                in_docstring = None;
+            }
+            j += 1;
+            continue;
+        }
+        if b_trim.starts_with('#') {
+            j += 1;
+            continue;
+        }
+        for delim in ["\x22\x22\x22", "'''"] {
+            if let Some(rest) = b_trim.strip_prefix(delim) {
+                if !rest.contains(delim) {
+                    in_docstring = Some(delim);
+                }
+                break;
+            }
+        }
+        if in_docstring.is_some()
+            || ((b_trim.starts_with("\x22\x22\x22")
+                && b_trim.ends_with("\x22\x22\x22")
+                && b_trim.len() >= 6)
+                || (b_trim.starts_with("'''") && b_trim.ends_with("'''") && b_trim.len() >= 6))
+        {
+            j += 1;
+            continue;
+        }
+        let code_part = b_trim.split('#').next().unwrap_or("").trim();
+        if !code_part.is_empty()
+            && code_part != "pass"
+            && code_part != "..."
+            && !code_part.starts_with("raise NotImplementedError")
+            && !code_part.starts_with("pytest.skip")
+        {
+            has_real_stmt = true;
+            break;
+        }
+        j += 1;
+    }
+    (sig_end + 1, has_real_stmt)
 }
 
 /// Deterministic conformance checks for a written Python file. Requirements are
@@ -347,37 +363,34 @@ fn python_deliverable_stub_defects_inner(
 ///   * `under|at most N lines`      -> line cap (all lines counted)
 ///
 /// Returns human-readable defects; empty means conformant.
-pub(crate) fn python_test_tautology_defects(path: &str, content: &str) -> Vec<String> {
-    let mut defects = Vec::new();
-    if !is_python_test_file(path) {
-        return defects;
-    }
-    let mask_py = |line: &str| -> String {
-        let mut out = String::with_capacity(line.len());
-        let mut chars = line.chars().peekable();
-        let mut q: Option<char> = None;
-        while let Some(c) = chars.next() {
-            if let Some(qc) = q {
-                if c == '\\' {
-                    chars.next();
-                } else if c == qc {
-                    q = None;
-                    out.push('"');
-                }
-                continue;
-            }
-            if c == '#' {
-                break;
-            }
-            if c == '"' || c == '\'' {
-                q = Some(c);
+fn mask_python_strings_and_comments(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    let mut q: Option<char> = None;
+    while let Some(c) = chars.next() {
+        if let Some(qc) = q {
+            if c == '\\' {
+                chars.next();
+            } else if c == qc {
+                q = None;
                 out.push('"');
-            } else {
-                out.push(c);
             }
+            continue;
         }
-        out
-    };
+        if c == '#' {
+            break;
+        }
+        if c == '"' || c == '\'' {
+            q = Some(c);
+            out.push('"');
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn scan_python_ternary_and_or_true_defects(content: &str, defects: &mut Vec<String>) {
     let mut in_doc: Option<&str> = None;
     let mut in_assert = false;
     let mut paren: i32 = 0;
@@ -392,10 +405,8 @@ pub(crate) fn python_test_tautology_defects(path: &str, content: &str) -> Vec<St
         if tr.is_empty() || tr.starts_with('#') {
             continue;
         }
-        let d3 = "\"\"\"";
-        let s3 = "'''";
         let mut opened = false;
-        for d in [d3, s3] {
+        for d in ["\"\"\"", "'''"] {
             if let Some(p) = tr.find(d) {
                 if !tr[p + 3..].contains(d) {
                     in_doc = Some(d);
@@ -407,7 +418,7 @@ pub(crate) fn python_test_tautology_defects(path: &str, content: &str) -> Vec<St
         if opened {
             continue;
         }
-        let masked = mask_py(raw);
+        let masked = mask_python_strings_and_comments(raw);
         let mt = masked.trim();
         if mt.is_empty() {
             continue;
@@ -445,12 +456,14 @@ pub(crate) fn python_test_tautology_defects(path: &str, content: &str) -> Vec<St
             }
         }
     }
+}
+
+fn scan_python_shape0_only_defects(content: &str, defects: &mut Vec<String>) {
     let lines: Vec<&str> = content.lines().collect();
     let mut i = 0usize;
     while i < lines.len() {
         let tr = lines[i].trim_start();
-        let is_td = tr.starts_with("def test_") || tr.starts_with("async def test_");
-        if !is_td {
+        if !(tr.starts_with("def test_") || tr.starts_with("async def test_")) {
             i += 1;
             continue;
         }
@@ -470,7 +483,8 @@ pub(crate) fn python_test_tautology_defects(path: &str, content: &str) -> Vec<St
             }
             end += 1;
         }
-        let bm: Vec<(usize, String)> = (i..end).map(|li| (li, mask_py(lines[li]))).collect();
+        let bm: Vec<(usize, String)> =
+            (i..end).map(|li| (li, mask_python_strings_and_comments(lines[li]))).collect();
         let bc: String = bm
             .iter()
             .map(|(_, m)| m.chars().filter(|c| !c.is_whitespace()).collect::<String>())
@@ -509,6 +523,15 @@ pub(crate) fn python_test_tautology_defects(path: &str, content: &str) -> Vec<St
         }
         i = end;
     }
+}
+
+pub(crate) fn python_test_tautology_defects(path: &str, content: &str) -> Vec<String> {
+    let mut defects = Vec::new();
+    if !is_python_test_file(path) {
+        return defects;
+    }
+    scan_python_ternary_and_or_true_defects(content, &mut defects);
+    scan_python_shape0_only_defects(content, &mut defects);
     defects
 }
 
@@ -520,8 +543,18 @@ pub(crate) fn python_conformance_defects(
     let mut defects: Vec<String> = Vec::new();
     let obj_lower = objective.to_ascii_lowercase();
 
-    // 1. functions named as `name()`
-    let mut required_fns: Vec<String> = Vec::new();
+    let required_fns = extract_required_python_fns(objective);
+    check_required_python_fns(&required_fns, content, &mut defects);
+    check_required_snake_case_identifiers(objective, path, &required_fns, content, &mut defects);
+    check_import_only_allowlist(objective, &obj_lower, content, &mut defects);
+    check_python_line_cap(objective, content, &mut defects);
+
+    defects.extend(python_test_coverage_defects(objective, path, content));
+    defects
+}
+
+fn extract_required_python_fns(objective: &str) -> Vec<String> {
+    let mut required_fns = Vec::new();
     let mut from = 0usize;
     while let Some(off) = objective[from..].find("()") {
         let end = from + off;
@@ -544,7 +577,11 @@ pub(crate) fn python_conformance_defects(
         }
         from = end + 2;
     }
-    for name in &required_fns {
+    required_fns
+}
+
+fn check_required_python_fns(required_fns: &[String], content: &str, defects: &mut Vec<String>) {
+    for name in required_fns {
         let def_prefix = format!("def {}(", name);
         let async_prefix = format!("async def {}(", name);
         let defined = content.lines().any(|l| {
@@ -563,8 +600,15 @@ pub(crate) fn python_conformance_defects(
             }
         }
     }
+}
 
-    // 2. snake_case identifiers named in the objective must appear in the file
+fn check_required_snake_case_identifiers(
+    objective: &str,
+    path: &str,
+    required_fns: &[String],
+    content: &str,
+    defects: &mut Vec<String>,
+) {
     let path_stem =
         std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
     let path_segments: Vec<String> = std::path::Path::new(path)
@@ -593,7 +637,6 @@ pub(crate) fn python_conformance_defects(
             if tok.len() < 3 || !tok.contains('_') {
                 continue;
             }
-            // marker tokens such as WRITE_OK
             if tok.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') {
                 continue;
             }
@@ -628,87 +671,87 @@ pub(crate) fn python_conformance_defects(
             i += 1;
         }
     }
-    let idents: Vec<String> = tok_positions
-        .into_iter()
-        .filter_map(|(tok, has_non_path)| if has_non_path { Some(tok) } else { None })
-        .collect();
-    for tok in &idents {
-        if !content.contains(tok.as_str()) {
+    for (tok, has_non_path) in tok_positions {
+        if has_non_path && !content.contains(tok.as_str()) {
             defects.push(format!("missing identifier `{}` named in the objective", tok));
         }
     }
+}
 
-    // 3. `import ONLY a, b and c` allowlist
-    if let Some(pos) = obj_lower.find("import only") {
-        let after = &objective[pos + "import only".len()..];
-        let sentence = after.split(". ").next().unwrap_or(after).trim().trim_end_matches('.');
-        let mut allowed: Vec<String> = Vec::new();
-        'items: for item in sentence.split(',') {
-            let words: Vec<&str> = item.split_whitespace().collect();
-            if words.is_empty() {
-                continue;
-            }
-            let mut i = if words[0].eq_ignore_ascii_case("and") { 1 } else { 0 };
-            let mut batch: Vec<String> = Vec::new();
-            let mut conforming = true;
-            while i < words.len() {
-                let w = words[i];
-                if !w.is_empty()
-                    && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
-                {
-                    batch.push(w.split('.').next().unwrap_or(w).to_string());
-                    i += 1;
-                    if i < words.len() {
-                        if words[i].eq_ignore_ascii_case("and") {
-                            i += 1;
-                        } else {
-                            conforming = false;
-                            break;
-                        }
-                    }
-                } else {
-                    conforming = false;
-                    break;
-                }
-            }
-            if !conforming || batch.is_empty() {
-                break 'items;
-            }
-            allowed.extend(batch);
+fn check_import_only_allowlist(
+    objective: &str,
+    obj_lower: &str,
+    content: &str,
+    defects: &mut Vec<String>,
+) {
+    let Some(pos) = obj_lower.find("import only") else {
+        return;
+    };
+    let after = &objective[pos + "import only".len()..];
+    let sentence = after.split(". ").next().unwrap_or(after).trim().trim_end_matches('.');
+    let mut allowed: Vec<String> = Vec::new();
+    'items: for item in sentence.split(',') {
+        let words: Vec<&str> = item.split_whitespace().collect();
+        if words.is_empty() {
+            continue;
         }
-        if !allowed.is_empty() {
-            let mut bad: Vec<String> = Vec::new();
-            for line in content.lines() {
-                let t = line.trim_start();
-                let mut modules: Vec<String> = Vec::new();
-                if let Some(rest) = t.strip_prefix("import ") {
-                    for part in rest.split(';').next().unwrap_or("").split(',') {
-                        let m = part.split_whitespace().next().unwrap_or("");
-                        modules.push(m.split('.').next().unwrap_or("").to_string());
-                    }
-                } else if let Some(rest) = t.strip_prefix("from ") {
-                    let m = rest.split_whitespace().next().unwrap_or("");
-                    if !m.starts_with('.') {
-                        modules.push(m.split('.').next().unwrap_or("").to_string());
-                    }
-                }
-                for m in modules {
-                    if !m.is_empty()
-                        && m != "__future__"
-                        && !allowed.contains(&m)
-                        && !bad.contains(&m)
-                    {
-                        bad.push(m);
+        let mut i = if words[0].eq_ignore_ascii_case("and") { 1 } else { 0 };
+        let mut batch: Vec<String> = Vec::new();
+        let mut conforming = true;
+        while i < words.len() {
+            let w = words[i];
+            if !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+            {
+                batch.push(w.split('.').next().unwrap_or(w).to_string());
+                i += 1;
+                if i < words.len() {
+                    if words[i].eq_ignore_ascii_case("and") {
+                        i += 1;
+                    } else {
+                        conforming = false;
+                        break;
                     }
                 }
+            } else {
+                conforming = false;
+                break;
             }
-            if !bad.is_empty() {
-                defects.push(format!("imports not allowed by the objective: {}", bad.join(", ")));
+        }
+        if !conforming || batch.is_empty() {
+            break 'items;
+        }
+        allowed.extend(batch);
+    }
+    if allowed.is_empty() {
+        return;
+    }
+    let mut bad: Vec<String> = Vec::new();
+    for line in content.lines() {
+        let t = line.trim_start();
+        let mut modules: Vec<String> = Vec::new();
+        if let Some(rest) = t.strip_prefix("import ") {
+            for part in rest.split(';').next().unwrap_or("").split(',') {
+                let m = part.split_whitespace().next().unwrap_or("");
+                modules.push(m.split('.').next().unwrap_or("").to_string());
+            }
+        } else if let Some(rest) = t.strip_prefix("from ") {
+            let m = rest.split_whitespace().next().unwrap_or("");
+            if !m.starts_with('.') {
+                modules.push(m.split('.').next().unwrap_or("").to_string());
+            }
+        }
+        for m in modules {
+            if !m.is_empty() && m != "__future__" && !allowed.contains(&m) && !bad.contains(&m) {
+                bad.push(m);
             }
         }
     }
+    if !bad.is_empty() {
+        defects.push(format!("imports not allowed by the objective: {}", bad.join(", ")));
+    }
+}
 
-    // 4. line cap
+fn check_python_line_cap(objective: &str, content: &str, defects: &mut Vec<String>) {
     let words: Vec<String> = objective
         .split_whitespace()
         .map(|w| w.trim_matches(|c: char| !c.is_ascii_alphanumeric()).to_ascii_lowercase())
@@ -743,9 +786,6 @@ pub(crate) fn python_conformance_defects(
             defects.push(format!("{} lines exceeds the objective's limit of {}", n_lines, limit));
         }
     }
-
-    defects.extend(python_test_coverage_defects(objective, path, content));
-    defects
 }
 
 fn cov_requirement_scope(objective: &str) -> String {
@@ -1106,48 +1146,44 @@ fn cov_is_std_or_framework_mod(mod_name: &str) -> bool {
     )
 }
 
-pub(crate) fn python_test_coverage_defects(
-    objective: &str,
-    path: &str,
-    content: &str,
-) -> Vec<String> {
-    let mut defects = Vec::new();
-    if !is_python_test_file(path) {
-        return defects;
-    }
-    let scope = cov_requirement_scope(objective);
-    let scope_l = scope.to_ascii_lowercase();
-    if scope_l.contains("failing test") || scope_l.contains("xfail") {
-        return defects;
-    }
+struct ParsedTestImports {
+    imported_project_syms: Vec<String>,
+    body_code: String,
+}
 
+fn push_python_import_names(s: &str, list: &mut Vec<String>) {
+    let s = s.split('#').next().unwrap_or(s);
+    for part in s.split(',') {
+        let bound = part
+            .split(" as ")
+            .last()
+            .unwrap_or("")
+            .trim()
+            .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+        let ok = bound.len() >= 3
+            && bound.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && (cov_is_camel_symbol(bound) || bound.contains('_'));
+        if ok && !list.iter().any(|x| x == bound) {
+            list.push(bound.to_string());
+        }
+    }
+}
+
+fn parse_python_test_imports_and_body(content: &str) -> ParsedTestImports {
     let mut imported_project_syms: Vec<String> = Vec::new();
     let mut body_code = String::new();
     let mut in_import = false;
     let mut import_is_std = false;
-    let push_import_names = |s: &str, list: &mut Vec<String>| {
-        let s = s.split('#').next().unwrap_or(s);
-        for part in s.split(',') {
-            let bound = part
-                .split(" as ")
-                .last()
-                .unwrap_or("")
-                .trim()
-                .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_');
-            let ok = bound.len() >= 3
-                && bound.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                && (cov_is_camel_symbol(bound) || bound.contains('_'));
-            if ok && !list.iter().any(|x| x == bound) {
-                list.push(bound.to_string());
-            }
-        }
-    };
+
     for line in content.lines() {
         let code_line = line.split('#').next().unwrap_or("");
         let trim_code = code_line.trim();
         if in_import {
             if !import_is_std {
-                push_import_names(&trim_code.replace(['(', ')'], ""), &mut imported_project_syms);
+                push_python_import_names(
+                    &trim_code.replace(['(', ')'], ""),
+                    &mut imported_project_syms,
+                );
             }
             if trim_code.contains(')') {
                 in_import = false;
@@ -1163,7 +1199,7 @@ pub(crate) fn python_test_coverage_defects(
             if let Some((_, rhs)) = rest.split_once(" import ") {
                 if !import_is_std {
                     let clean = rhs.replace(['(', ')'], "");
-                    push_import_names(&clean, &mut imported_project_syms);
+                    push_python_import_names(&clean, &mut imported_project_syms);
                 }
                 if rhs.contains('(') && !rhs.contains(')') {
                     in_import = true;
@@ -1180,42 +1216,39 @@ pub(crate) fn python_test_coverage_defects(
         }
     }
 
-    let dead_imports: Vec<String> =
-        imported_project_syms.into_iter().filter(|sym| !cov_has_word(&body_code, sym)).collect();
-    if !dead_imports.is_empty() {
-        defects.push(format!(
-            concat!(
-                "imported project symbol(s) never exercised in any test or ",
-                "helper: {}; write unit tests exercising each one"
-            ),
-            dead_imports.join(", ")
-        ));
-    }
+    ParsedTestImports { imported_project_syms, body_code }
+}
 
+struct ParsedScopeTargets {
+    spec_symbols: Vec<String>,
+    snake_targets: Vec<String>,
+    bullet_count: usize,
+    clause_total: usize,
+}
+
+fn is_snake_target(tok: &str, path_stem: &str) -> bool {
+    tok.len() >= 4
+        && tok.contains('_')
+        && !tok.starts_with("test_")
+        && tok != path_stem
+        && !TOOL_NAMES.contains(&tok)
+        && tok.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+fn parse_coverage_scope_targets(scope: &str, path: &str) -> ParsedScopeTargets {
     let path_stem = std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or("");
-    let is_snake_target = |tok: &str| -> bool {
-        tok.len() >= 4
-            && tok.contains('_')
-            && !tok.starts_with("test_")
-            && tok != path_stem
-            && !TOOL_NAMES.contains(&tok)
-            && tok.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-    };
     let mut spec_symbols: Vec<String> = Vec::new();
     let mut snake_targets: Vec<String> = Vec::new();
     let mut bullet_count = 0usize;
     let mut clause_total = 0usize;
+
     for raw in scope.lines() {
         let t = raw.trim();
         let after_bullet = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")).or_else(|| {
             let d = t.find(". ")?;
             let h = &t[..d];
             let ok = !h.is_empty() && h.len() <= 3 && h.chars().all(|c| c.is_ascii_digit());
-            if ok {
-                Some(&t[d + 2..])
-            } else {
-                None
-            }
+            ok.then(|| &t[d + 2..])
         });
         if let Some(rest) = after_bullet {
             let head =
@@ -1237,7 +1270,9 @@ pub(crate) fn python_test_coverage_defects(
                     });
                     if cov_is_camel_symbol(tok) && !spec_symbols.iter().any(|x| x == tok) {
                         spec_symbols.push(tok.to_string());
-                    } else if is_snake_target(tok) && !snake_targets.iter().any(|x| x == tok) {
+                    } else if is_snake_target(tok, path_stem)
+                        && !snake_targets.iter().any(|x| x == tok)
+                    {
                         snake_targets.push(tok.to_string());
                     }
                 }
@@ -1272,7 +1307,7 @@ pub(crate) fn python_test_coverage_defects(
                     });
                     if cov_is_camel_symbol(tok) && !lc.iter().any(|x| x == tok) {
                         lc.push(tok.to_string());
-                    } else if is_snake_target(tok) && !ls.iter().any(|x| x == tok) {
+                    } else if is_snake_target(tok, path_stem) && !ls.iter().any(|x| x == tok) {
                         ls.push(tok.to_string());
                     }
                 }
@@ -1290,6 +1325,7 @@ pub(crate) fn python_test_coverage_defects(
                 }
             }
         }
+
         let mut from = 0usize;
         while let Some(off) = t[from..].find('`') {
             let s = from + off + 1;
@@ -1297,7 +1333,9 @@ pub(crate) fn python_test_coverage_defects(
                 let inner = &t[s..s + end_off];
                 if cov_is_camel_symbol(inner) && !spec_symbols.iter().any(|x| x == inner) {
                     spec_symbols.push(inner.to_string());
-                } else if is_snake_target(inner) && !snake_targets.iter().any(|x| x == inner) {
+                } else if is_snake_target(inner, path_stem)
+                    && !snake_targets.iter().any(|x| x == inner)
+                {
                     snake_targets.push(inner.to_string());
                 }
                 from = s + end_off + 1;
@@ -1307,21 +1345,16 @@ pub(crate) fn python_test_coverage_defects(
         }
     }
 
-    let target_count = spec_symbols.len()
-        + snake_targets.iter().filter(|st| !spec_symbols.iter().any(|x| x == *st)).count();
-    let missing_spec: Vec<String> =
-        spec_symbols.into_iter().filter(|sym| !cov_has_word(&body_code, sym)).collect();
-    if !missing_spec.is_empty() {
-        defects.push(format!(
-            concat!(
-                "required symbol(s) named in the specification are never ",
-                "exercised in tests: {}"
-            ),
-            missing_spec.join(", ")
-        ));
-    }
+    ParsedScopeTargets { spec_symbols, snake_targets, bullet_count, clause_total }
+}
 
-    let explicit_floor = cov_explicit_test_floor(&scope_l);
+fn required_test_floor(
+    scope_l: &str,
+    bullet_count: usize,
+    clause_total: usize,
+    target_count: usize,
+) -> usize {
+    let explicit_floor = cov_explicit_test_floor(scope_l);
     let enumerated_floor = if bullet_count >= 4 && clause_total >= 12 {
         let strict_per_behavior = scope_l.contains("one test per")
             || scope_l.contains("separate test")
@@ -1350,7 +1383,64 @@ pub(crate) fn python_test_coverage_defects(
     } else {
         0
     };
-    let required_floor = explicit_floor.max(enumerated_floor).max(symbol_floor);
+    explicit_floor.max(enumerated_floor).max(symbol_floor)
+}
+
+pub(crate) fn python_test_coverage_defects(
+    objective: &str,
+    path: &str,
+    content: &str,
+) -> Vec<String> {
+    let mut defects = Vec::new();
+    if !is_python_test_file(path) {
+        return defects;
+    }
+    let scope = cov_requirement_scope(objective);
+    let scope_l = scope.to_ascii_lowercase();
+    if scope_l.contains("failing test") || scope_l.contains("xfail") {
+        return defects;
+    }
+
+    let parsed = parse_python_test_imports_and_body(content);
+    let dead_imports: Vec<String> = parsed
+        .imported_project_syms
+        .into_iter()
+        .filter(|sym| !cov_has_word(&parsed.body_code, sym))
+        .collect();
+    if !dead_imports.is_empty() {
+        defects.push(format!(
+            concat!(
+                "imported project symbol(s) never exercised in any test or ",
+                "helper: {}; write unit tests exercising each one"
+            ),
+            dead_imports.join(", ")
+        ));
+    }
+
+    let targets = parse_coverage_scope_targets(&scope, path);
+    let target_count = targets.spec_symbols.len()
+        + targets
+            .snake_targets
+            .iter()
+            .filter(|st| !targets.spec_symbols.iter().any(|x| x == *st))
+            .count();
+    let missing_spec: Vec<String> = targets
+        .spec_symbols
+        .into_iter()
+        .filter(|sym| !cov_has_word(&parsed.body_code, sym))
+        .collect();
+    if !missing_spec.is_empty() {
+        defects.push(format!(
+            concat!(
+                "required symbol(s) named in the specification are never ",
+                "exercised in tests: {}"
+            ),
+            missing_spec.join(", ")
+        ));
+    }
+
+    let required_floor =
+        required_test_floor(&scope_l, targets.bullet_count, targets.clause_total, target_count);
     let skip_pytest_floor =
         allows_plain_assert_python_script(objective) && !content.contains("def test_");
     if required_floor > 0 && !skip_pytest_floor {
@@ -1369,6 +1459,319 @@ pub(crate) fn python_test_coverage_defects(
     }
 
     defects
+}
+
+struct ParsedReferenceHelpers {
+    ref_names: Vec<String>,
+    ref_bodies: Vec<(String, String)>,
+    trivial_refs: Vec<String>,
+}
+
+fn extract_def_signature_and_body(
+    lines: &[&str],
+    idx: usize,
+    rest: &str,
+    def_indent: usize,
+) -> (Vec<String>, Vec<String>, usize) {
+    let mut sig_end = idx;
+    let mut pdepth: i32 = rest.matches('(').count() as i32 - rest.matches(')').count() as i32;
+    let mut sig_buf = rest.to_string();
+    while pdepth > 0 && sig_end + 1 < lines.len() {
+        sig_end += 1;
+        let sl = lines[sig_end];
+        sig_buf.push(' ');
+        sig_buf.push_str(sl.trim());
+        pdepth += sl.matches('(').count() as i32 - sl.matches(')').count() as i32;
+    }
+    let params: Vec<String> = sig_buf
+        .split('(')
+        .nth(1)
+        .and_then(|s| s.split(')').next())
+        .unwrap_or("")
+        .split(',')
+        .filter_map(|p| {
+            let p = p
+                .split('=')
+                .next()
+                .unwrap_or("")
+                .split(':')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_start_matches('*')
+                .trim();
+            if p.is_empty() || p == "self" || p == "cls" {
+                None
+            } else {
+                Some(p.to_string())
+            }
+        })
+        .collect();
+
+    let mut body_lines: Vec<String> = Vec::new();
+    if let Some(inline) = sig_buf.find('(').and_then(|o| {
+        let mut depth = 0usize;
+        for (off, ch) in sig_buf[o..].char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        let ap = &sig_buf[o + off + 1..];
+                        let (_, t) = ap.split_once(':')?;
+                        let ts = t.trim();
+                        let ok = !ts.is_empty() && !ts.starts_with('#');
+                        return ok.then(|| ts.to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }) {
+        body_lines.push(inline);
+    }
+
+    let mut in_docstring: Option<&str> = None;
+    let mut k = sig_end + 1;
+    while k < lines.len() {
+        let b = lines[k];
+        let bt = b.trim();
+        if !bt.is_empty() && (b.len() - b.trim_start().len()) <= def_indent {
+            break;
+        }
+        if let Some(q) = in_docstring {
+            if bt.contains(q) {
+                in_docstring = None;
+            }
+            k += 1;
+            continue;
+        }
+        if bt.starts_with("\"\"\"") || bt.starts_with("'''") {
+            let q = if bt.starts_with("\"\"\"") { "\"\"\"" } else { "'''" };
+            let rest_doc = &bt[3..];
+            if !rest_doc.contains(q) {
+                in_docstring = Some(q);
+            }
+            k += 1;
+            continue;
+        }
+        if !bt.is_empty() && !bt.starts_with('#') {
+            body_lines.push(bt.to_string());
+        }
+        k += 1;
+    }
+
+    (params, body_lines, k)
+}
+
+fn is_trivial_ref_helper(params: &[String], body_lines: &[String], body_joined: &str) -> bool {
+    let math_body = [
+        "torch.manual_seed",
+        "torch.cuda.manual_seed",
+        "torch.no_grad",
+        "torch.inference_mode",
+        "torch.enable_grad",
+        "torch.set_grad_enabled",
+        "torch.device",
+        "torch.dtype",
+        "torch.float",
+        "torch.bfloat16",
+        "torch.int",
+        "torch.long",
+        "torch.bool",
+        "torch.Tensor",
+        "torch.Size",
+        "torch.nn.",
+    ]
+    .iter()
+    .fold(body_joined.to_string(), |acc, b| acc.replace(b, ""));
+    let has_math_or_weights = [
+        ".weight",
+        ".bias",
+        "@",
+        "torch.",
+        "F.",
+        "nn.functional.",
+        "math.",
+        "np.",
+        "numpy.",
+        "matmul",
+        "bmm",
+        "einsum",
+        "for ",
+        "range(",
+        "sum(",
+        ".rsqrt",
+        ".softmax",
+        ".silu",
+        ".gelu",
+        ".sigmoid",
+        ".tanh",
+        ".mean(",
+        ".sum(",
+        ".pow(",
+        ".sqrt(",
+        " + ",
+        " - ",
+        " * ",
+        " / ",
+        "_ref",
+    ]
+    .iter()
+    .any(|tok| math_body.contains(tok));
+    let calls_param_directly = params.iter().any(|p| {
+        body_joined.contains(&format!("{}(", p)) || body_joined.contains(&format!("{}.forward(", p))
+    });
+    let calls_local_inst = body_lines.iter().any(|l| {
+        let Some((lhs, rhs)) = l.split_once('=') else {
+            return false;
+        };
+        let lhs = lhs.trim();
+        let rhs = rhs.trim();
+        if lhs.is_empty()
+            || !lhs.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            || rhs.starts_with('=')
+        {
+            return false;
+        }
+        let callee = rhs.split('(').next().unwrap_or("").trim();
+        let cls = callee.rsplit('.').next().unwrap_or(callee);
+        let is_cls =
+            cls.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && rhs.contains('(');
+        is_cls
+            && (body_joined.contains(&format!("{lhs}("))
+                || body_joined.contains(&format!("{lhs}.forward(")))
+    });
+    (!has_math_or_weights && body_lines.len() <= 5)
+        || ((calls_param_directly || calls_local_inst) && !has_math_or_weights)
+}
+
+fn collect_reference_helpers(lines: &[&str]) -> ParsedReferenceHelpers {
+    let mut ref_names: Vec<String> = Vec::new();
+    let mut ref_bodies: Vec<(String, String)> = Vec::new();
+    let mut trivial_refs: Vec<String> = Vec::new();
+    let mut idx = 0usize;
+
+    while idx < lines.len() {
+        let raw = lines[idx];
+        let ts = raw.trim_start();
+        let after = ts.strip_prefix("def ").or_else(|| ts.strip_prefix("async def "));
+        if let Some(rest) = after {
+            let name = rest.split('(').next().unwrap_or("").trim();
+            if name.starts_with("_ref") || name.starts_with("_reference") {
+                let def_indent = raw.len() - ts.len();
+                let (params, body_lines, next_idx) =
+                    extract_def_signature_and_body(lines, idx, rest, def_indent);
+                let body_joined = body_lines.join("\n");
+                if is_trivial_ref_helper(&params, &body_lines, &body_joined) {
+                    if !trivial_refs.iter().any(|n| n == name) {
+                        trivial_refs.push(name.to_string());
+                    }
+                } else if !ref_names.iter().any(|n| n == name) {
+                    ref_names.push(name.to_string());
+                    ref_bodies.push((name.to_string(), body_joined));
+                }
+                idx = next_idx;
+                continue;
+            }
+        }
+        idx += 1;
+    }
+
+    ParsedReferenceHelpers { ref_names, ref_bodies, trivial_refs }
+}
+
+fn calls_python_ident(hay: &str, ident: &str) -> bool {
+    let bytes = hay.as_bytes();
+    let is_id = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    hay.match_indices(ident).any(|(pos, _)| {
+        let left_ok = pos == 0 || !is_id(bytes[pos - 1]);
+        let end = pos + ident.len();
+        let right_ok = end == bytes.len() || !is_id(bytes[end]);
+        left_ok && right_ok
+    })
+}
+
+fn count_test_ref_usage(
+    lines: &[&str],
+    ref_names: &[String],
+    ref_bodies: &[(String, String)],
+) -> (usize, Vec<String>) {
+    let mut tests_using_ref = 0usize;
+    let mut reachable_refs: Vec<String> = Vec::new();
+    let mut i = 0usize;
+
+    while i < lines.len() {
+        let raw = lines[i];
+        let ts = raw.trim_start();
+        if ts.starts_with("def test_") || ts.starts_with("async def test_") {
+            let def_indent = raw.len() - ts.len();
+            let mut body = String::new();
+            let mut j = i + 1;
+            while j < lines.len() {
+                let b = lines[j];
+                let bt = b.trim();
+                if !bt.is_empty() && (b.len() - b.trim_start().len()) <= def_indent {
+                    break;
+                }
+                body.push_str(b);
+                body.push('\n');
+                j += 1;
+            }
+            let mut used = false;
+            for r in ref_names {
+                if calls_python_ident(&body, r) {
+                    used = true;
+                    if !reachable_refs.iter().any(|x| x == r) {
+                        reachable_refs.push(r.clone());
+                    }
+                }
+            }
+            if used {
+                tests_using_ref += 1;
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+
+    loop {
+        let mut changed = false;
+        for (caller, rbody) in ref_bodies {
+            if !reachable_refs.iter().any(|x| x == caller) {
+                continue;
+            }
+            for r in ref_names {
+                if !reachable_refs.iter().any(|x| x == r) && calls_python_ident(rbody, r) {
+                    reachable_refs.push(r.clone());
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    (tests_using_ref, reachable_refs)
+}
+
+fn find_adhoc_mock_stub_line(lines: &[&str]) -> Option<usize> {
+    for (ln_idx, raw_line) in lines.iter().enumerate() {
+        let lt = raw_line.trim();
+        if lt.starts_with('#') {
+            continue;
+        }
+        if lt.contains("type(")
+            && lt.contains("(),")
+            && (lt.contains("lambda ") || lt.contains("torch.randn"))
+        {
+            return Some(ln_idx + 1);
+        }
+    }
+    None
 }
 
 /// Deterministic test-methodology check when an objective explicitly requests
@@ -1394,294 +1797,40 @@ pub(crate) fn python_test_reference_defects(
     }
 
     let lines: Vec<&str> = content.lines().collect();
-    let mut ref_names: Vec<String> = Vec::new();
-    let mut ref_bodies: Vec<(String, String)> = Vec::new();
-    let mut trivial_refs: Vec<String> = Vec::new();
-    let mut idx = 0usize;
-    while idx < lines.len() {
-        let raw = lines[idx];
-        let ts = raw.trim_start();
-        let after = ts.strip_prefix("def ").or_else(|| ts.strip_prefix("async def "));
-        if let Some(rest) = after {
-            let name = rest.split('(').next().unwrap_or("").trim();
-            if name.starts_with("_ref") || name.starts_with("_reference") {
-                let def_indent = raw.len() - ts.len();
-                let mut sig_end = idx;
-                let mut pdepth: i32 =
-                    rest.matches('(').count() as i32 - rest.matches(')').count() as i32;
-                let mut sig_buf = rest.to_string();
-                while pdepth > 0 && sig_end + 1 < lines.len() {
-                    sig_end += 1;
-                    let sl = lines[sig_end];
-                    sig_buf.push(' ');
-                    sig_buf.push_str(sl.trim());
-                    pdepth += sl.matches('(').count() as i32 - sl.matches(')').count() as i32;
-                }
-                let params: Vec<String> = sig_buf
-                    .split('(')
-                    .nth(1)
-                    .and_then(|s| s.split(')').next())
-                    .unwrap_or("")
-                    .split(',')
-                    .filter_map(|p| {
-                        let p = p
-                            .split('=')
-                            .next()
-                            .unwrap_or("")
-                            .split(':')
-                            .next()
-                            .unwrap_or("")
-                            .trim()
-                            .trim_start_matches('*')
-                            .trim();
-                        if p.is_empty() || p == "self" || p == "cls" {
-                            None
-                        } else {
-                            Some(p.to_string())
-                        }
-                    })
-                    .collect();
+    let parsed = collect_reference_helpers(&lines);
 
-                let mut body_lines: Vec<String> = Vec::new();
-                if let Some(inline) = sig_buf.find('(').and_then(|o| {
-                    let mut depth = 0usize;
-                    for (off, ch) in sig_buf[o..].char_indices() {
-                        match ch {
-                            '(' => depth += 1,
-                            ')' => {
-                                depth = depth.saturating_sub(1);
-                                if depth == 0 {
-                                    let ap = &sig_buf[o + off + 1..];
-                                    let (_, t) = ap.split_once(':')?;
-                                    let ts = t.trim();
-                                    let ok = !ts.is_empty() && !ts.starts_with('#');
-                                    return ok.then(|| ts.to_string());
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    None
-                }) {
-                    body_lines.push(inline);
-                }
-                let mut in_docstring: Option<&str> = None;
-                let mut k = sig_end + 1;
-                while k < lines.len() {
-                    let b = lines[k];
-                    let bt = b.trim();
-                    if !bt.is_empty() && (b.len() - b.trim_start().len()) <= def_indent {
-                        break;
-                    }
-                    if let Some(q) = in_docstring {
-                        if bt.contains(q) {
-                            in_docstring = None;
-                        }
-                        k += 1;
-                        continue;
-                    }
-                    if bt.starts_with("\"\"\"") || bt.starts_with("'''") {
-                        let q = if bt.starts_with("\"\"\"") { "\"\"\"" } else { "'''" };
-                        let rest_doc = &bt[3..];
-                        if !rest_doc.contains(q) {
-                            in_docstring = Some(q);
-                        }
-                        k += 1;
-                        continue;
-                    }
-                    if !bt.is_empty() && !bt.starts_with('#') {
-                        body_lines.push(bt.to_string());
-                    }
-                    k += 1;
-                }
-
-                let body_joined = body_lines.join("\n");
-                let math_body = [
-                    "torch.manual_seed",
-                    "torch.cuda.manual_seed",
-                    "torch.no_grad",
-                    "torch.inference_mode",
-                    "torch.enable_grad",
-                    "torch.set_grad_enabled",
-                    "torch.device",
-                    "torch.dtype",
-                    "torch.float",
-                    "torch.bfloat16",
-                    "torch.int",
-                    "torch.long",
-                    "torch.bool",
-                    "torch.Tensor",
-                    "torch.Size",
-                    "torch.nn.",
-                ]
-                .iter()
-                .fold(body_joined.clone(), |acc, b| acc.replace(b, ""));
-                let has_math_or_weights = [
-                    ".weight",
-                    ".bias",
-                    "@",
-                    "torch.",
-                    "F.",
-                    "nn.functional.",
-                    "math.",
-                    "np.",
-                    "numpy.",
-                    "matmul",
-                    "bmm",
-                    "einsum",
-                    "for ",
-                    "range(",
-                    "sum(",
-                    ".rsqrt",
-                    ".softmax",
-                    ".silu",
-                    ".gelu",
-                    ".sigmoid",
-                    ".tanh",
-                    ".mean(",
-                    ".sum(",
-                    ".pow(",
-                    ".sqrt(",
-                    " + ",
-                    " - ",
-                    " * ",
-                    " / ",
-                    "_ref",
-                ]
-                .iter()
-                .any(|tok| math_body.contains(tok));
-                let calls_param_directly = params.iter().any(|p| {
-                    body_joined.contains(&format!("{}(", p))
-                        || body_joined.contains(&format!("{}.forward(", p))
-                });
-                let calls_local_inst = body_lines.iter().any(|l| {
-                    let Some((lhs, rhs)) = l.split_once('=') else {
-                        return false;
-                    };
-                    let lhs = lhs.trim();
-                    let rhs = rhs.trim();
-                    if lhs.is_empty()
-                        || !lhs.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                        || rhs.starts_with('=')
-                    {
-                        return false;
-                    }
-                    let callee = rhs.split('(').next().unwrap_or("").trim();
-                    let cls = callee.rsplit('.').next().unwrap_or(callee);
-                    let is_cls = cls.chars().next().is_some_and(|c| c.is_ascii_uppercase())
-                        && rhs.contains('(');
-                    is_cls
-                        && (body_joined.contains(&format!("{lhs}("))
-                            || body_joined.contains(&format!("{lhs}.forward(")))
-                });
-                let is_trivial = (!has_math_or_weights && body_lines.len() <= 5)
-                    || ((calls_param_directly || calls_local_inst) && !has_math_or_weights);
-
-                if is_trivial {
-                    if !trivial_refs.iter().any(|n| n == name) {
-                        trivial_refs.push(name.to_string());
-                    }
-                } else if !ref_names.iter().any(|n| n == name) {
-                    ref_names.push(name.to_string());
-                    ref_bodies.push((name.to_string(), body_joined));
-                }
-                idx = k;
-                continue;
-            }
-        }
-        idx += 1;
-    }
-
-    if !trivial_refs.is_empty() {
+    if !parsed.trivial_refs.is_empty() {
         defects.push(format!(
             "reference helper(s) {} appear to be trivial pass-through wrappers calling the module under test (`return module(...)`) rather than independent reference math; rewrite `_ref_*` helpers using explicit loops/matmul/indexing over `.weight`/`.bias` parameters",
-            trivial_refs.join(", ")
+            parsed.trivial_refs.join(", ")
         ));
         return defects;
     }
 
-    if ref_names.len() < 2 {
+    if parsed.ref_names.len() < 2 {
         defects.push(format!(
             "objective requires independent reference implementations (`_ref_*` helpers re-derived with explicit loops/matmul using each module's actual weights), found {}; write genuine `_ref_*` helpers for math-bearing components and avoid `.zero_()` weight tautologies",
-            ref_names.len()
+            parsed.ref_names.len()
         ));
         return defects;
     }
 
-    let calls_ident = |hay: &str, ident: &str| -> bool {
-        let bytes = hay.as_bytes();
-        let is_id = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-        hay.match_indices(ident).any(|(pos, _)| {
-            let left_ok = pos == 0 || !is_id(bytes[pos - 1]);
-            let end = pos + ident.len();
-            let right_ok = end == bytes.len() || !is_id(bytes[end]);
-            left_ok && right_ok
-        })
-    };
-    let mut tests_using_ref = 0usize;
-    let mut reachable_refs: Vec<String> = Vec::new();
-    let mut i = 0usize;
-    while i < lines.len() {
-        let raw = lines[i];
-        let ts = raw.trim_start();
-        if ts.starts_with("def test_") || ts.starts_with("async def test_") {
-            let def_indent = raw.len() - ts.len();
-            let mut body = String::new();
-            let mut j = i + 1;
-            while j < lines.len() {
-                let b = lines[j];
-                let bt = b.trim();
-                if !bt.is_empty() && (b.len() - b.trim_start().len()) <= def_indent {
-                    break;
-                }
-                body.push_str(b);
-                body.push('\n');
-                j += 1;
-            }
-            let mut used = false;
-            for r in &ref_names {
-                if calls_ident(&body, r) {
-                    used = true;
-                    if !reachable_refs.iter().any(|x| x == r) {
-                        reachable_refs.push(r.clone());
-                    }
-                }
-            }
-            if used {
-                tests_using_ref += 1;
-            }
-            i = j;
-        } else {
-            i += 1;
-        }
-    }
-    loop {
-        let mut changed = false;
-        for (caller, rbody) in &ref_bodies {
-            if !reachable_refs.iter().any(|x| x == caller) {
-                continue;
-            }
-            for r in &ref_names {
-                if !reachable_refs.iter().any(|x| x == r) && calls_ident(rbody, r) {
-                    reachable_refs.push(r.clone());
-                    changed = true;
-                }
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
+    let (tests_using_ref, reachable_refs) =
+        count_test_ref_usage(&lines, &parsed.ref_names, &parsed.ref_bodies);
     if tests_using_ref < 2 {
         defects.push(format!(
             "found `{}` helper(s) ({}) but only {} `def test_*` function(s) invoke them; cross-check non-zero seeded module outputs against `_ref_*` outputs across math components",
-            ref_names.len(),
-            ref_names.join(", "),
+            parsed.ref_names.len(),
+            parsed.ref_names.join(", "),
             tests_using_ref
         ));
     }
-    let unused_refs: Vec<String> =
-        ref_names.iter().filter(|r| !reachable_refs.iter().any(|x| x == *r)).cloned().collect();
+    let unused_refs: Vec<String> = parsed
+        .ref_names
+        .iter()
+        .filter(|r| !reachable_refs.iter().any(|x| x == *r))
+        .cloned()
+        .collect();
     if !unused_refs.is_empty() {
         defects.push(format!(
             "reference helper(s) {} are defined but never called by any `def test_*`; invoke them to verify seeded module outputs or remove dead stubs",
@@ -1689,21 +1838,11 @@ pub(crate) fn python_test_reference_defects(
         ));
     }
 
-    for (ln_idx, raw_line) in lines.iter().enumerate() {
-        let lt = raw_line.trim();
-        if lt.starts_with('#') {
-            continue;
-        }
-        if lt.contains("type(")
-            && lt.contains("(),")
-            && (lt.contains("lambda ") || lt.contains("torch.randn"))
-        {
-            defects.push(format!(
-                "line {} constructs an ad-hoc `type(..., (), ...)` mock stub with `lambda`/`torch.randn`; instantiate the real model class (e.g. `GLM53FlashFromScratch(ModelConfig(...))`) with `.eval()` and `torch.no_grad()` instead",
-                ln_idx + 1
-            ));
-            break;
-        }
+    if let Some(line_no) = find_adhoc_mock_stub_line(&lines) {
+        defects.push(format!(
+            "line {} constructs an ad-hoc `type(..., (), ...)` mock stub with `lambda`/`torch.randn`; instantiate the real model class (e.g. `GLM53FlashFromScratch(ModelConfig(...))`) with `.eval()` and `torch.no_grad()` instead",
+            line_no
+        ));
     }
 
     defects

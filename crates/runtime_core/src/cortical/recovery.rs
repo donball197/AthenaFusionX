@@ -167,356 +167,356 @@ impl CorticalLoop {
         // GUARD: Do not override a strategy whose target is the mission's
         // required artifact. A mission that names an output file is a
         // CREATE, not a mutation of the read files.
-        {
-            let names_required_artifact = active_strategy
-                .strip_prefix("write_file:")
-                .or_else(|| active_strategy.strip_prefix("edit_or_write:"))
-                .or_else(|| active_strategy.strip_prefix("surgical_edit:"))
-                .or_else(|| active_strategy.strip_prefix("surgical_edit_or_inspect:"))
-                .or_else(|| {
-                    active_strategy
-                        .strip_prefix("patch_function:")
-                        .and_then(|rest| rest.rsplit_once(':').map(|(p, _)| p).or(Some(rest)))
-                })
-                .map(str::trim)
-                .is_some_and(|target| {
-                    session.contract.required_artifact_paths.iter().any(|a| a.path == target)
-                });
-            if names_required_artifact {
-                return;
-            }
+        if strategy_targets_required_artifact(session, active_strategy) {
+            return;
         }
 
-        // After READ_OK on a mutation mission, inject patch_function / replace_lines
-        // so strict action_matches_strategy does not reject mutation proposals
-        // while active_strategy is still read_file.
-        {
-            let read_ok_done = session
-                .local_evidence
-                .contains(crate::evidence_markers::tag::READ_OK)
-                || session.local_evidence.contains(crate::evidence_markers::tag::READ_FUNCTION_OK)
-                || session.local_evidence.contains(crate::evidence_markers::tag::READ_CHUNK_OK);
-            // FOREVER FIX: only real source-patch conditions arm the pivot.
-            // Report-only WritePathAcquired must never inject replace_lines.
-            let has_source_patch_condition = session.contract.conditions.iter().any(|c| {
-                matches!(
+        let Some(unmet_patch_targets) =
+            compute_pivot_unmet_targets(session, mission, write_phase_ready)
+        else {
+            return;
+        };
+
+        let Some(path_str) =
+            resolve_post_read_mutation_path(session, active_strategy, &unmet_patch_targets)
+        else {
+            return;
+        };
+
+        let fn_name = resolve_post_read_function_name(session, active_strategy, mission, &path_str);
+        let mutation_strats =
+            self.build_post_read_mutation_strategies(session, &path_str, fn_name.as_deref());
+        self.inject_post_read_mutation_strategies(session, active_strategy, &mutation_strats);
+    }
+
+    fn build_post_read_mutation_strategies(
+        &self,
+        session: &EpistemicSession,
+        path_str: &str,
+        fn_name: Option<&str>,
+    ) -> Vec<String> {
+        // KIND-AWARE: detect unmet typed-patch requirements from contract
+        // and emit only strategies matching the required kind. Without this,
+        // a `PatchPathAcquired { kind: "DIFF_PATCH_OK", .. }` contract would
+        // be looped on `patch_function` forever (which produces
+        // `[PATCH_FUNCTION_OK]`, not `[DIFF_PATCH_OK]`).
+        let typed_patch_requirements: Vec<(String, String, Option<String>)> = session
+            .contract
+            .conditions
+            .iter()
+            .filter_map(|c| match c {
+                crate::completion_engine::CompletionCondition::PatchPathAcquired {
+                    kind,
+                    path,
+                    function_name,
+                } if !crate::cortical::contract_advance::condition_is_met(
                     c,
-                    crate::completion_engine::CompletionCondition::PatchMarkerAcquired
-                        | crate::completion_engine::CompletionCondition::PatchPathAcquired { .. }
-                )
-            });
-            let local_mission = mission
-                .find("\nROOT DIRECTIVE CONTEXT:")
-                .or_else(|| mission.find("\nLINEAGE CONTEXT:"))
-                .map(|i| &mission[..i])
-                .unwrap_or(mission);
-            let mission_asks_source_mutation = {
-                let m = local_mission.to_lowercase();
-                m.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|w| {
-                    matches!(
-                        w,
-                        "patch" | "patches" | "patched" | "patching" | "modify" | "modified"
-                    )
-                }) || m.contains("remove the unconditional")
-            };
-            let has_coverage_gap = session
-                .coverage
-                .largest_interior_gap()
-                .or_else(|| session.coverage.largest_gap())
-                .is_some();
-            if !has_source_patch_condition
-                && (!session.contract.is_mutation_task
-                    || (!session.contract.required_artifact_paths.is_empty()
-                        && !mission_asks_source_mutation))
-            {
-                return;
-            }
-            if has_coverage_gap {
-                return;
-            }
-            let patch_marker_needed = has_source_patch_condition
-                || (mission_asks_source_mutation && !session.contract.read_only);
-            let already_mutated = session
-                .local_evidence
-                .contains(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
-                || session.local_evidence.contains(crate::evidence_markers::tag::DIFF_PATCH_OK)
-                || session.local_evidence.contains(crate::evidence_markers::tag::REPLACE_LINES_OK)
-                || session.local_evidence.contains(crate::evidence_markers::tag::WRITE_OK);
-
-            // MULTI-TARGET PIVOT: `(has_unmet_patch_target || !already_mutated)` goes false forever once
-            // ANY mutation lands, so the pivot fires once per node and never
-            // re-fires for the remaining targets in the same contract. Drive
-            // the pivot off "how many declared PatchPathAcquired criteria are
-            // still UNMET and whose source we have already read" instead.
-            let unmet_patch_targets: Vec<String> = session
-                .contract
-                .conditions
-                .iter()
-                .filter_map(|c| match c {
-                    crate::completion_engine::CompletionCondition::PatchPathAcquired {
-                        path,
-                        ..
-                    } if !crate::cortical::contract_advance::condition_is_met(
-                        c,
-                        &session.local_evidence,
-                    ) =>
-                    {
-                        let has_read =
-                            session.local_evidence.contains(&format!("[READ_OK] {}", path))
-                                || session
-                                    .local_evidence
-                                    .contains(&format!("[READ_OK] /root/AthenaFusionX/{}", path));
-                        if has_read {
-                            Some(path.clone())
-                        } else {
-                            None
-                        }
-                    }
-                    _ => None,
-                })
-                .collect();
-            let has_unmet_patch_target = !unmet_patch_targets.is_empty();
-
-            let read_only_mission = session.contract.read_only
-                || crate::cortical::read_only_gate::mission_read_only_intent(mission);
-
-            if read_ok_done
-                && patch_marker_needed
-                && (!already_mutated || has_unmet_patch_target)
-                && !write_phase_ready
-                && !read_only_mission
-            {
-                let mut target_path: Option<String> = unmet_patch_targets.first().cloned();
-                for line in session.local_evidence.lines().rev() {
-                    if target_path.is_some() {
-                        break;
-                    }
-                    let t = line.trim();
-                    if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::READ_OK) {
-                        let p = rest.split_whitespace().next().unwrap_or("").trim();
-                        if !p.is_empty() && p.ends_with(".rs") {
-                            target_path = Some(p.to_string());
-                            break;
-                        }
-                    } else if let Some(rest) =
-                        t.strip_prefix(crate::evidence_markers::tag::READ_FUNCTION_OK)
-                    {
-                        let p = rest.trim().split(':').next().unwrap_or("").trim();
-                        if !p.is_empty() && p.ends_with(".rs") {
-                            target_path = Some(p.to_string());
-                            break;
-                        }
-                    } else if let Some(rest) =
-                        t.strip_prefix(crate::evidence_markers::tag::READ_CHUNK_OK)
-                    {
-                        let p = rest.split_whitespace().next().unwrap_or("").trim();
-                        if !p.is_empty() && p.ends_with(".rs") {
-                            target_path = Some(p.to_string());
-                            break;
-                        }
-                    }
+                    &session.local_evidence,
+                ) =>
+                {
+                    Some((kind.clone(), path.clone(), function_name.clone()))
                 }
-                if target_path.is_none() {
-                    if let Some(rest) = active_strategy.strip_prefix("read_file:") {
-                        let p = rest.trim();
-                        if !p.is_empty() {
-                            target_path = Some(p.to_string());
-                        }
-                    } else if let Some(rest) = active_strategy.strip_prefix("read_function:") {
-                        let p = rest.trim().split(':').next().unwrap_or("").trim();
-                        if !p.is_empty() {
-                            target_path = Some(p.to_string());
-                        }
-                    } else if let Some(rest) = active_strategy.strip_prefix("read_file_chunk:") {
-                        let p = rest.trim().split(':').next().unwrap_or("").trim();
-                        if !p.is_empty() {
-                            target_path = Some(p.to_string());
-                        }
-                    }
+                _ => None,
+            })
+            .collect();
+
+        if !typed_patch_requirements.is_empty() {
+            let mut strats: Vec<String> = Vec::new();
+            for (kind, contract_path, fn_opt) in &typed_patch_requirements {
+                let strat = match kind.as_str() {
+                    "DIFF_PATCH_OK" | "ANY_PATCH" => format!("diff_patch:{}", contract_path),
+                    "REPLACE_LINES_OK" => format!("replace_lines:{}", contract_path),
+                    "PATCH_FUNCTION_OK" => match fn_opt.as_deref().or(fn_name) {
+                        Some(f) => format!("patch_function:{}:{}", contract_path, f),
+                        None => format!("patch_function:{}", contract_path),
+                    },
+                    _ => continue,
+                };
+                if !strats.contains(&strat) {
+                    strats.push(strat);
                 }
+            }
+            self.log(format!(
+                "\x1b[1;36m>> [CORTEX POST-READ MUTATION PIVOT]\x1b[0m \
+                 Kind-matched strategies: {}",
+                strats.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
+            ));
+            return strats;
+        }
 
-                if let Some(ref path_str) = target_path {
-                    let fn_name: Option<String> = {
-                        let mut func_from_strategy = None;
-                        if let Some(rest) = active_strategy.strip_prefix("read_function:") {
-                            let f = rest.trim().split(':').nth(1).unwrap_or("").trim();
-                            if !f.is_empty() {
-                                func_from_strategy = Some(f.to_string());
-                            }
-                        }
-                        if func_from_strategy.is_none() {
-                            for line in session.local_evidence.lines().rev() {
-                                if let Some(rest) = line
-                                    .trim()
-                                    .strip_prefix(crate::evidence_markers::tag::READ_FUNCTION_OK)
-                                {
-                                    let f = rest.trim().split(':').nth(1).unwrap_or("").trim();
-                                    if !f.is_empty() {
-                                        func_from_strategy = Some(f.to_string());
-                                        break;
-                                    }
-                                }
-                            }
-                        }
+        match fn_name {
+            Some(fn_name) => vec![
+                format!("patch_function:{}:{}", path_str, fn_name),
+                format!("replace_lines:{}", path_str),
+            ],
+            None => {
+                self.log(
+                    "\x1b[1;31m>> [CORTEX POST-READ MUTATION PIVOT]\x1b[0m \
+                     No function name grounded in evidence or mission text; \
+                     offering path-grounded replace_lines only."
+                        .to_string(),
+                );
+                vec![format!("replace_lines:{}", path_str)]
+            }
+        }
+    }
 
-                        func_from_strategy.or_else(|| {
-                            let lower = mission.to_lowercase();
-                            let dead = |n: &str| {
-                                session
-                                    .local_evidence
-                                    .contains(&format!("Symbol `{}` has no Tree-sitter body", n))
-                            };
-                            // Prefer a symbol actually defined in the file read.
-                            let mut found: Option<String> = None;
-                            for line in session.local_evidence.lines() {
-                                if line.contains("Defined symbols:")
-                                    && line.contains(path_str.as_str())
-                                {
-                                    for part in line.split("pub fn ").skip(1) {
-                                        let name: String = part
-                                            .chars()
-                                            .take_while(|c| c.is_alphanumeric() || *c == '_')
-                                            .collect();
-                                        if !name.is_empty() && !dead(&name) {
-                                            found = Some(name);
-                                            break;
-                                        }
-                                    }
-                                }
-                                if found.is_some() {
-                                    break;
-                                }
-                            }
-                            found.or_else(|| {
-                                ["evaluate", "check_contract"]
-                                    .iter()
-                                    .find(|c| lower.contains(**c) && !dead(c))
-                                    .map(|s| (*s).to_string())
-                            })
-                        })
-                    };
+    fn inject_post_read_mutation_strategies(
+        &self,
+        session: &mut EpistemicSession,
+        active_strategy: &mut String,
+        mutation_strats: &[String],
+    ) {
+        let mut injected = 0usize;
+        for strat in mutation_strats {
+            let existing_id = session.graph.find_by_content(strat);
+            if let Some(id) = existing_id {
+                if injected == 0 {
+                    session.graph.promote_hypothesis(id, 0.56);
+                    session.best_hypothesis_id = Some(id);
+                    *active_strategy = strat.clone();
+                    injected += 1;
+                    self.log(format!(
+                        "\x1b[1;36m>> [CORTEX POST-READ MUTATION PIVOT]\x1b[0m Promoted existing `{}`.",
+                        strat
+                    ));
+                }
+                continue;
+            }
+            let belief = if injected == 0 { 0.58 } else { 0.54 };
+            let hid = session.graph.add_node(
+                crate::cognition_graph::NodeKind::Hypothesis,
+                strat,
+                belief,
+                100,
+            );
+            if injected == 0 {
+                session.best_hypothesis_id = Some(hid);
+                *active_strategy = strat.clone();
+                self.log(format!(
+                    "\x1b[1;36m>> [CORTEX POST-READ MUTATION PIVOT]\x1b[0m Prefer `{}` after READ_OK on mutation mission.",
+                    strat
+                ));
+            } else {
+                self.log(format!("\x1b[90m  -> Injected strategy: {}\x1b[0m", strat));
+            }
+            injected += 1;
+        }
 
-                    // KIND-AWARE: detect unmet typed-patch requirements from contract
-                    // and emit only strategies matching the required kind. Without this,
-                    // a `PatchPathAcquired { kind: "DIFF_PATCH_OK", .. }` contract would
-                    // be looped on `patch_function` forever (which produces
-                    // `[PATCH_FUNCTION_OK]`, not `[DIFF_PATCH_OK]`).
-                    let typed_patch_requirements: Vec<(String, String, Option<String>)> = session
-                        .contract
-                        .conditions
-                        .iter()
-                        .filter_map(|c| match c {
-                            crate::completion_engine::CompletionCondition::PatchPathAcquired {
-                                kind,
-                                path,
-                                function_name,
-                            } if !crate::cortical::contract_advance::condition_is_met(
-                                c,
-                                &session.local_evidence,
-                            ) =>
-                            {
-                                Some((kind.clone(), path.clone(), function_name.clone()))
-                            }
-                            _ => None,
-                        })
-                        .collect();
+        if injected > 0 {
+            // 0.10 is below the SELECT_FLOOR (0.15) so a stale
+            // read_file hypothesis cannot be re-selected by the
+            // strategy selector on subsequent turns after the
+            // pivot has injected a mutation strategy. 0.20 was
+            // above the floor and let read_file outrank the
+            // mutation on turn boundaries.
+            session.graph.cap_matching(|c| c.starts_with("read_file:"), 0.10);
 
-                    let mutation_strats: Vec<String> = if !typed_patch_requirements.is_empty() {
-                        let mut strats: Vec<String> = Vec::new();
-                        for (kind, contract_path, fn_opt) in &typed_patch_requirements {
-                            let strat = match kind.as_str() {
-                                "DIFF_PATCH_OK" | "ANY_PATCH" => {
-                                    format!("diff_patch:{}", contract_path)
-                                }
-                                "REPLACE_LINES_OK" => format!("replace_lines:{}", contract_path),
-                                "PATCH_FUNCTION_OK" => match fn_opt.as_ref().or(fn_name.as_ref()) {
-                                    Some(f) => format!("patch_function:{}:{}", contract_path, f),
-                                    None => format!("patch_function:{}", contract_path),
-                                },
-                                _ => continue,
-                            };
-                            if !strats.contains(&strat) {
-                                strats.push(strat);
-                            }
-                        }
-                        self.log(format!(
-                            "\x1b[1;36m>> [CORTEX POST-READ MUTATION PIVOT]\x1b[0m \
-                             Kind-matched strategies: {}",
-                            strats.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
-                        ));
-                        strats
-                    } else {
-                        match &fn_name {
-                            Some(fn_name) => vec![
-                                format!("patch_function:{}:{}", path_str, fn_name),
-                                format!("replace_lines:{}", path_str),
-                            ],
-                            None => {
-                                self.log(
-                                    "\x1b[1;31m>> [CORTEX POST-READ MUTATION PIVOT]\x1b[0m \
-                                     No function name grounded in evidence or mission text; \
-                                     offering path-grounded replace_lines only."
-                                        .to_string(),
-                                );
-                                vec![format!("replace_lines:{}", path_str)]
-                            }
-                        }
-                    };
+            cap_completed_patch_targets(session);
+        }
+    }
+}
 
-                    let mut injected = 0usize;
-                    for strat in &mutation_strats {
-                        let already = session.graph.find_by_content(strat).is_some();
-                        if already {
-                            if injected == 0 {
-                                let existing_id = session.graph.find_by_content(strat);
-                                if let Some(id) = existing_id {
-                                    session.graph.promote_hypothesis(id, 0.56);
-                                    session.best_hypothesis_id = Some(id);
-                                    *active_strategy = strat.clone();
-                                    injected += 1;
-                                    self.log(format!(
-                                        "\x1b[1;36m>> [CORTEX POST-READ MUTATION PIVOT]\x1b[0m Promoted existing `{}`.",
-                                        strat
-                                    ));
-                                }
-                            }
-                            continue;
-                        }
-                        let belief = if injected == 0 { 0.58 } else { 0.54 };
-                        let hid = session.graph.add_node(
-                            crate::cognition_graph::NodeKind::Hypothesis,
-                            strat,
-                            belief,
-                            100,
-                        );
-                        if injected == 0 {
-                            session.best_hypothesis_id = Some(hid);
-                            *active_strategy = strat.clone();
-                            self.log(format!(
-                                "\x1b[1;36m>> [CORTEX POST-READ MUTATION PIVOT]\x1b[0m Prefer `{}` after READ_OK on mutation mission.",
-                                strat
-                            ));
-                        } else {
-                            self.log(format!("\x1b[90m  -> Injected strategy: {}\x1b[0m", strat));
-                        }
-                        injected += 1;
-                    }
+fn strategy_targets_required_artifact(session: &EpistemicSession, active_strategy: &str) -> bool {
+    active_strategy
+        .strip_prefix("write_file:")
+        .or_else(|| active_strategy.strip_prefix("edit_or_write:"))
+        .or_else(|| active_strategy.strip_prefix("surgical_edit:"))
+        .or_else(|| active_strategy.strip_prefix("surgical_edit_or_inspect:"))
+        .or_else(|| {
+            active_strategy
+                .strip_prefix("patch_function:")
+                .and_then(|rest| rest.rsplit_once(':').map(|(p, _)| p).or(Some(rest)))
+        })
+        .map(str::trim)
+        .is_some_and(|target| {
+            session.contract.required_artifact_paths.iter().any(|a| a.path == target)
+        })
+}
 
-                    if injected > 0 {
-                        // 0.10 is below the SELECT_FLOOR (0.15) so a stale
-                        // read_file hypothesis cannot be re-selected by the
-                        // strategy selector on subsequent turns after the
-                        // pivot has injected a mutation strategy. 0.20 was
-                        // above the floor and let read_file outrank the
-                        // mutation on turn boundaries.
-                        session.graph.cap_matching(|c| c.starts_with("read_file:"), 0.10);
+fn compute_pivot_unmet_targets(
+    session: &EpistemicSession,
+    mission: &str,
+    write_phase_ready: bool,
+) -> Option<Vec<String>> {
+    let read_ok_done = session.local_evidence.contains(crate::evidence_markers::tag::READ_OK)
+        || session.local_evidence.contains(crate::evidence_markers::tag::READ_FUNCTION_OK)
+        || session.local_evidence.contains(crate::evidence_markers::tag::READ_CHUNK_OK);
+    // FOREVER FIX: only real source-patch conditions arm the pivot.
+    // Report-only WritePathAcquired must never inject replace_lines.
+    let has_source_patch_condition = session.contract.conditions.iter().any(|c| {
+        matches!(
+            c,
+            crate::completion_engine::CompletionCondition::PatchMarkerAcquired
+                | crate::completion_engine::CompletionCondition::PatchPathAcquired { .. }
+        )
+    });
+    let mission_asks_source_mutation = mission_requests_source_mutation(mission);
+    let has_coverage_gap = session
+        .coverage
+        .largest_interior_gap()
+        .or_else(|| session.coverage.largest_gap())
+        .is_some();
 
-                        cap_completed_patch_targets(session);
-                    }
+    if !has_source_patch_condition
+        && (!session.contract.is_mutation_task
+            || (!session.contract.required_artifact_paths.is_empty()
+                && !mission_asks_source_mutation))
+    {
+        return None;
+    }
+    if has_coverage_gap {
+        return None;
+    }
+
+    let patch_marker_needed =
+        has_source_patch_condition || (mission_asks_source_mutation && !session.contract.read_only);
+    let already_mutated =
+        session.local_evidence.contains(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
+            || session.local_evidence.contains(crate::evidence_markers::tag::DIFF_PATCH_OK)
+            || session.local_evidence.contains(crate::evidence_markers::tag::REPLACE_LINES_OK)
+            || session.local_evidence.contains(crate::evidence_markers::tag::WRITE_OK);
+
+    // MULTI-TARGET PIVOT: drive off declared PatchPathAcquired criteria that
+    // are still UNMET and whose source we have already read.
+    let unmet_patch_targets: Vec<String> = session
+        .contract
+        .conditions
+        .iter()
+        .filter_map(|c| match c {
+            crate::completion_engine::CompletionCondition::PatchPathAcquired { path, .. }
+                if !crate::cortical::contract_advance::condition_is_met(
+                    c,
+                    &session.local_evidence,
+                ) =>
+            {
+                let has_read = session.local_evidence.contains(&format!("[READ_OK] {}", path))
+                    || session
+                        .local_evidence
+                        .contains(&format!("[READ_OK] /root/AthenaFusionX/{}", path));
+                if has_read {
+                    Some(path.clone())
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    let has_unmet_patch_target = !unmet_patch_targets.is_empty();
+    let read_only_mission = session.contract.read_only
+        || crate::cortical::read_only_gate::mission_read_only_intent(mission);
+
+    if read_ok_done
+        && patch_marker_needed
+        && (!already_mutated || has_unmet_patch_target)
+        && !write_phase_ready
+        && !read_only_mission
+    {
+        Some(unmet_patch_targets)
+    } else {
+        None
+    }
+}
+
+fn mission_requests_source_mutation(mission: &str) -> bool {
+    let local_mission = mission
+        .find("\nROOT DIRECTIVE CONTEXT:")
+        .or_else(|| mission.find("\nLINEAGE CONTEXT:"))
+        .map(|i| &mission[..i])
+        .unwrap_or(mission);
+    let m = local_mission.to_lowercase();
+    m.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|w| matches!(w, "patch" | "patches" | "patched" | "patching" | "modify" | "modified"))
+        || m.contains("remove the unconditional")
+}
+
+fn resolve_post_read_mutation_path(
+    session: &EpistemicSession,
+    active_strategy: &str,
+    unmet_patch_targets: &[String],
+) -> Option<String> {
+    if let Some(first) = unmet_patch_targets.first() {
+        return Some(first.clone());
+    }
+    for line in session.local_evidence.lines().rev() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::READ_OK) {
+            let p = rest.split_whitespace().next().unwrap_or("").trim();
+            if !p.is_empty() && p.ends_with(".rs") {
+                return Some(p.to_string());
+            }
+        } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::READ_FUNCTION_OK) {
+            let p = rest.trim().split(':').next().unwrap_or("").trim();
+            if !p.is_empty() && p.ends_with(".rs") {
+                return Some(p.to_string());
+            }
+        } else if let Some(rest) = t.strip_prefix(crate::evidence_markers::tag::READ_CHUNK_OK) {
+            let p = rest.split_whitespace().next().unwrap_or("").trim();
+            if !p.is_empty() && p.ends_with(".rs") {
+                return Some(p.to_string());
+            }
+        }
+    }
+    if let Some(rest) = active_strategy.strip_prefix("read_file:") {
+        let p = rest.trim();
+        if !p.is_empty() {
+            return Some(p.to_string());
+        }
+    } else if let Some(rest) = active_strategy.strip_prefix("read_function:") {
+        let p = rest.trim().split(':').next().unwrap_or("").trim();
+        if !p.is_empty() {
+            return Some(p.to_string());
+        }
+    } else if let Some(rest) = active_strategy.strip_prefix("read_file_chunk:") {
+        let p = rest.trim().split(':').next().unwrap_or("").trim();
+        if !p.is_empty() {
+            return Some(p.to_string());
+        }
+    }
+    None
+}
+
+fn resolve_post_read_function_name(
+    session: &EpistemicSession,
+    active_strategy: &str,
+    mission: &str,
+    path_str: &str,
+) -> Option<String> {
+    if let Some(rest) = active_strategy.strip_prefix("read_function:") {
+        let f = rest.trim().split(':').nth(1).unwrap_or("").trim();
+        if !f.is_empty() {
+            return Some(f.to_string());
+        }
+    }
+    for line in session.local_evidence.lines().rev() {
+        if let Some(rest) = line.trim().strip_prefix(crate::evidence_markers::tag::READ_FUNCTION_OK)
+        {
+            let f = rest.trim().split(':').nth(1).unwrap_or("").trim();
+            if !f.is_empty() {
+                return Some(f.to_string());
+            }
+        }
+    }
+    let dead = |n: &str| {
+        session.local_evidence.contains(&format!("Symbol `{}` has no Tree-sitter body", n))
+    };
+    for line in session.local_evidence.lines() {
+        if line.contains("Defined symbols:") && line.contains(path_str) {
+            for part in line.split("pub fn ").skip(1) {
+                let name: String =
+                    part.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                if !name.is_empty() && !dead(&name) {
+                    return Some(name);
                 }
             }
         }
     }
+    let lower = mission.to_lowercase();
+    ["evaluate", "check_contract"]
+        .iter()
+        .find(|c| lower.contains(**c) && !dead(c))
+        .map(|s| (*s).to_string())
 }
 
 /// Reconnaissance strategy injected after a critic veto on a HaltDelivered-only
@@ -1110,239 +1110,16 @@ impl crate::cortical_loop::CorticalLoop {
         active_strategy: &mut String,
         write_phase_ready: bool,
     ) {
-        use crate::completion_engine::CompletionCondition as CC;
-
-        // Patch/verify contracts have their own phase logic; the write phase and
-        // compile remediation own the strategy when they are active.
-        if write_phase_ready
-            || session.compile_remediation.is_active()
-            || session
-                .contract
-                .conditions
-                .iter()
-                .any(|c| matches!(c, CC::PatchMarkerAcquired | CC::PatchPathAcquired { .. }))
-        {
+        if should_defer_contract_first_recon(session, active_strategy, write_phase_ready) {
             return;
         }
-        // An unread range in the file being read outranks this: the coverage
-        // mandate finishes that file first, then this resumes.
-        if session
-            .coverage
-            .largest_interior_gap()
-            .or_else(|| session.coverage.largest_gap())
-            .is_some()
-        {
-            return;
-        }
-        // FIX BUG-02: do not yank an in-flight read. If the active strategy
-        // targets a mandated read that is still unmet, let it complete before
-        // resuming contract-order forcing. Without this guard, next_unmet_read
-        // always returns the first unmet path in contract order and overrides
-        // the strategist's pivot to a sibling mandated read (observed as
-        // telemetry<->thermal thrash across turns 3-13 of the fc32b279 run).
-        if let Some(in_flight) = active_strategy.strip_prefix("search_code:") {
-            let in_flight_norm = in_flight.trim();
-            let same_target = |t: &str| {
-                let t = t.trim();
-                t == in_flight_norm || (!t.contains(':') && format!(".:{}", t) == in_flight_norm)
-            };
-            let mandated_unmet = session.contract.conditions.iter().any(|c| match c {
-                CC::SearchCheckedAcquired { target } => {
-                    same_target(target)
-                        && !crate::evidence_markers::search_checked_satisfied(
-                            &session.local_evidence,
-                            target,
-                        )
-                }
-                CC::SearchTermAcquired { term } => {
-                    same_target(term)
-                        && !crate::evidence_markers::search_term_satisfied(
-                            &session.local_evidence,
-                            term,
-                        )
-                }
-                _ => false,
-            });
-            if mandated_unmet {
-                return;
-            }
-        }
-        if let Some(in_flight) = active_strategy.strip_prefix("read_file:") {
-            let mandated_unmet = session.contract.conditions.iter().any(|c| {
-                matches!(
-                    c,
-                    CC::ReadPathAcquired { path }
-                        if crate::evidence_paths::paths_equivalent(path, in_flight)
-                ) && !crate::cortical::contract_advance::condition_is_met(
-                    c,
-                    &session.local_evidence,
-                )
-            });
 
-            if mandated_unmet {
-                return;
-            }
-        }
         let Some(path) = next_unmet_read(&session.contract.conditions, &session.local_evidence)
         else {
-            let stripped_markers =
-                crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence);
-            if let Some(strat) = session.contract.conditions.iter().find_map(|c| {
-                let CC::SearchCheckedAcquired { target } = c else {
-                    return None;
-                };
-                if crate::evidence_markers::search_checked_satisfied(
-                    &session.local_evidence,
-                    target,
-                ) {
-                    return None;
-                }
-                let strat = if target.contains(':') {
-                    format!("search_code:{}", target)
-                } else {
-                    format!("search_code:.:{}", target)
-                };
-                let forced = stripped_markers
-                    .lines()
-                    .filter(|l| {
-                        l.starts_with("[CONTRACT_FIRST_FORCED]") && l.contains(strat.as_str())
-                    })
-                    .count();
-                (forced < 3).then_some(strat)
-            }) {
-                if *active_strategy != strat {
-                    self.log(format!(
-                        ">> [CORTEX CONTRACT-FIRST RECON] Mandatory search outstanding; forcing `{}`.",
-                        strat
-                    ));
-                    session
-                        .local_evidence
-                        .push_str(&format!("\n[CONTRACT_FIRST_FORCED] {}\n", strat));
-
-                    if let Some(id) = session.graph.find_by_content(&strat) {
-                        session.graph.promote_hypothesis(id, 0.58);
-                        session.best_hypothesis_id = Some(id);
-                    } else {
-                        let hid = session.graph.add_node(
-                            crate::cognition_graph::NodeKind::Hypothesis,
-                            &strat,
-                            0.58,
-                            100,
-                        );
-                        session.best_hypothesis_id = Some(hid);
-                    }
-
-                    *active_strategy = strat;
-                }
-                return;
-            }
-            if let Some(strat) = session.contract.conditions.iter().find_map(|c| {
-                let CC::SearchTermAcquired { term } = c else {
-                    return None;
-                };
-                if crate::evidence_markers::search_term_satisfied(&session.local_evidence, term) {
-                    return None;
-                }
-                let strat = if term.contains(':') {
-                    format!("search_code:{}", term)
-                } else {
-                    format!("search_code:.:{}", term)
-                };
-                let forced = stripped_markers
-                    .lines()
-                    .filter(|l| {
-                        l.starts_with("[CONTRACT_FIRST_FORCED]") && l.contains(strat.as_str())
-                    })
-                    .count();
-                (forced < 3).then_some(strat)
-            }) {
-                if *active_strategy != strat {
-                    self.log(format!(
-                        ">> [CORTEX CONTRACT-FIRST RECON] Mandatory search outstanding; forcing `{}`.",
-                        strat
-                    ));
-                    session
-                        .local_evidence
-                        .push_str(&format!("\n[CONTRACT_FIRST_FORCED] {}\n", strat));
-
-                    if let Some(id) = session.graph.find_by_content(&strat) {
-                        session.graph.promote_hypothesis(id, 0.58);
-                        session.best_hypothesis_id = Some(id);
-                    } else {
-                        let hid = session.graph.add_node(
-                            crate::cognition_graph::NodeKind::Hypothesis,
-                            &strat,
-                            0.58,
-                            100,
-                        );
-                        session.best_hypothesis_id = Some(hid);
-                    }
-
-                    *active_strategy = strat;
-                }
-                return;
-            }
-            if should_skip_contract_first_cmd(&session.contract, active_strategy, &stripped_markers)
-            {
-                return;
-            }
-            if let Some(strat) = session.contract.conditions.iter().find_map(|c| {
-                let cmd = match c {
-                    CC::CommandExecutionVerified { command }
-                    | CC::MathematicalExecutionVerified { command } => command,
-                    _ => return None,
-                };
-                if crate::cortical::contract_advance::condition_is_met(c, &session.local_evidence) {
-                    return None;
-                }
-                // Do not force verification commands targeting an unwritten deliverable before creation.
-                let targets_unwritten = session.contract.required_artifact_paths.iter().any(|a| {
-                    !crate::evidence_markers::has_artifact_write(&session.local_evidence, &a.path)
-                        && (cmd.contains(&a.path)
-                            || std::path::Path::new(&a.path)
-                                .file_name()
-                                .and_then(|f| f.to_str())
-                                .is_some_and(|fname| cmd.contains(fname)))
-                });
-                if targets_unwritten {
-                    return None;
-                }
-                let strat = format!("execute_command:{}", cmd);
-                let forced = stripped_markers
-                    .lines()
-                    .filter(|l| {
-                        l.starts_with("[CONTRACT_FIRST_FORCED]") && l.contains(strat.as_str())
-                    })
-                    .count();
-                (forced < 3).then_some(strat)
-            }) {
-                if *active_strategy != strat {
-                    self.log(format!(
-                        ">> [CORTEX CONTRACT-FIRST RECON] Mandatory command outstanding; forcing `{}`.",
-                        strat
-                    ));
-                    session
-                        .local_evidence
-                        .push_str(&format!("\n[CONTRACT_FIRST_FORCED] {}\n", strat));
-
-                    if let Some(id) = session.graph.find_by_content(&strat) {
-                        session.graph.promote_hypothesis(id, 0.58);
-                        session.best_hypothesis_id = Some(id);
-                    } else {
-                        let hid = session.graph.add_node(
-                            crate::cognition_graph::NodeKind::Hypothesis,
-                            &strat,
-                            0.58,
-                            100,
-                        );
-                        session.best_hypothesis_id = Some(hid);
-                    }
-
-                    *active_strategy = strat;
-                }
-            }
+            self.force_contract_first_non_read_recon(session, active_strategy);
             return;
         };
+
         let strat = format!("read_file:{}", path);
         // A read that keeps failing must not pin the node forever.
         // Count the marker this branch actually writes. Anchoring on the
@@ -1360,28 +1137,243 @@ impl crate::cortical_loop::CorticalLoop {
         }
         session.local_evidence.push_str(&format!(
             "[RECON_REQUESTED] {} (strategy forced; NOT read evidence)\n[CONTRACT_FIRST_FORCED] {}\n",
-            strat,
-            strat
+            strat, strat
         ));
 
-        if let Some(id) = session.graph.find_by_content(&strat) {
-            session.graph.promote_hypothesis(id, 0.58);
-            session.best_hypothesis_id = Some(id);
-        } else {
-            let hid = session.graph.add_node(
-                crate::cognition_graph::NodeKind::Hypothesis,
-                &strat,
-                0.58,
-                100,
-            );
-            session.best_hypothesis_id = Some(hid);
-        }
-        *active_strategy = strat;
+        upsert_forced_recon_hypothesis(session, &strat, active_strategy);
         self.log(format!(
             "\x1b[1;36m>> [CORTEX CONTRACT-FIRST RECON]\x1b[0m Mandatory read outstanding; forcing `{}`.",
             active_strategy
         ));
     }
+
+    fn force_contract_first_non_read_recon(
+        &self,
+        session: &mut crate::cognition::epistemic_session::EpistemicSession,
+        active_strategy: &mut String,
+    ) {
+        let stripped_markers =
+            crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence);
+        if let Some(strat) = find_unmet_search_checked_strategy(session, &stripped_markers) {
+            self.apply_forced_recon_hypothesis(
+                session,
+                active_strategy,
+                strat,
+                "Mandatory search outstanding; forcing",
+            );
+            return;
+        }
+        if let Some(strat) = find_unmet_search_term_strategy(session, &stripped_markers) {
+            self.apply_forced_recon_hypothesis(
+                session,
+                active_strategy,
+                strat,
+                "Mandatory search outstanding; forcing",
+            );
+            return;
+        }
+        if should_skip_contract_first_cmd(&session.contract, active_strategy, &stripped_markers) {
+            return;
+        }
+        if let Some(strat) = find_unmet_command_strategy(session, &stripped_markers) {
+            self.apply_forced_recon_hypothesis(
+                session,
+                active_strategy,
+                strat,
+                "Mandatory command outstanding; forcing",
+            );
+        }
+    }
+
+    fn apply_forced_recon_hypothesis(
+        &self,
+        session: &mut crate::cognition::epistemic_session::EpistemicSession,
+        active_strategy: &mut String,
+        strat: String,
+        reason: &str,
+    ) {
+        if *active_strategy != strat {
+            self.log(format!(">> [CORTEX CONTRACT-FIRST RECON] {} `{}`.", reason, strat));
+            session.local_evidence.push_str(&format!("\n[CONTRACT_FIRST_FORCED] {}\n", strat));
+            upsert_forced_recon_hypothesis(session, &strat, active_strategy);
+        }
+    }
+}
+
+fn should_defer_contract_first_recon(
+    session: &crate::cognition::epistemic_session::EpistemicSession,
+    active_strategy: &str,
+    write_phase_ready: bool,
+) -> bool {
+    use crate::completion_engine::CompletionCondition as CC;
+
+    // Patch/verify contracts have their own phase logic; the write phase and
+    // compile remediation own the strategy when they are active.
+    if write_phase_ready
+        || session.compile_remediation.is_active()
+        || session
+            .contract
+            .conditions
+            .iter()
+            .any(|c| matches!(c, CC::PatchMarkerAcquired | CC::PatchPathAcquired { .. }))
+    {
+        return true;
+    }
+    // An unread range in the file being read outranks this: the coverage
+    // mandate finishes that file first, then this resumes.
+    if session.coverage.largest_interior_gap().or_else(|| session.coverage.largest_gap()).is_some()
+    {
+        return true;
+    }
+    has_in_flight_mandated_action(session, active_strategy)
+}
+
+fn has_in_flight_mandated_action(
+    session: &crate::cognition::epistemic_session::EpistemicSession,
+    active_strategy: &str,
+) -> bool {
+    use crate::completion_engine::CompletionCondition as CC;
+
+    // FIX BUG-02: do not yank an in-flight read or search whose target is still unmet.
+    if let Some(in_flight) = active_strategy.strip_prefix("search_code:") {
+        let in_flight_norm = in_flight.trim();
+        let same_target = |t: &str| {
+            let t = t.trim();
+            t == in_flight_norm || (!t.contains(':') && format!(".:{}", t) == in_flight_norm)
+        };
+        let mandated_unmet = session.contract.conditions.iter().any(|c| match c {
+            CC::SearchCheckedAcquired { target } => {
+                same_target(target)
+                    && !crate::evidence_markers::search_checked_satisfied(
+                        &session.local_evidence,
+                        target,
+                    )
+            }
+            CC::SearchTermAcquired { term } => {
+                same_target(term)
+                    && !crate::evidence_markers::search_term_satisfied(
+                        &session.local_evidence,
+                        term,
+                    )
+            }
+            _ => false,
+        });
+        if mandated_unmet {
+            return true;
+        }
+    }
+    if let Some(in_flight) = active_strategy.strip_prefix("read_file:") {
+        let mandated_unmet = session.contract.conditions.iter().any(|c| {
+            matches!(
+                c,
+                CC::ReadPathAcquired { path }
+                    if crate::evidence_paths::paths_equivalent(path, in_flight)
+            ) && !crate::cortical::contract_advance::condition_is_met(c, &session.local_evidence)
+        });
+        if mandated_unmet {
+            return true;
+        }
+    }
+    false
+}
+
+fn count_contract_first_forced(stripped_markers: &str, strat: &str) -> usize {
+    stripped_markers
+        .lines()
+        .filter(|l| l.starts_with("[CONTRACT_FIRST_FORCED]") && l.contains(strat))
+        .count()
+}
+
+fn find_unmet_search_checked_strategy(
+    session: &crate::cognition::epistemic_session::EpistemicSession,
+    stripped_markers: &str,
+) -> Option<String> {
+    use crate::completion_engine::CompletionCondition as CC;
+
+    session.contract.conditions.iter().find_map(|c| {
+        let CC::SearchCheckedAcquired { target } = c else {
+            return None;
+        };
+        if crate::evidence_markers::search_checked_satisfied(&session.local_evidence, target) {
+            return None;
+        }
+        let strat = if target.contains(':') {
+            format!("search_code:{}", target)
+        } else {
+            format!("search_code:.:{}", target)
+        };
+        (count_contract_first_forced(stripped_markers, &strat) < 3).then_some(strat)
+    })
+}
+
+fn find_unmet_search_term_strategy(
+    session: &crate::cognition::epistemic_session::EpistemicSession,
+    stripped_markers: &str,
+) -> Option<String> {
+    use crate::completion_engine::CompletionCondition as CC;
+
+    session.contract.conditions.iter().find_map(|c| {
+        let CC::SearchTermAcquired { term } = c else {
+            return None;
+        };
+        if crate::evidence_markers::search_term_satisfied(&session.local_evidence, term) {
+            return None;
+        }
+        let strat = if term.contains(':') {
+            format!("search_code:{}", term)
+        } else {
+            format!("search_code:.:{}", term)
+        };
+        (count_contract_first_forced(stripped_markers, &strat) < 3).then_some(strat)
+    })
+}
+
+fn find_unmet_command_strategy(
+    session: &crate::cognition::epistemic_session::EpistemicSession,
+    stripped_markers: &str,
+) -> Option<String> {
+    use crate::completion_engine::CompletionCondition as CC;
+
+    session.contract.conditions.iter().find_map(|c| {
+        let cmd = match c {
+            CC::CommandExecutionVerified { command }
+            | CC::MathematicalExecutionVerified { command } => command,
+            _ => return None,
+        };
+        if crate::cortical::contract_advance::condition_is_met(c, &session.local_evidence) {
+            return None;
+        }
+        // Do not force verification commands targeting an unwritten deliverable before creation.
+        let targets_unwritten = session.contract.required_artifact_paths.iter().any(|a| {
+            !crate::evidence_markers::has_artifact_write(&session.local_evidence, &a.path)
+                && (cmd.contains(&a.path)
+                    || std::path::Path::new(&a.path)
+                        .file_name()
+                        .and_then(|f| f.to_str())
+                        .is_some_and(|fname| cmd.contains(fname)))
+        });
+        if targets_unwritten {
+            return None;
+        }
+        let strat = format!("execute_command:{}", cmd);
+        (count_contract_first_forced(stripped_markers, &strat) < 3).then_some(strat)
+    })
+}
+
+fn upsert_forced_recon_hypothesis(
+    session: &mut crate::cognition::epistemic_session::EpistemicSession,
+    strat: &str,
+    active_strategy: &mut String,
+) {
+    if let Some(id) = session.graph.find_by_content(strat) {
+        session.graph.promote_hypothesis(id, 0.58);
+        session.best_hypothesis_id = Some(id);
+    } else {
+        let hid =
+            session.graph.add_node(crate::cognition_graph::NodeKind::Hypothesis, strat, 0.58, 100);
+        session.best_hypothesis_id = Some(hid);
+    }
+    *active_strategy = strat.to_string();
 }
 
 #[cfg(test)]

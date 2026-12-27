@@ -100,37 +100,23 @@ fn split_heredoc_delimiter(line: &str) -> Option<String> {
     None
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    dotenvy::dotenv().ok();
-    if std::env::args().skip(1).any(|a| a == "--tui") {
-        use terminal_core::tui::{parse_tui_args, print_tui_help, run_tui, TuiArgResult};
-        let rest = std::env::args().skip(1).filter(|a| a != "--tui");
-        return match parse_tui_args(rest) {
-            TuiArgResult::Help => {
-                print_tui_help();
-                Ok(())
-            }
-            TuiArgResult::Version => {
-                println!("nexus-tui {}", env!("CARGO_PKG_VERSION"));
-                Ok(())
-            }
-            TuiArgResult::Run(cfg) => run_tui(cfg).await,
-        };
+async fn run_tui_mode() -> anyhow::Result<()> {
+    use terminal_core::tui::{parse_tui_args, print_tui_help, run_tui, TuiArgResult};
+    let rest = std::env::args().skip(1).filter(|a| a != "--tui");
+    match parse_tui_args(rest) {
+        TuiArgResult::Help => {
+            print_tui_help();
+            Ok(())
+        }
+        TuiArgResult::Version => {
+            println!("nexus-tui {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        TuiArgResult::Run(cfg) => run_tui(cfg).await,
     }
-    println!("\x1b[36m==================================================\x1b[0m");
-    println!("\x1b[1;36m>> NEXUS SINGULARITY v4.0 — THIN CLIENT ONLINE\x1b[0m");
-    println!("\x1b[36m==================================================\x1b[0m");
+}
 
-    let token = std::fs::read_to_string(".nexus_ui_token")
-        .unwrap_or_else(|_| "".to_string())
-        .trim()
-        .to_string();
-
-    let (api_base, ws_base) = resolve_daemon_urls();
-    let task_url = format!("{}/api/task", api_base);
-    let ws_url = format!("{}/ws/telemetry?token={}", ws_base, token);
-
+async fn spawn_ws_telemetry_listener(ws_url: String) {
     let ws_stream = match connect_async(ws_url.as_str()).await {
         Ok((stream, _)) => Some(stream),
         Err(_) => {
@@ -174,6 +160,216 @@ async fn main() -> anyhow::Result<()> {
             }
         });
     }
+}
+
+fn read_interactive_directive(stdin: &io::Stdin) -> anyhow::Result<String> {
+    print!("\n\x1b[1;32mnexus>\x1b[0m (Type prompt, then 'EOF' on a new line to submit)\n> ");
+    io::stdout().flush()?;
+
+    let mut input = String::new();
+    let mut pending_heredoc: Option<String> = None;
+    loop {
+        let mut line = String::new();
+        let bytes_read = stdin.read_line(&mut line)?;
+        if bytes_read == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+
+        // Inside a pending heredoc: only the exact delimiter closes
+        // it. A bare `EOF` line inside `cat >f <<'EOF' ... EOF` is
+        // script content, not the CLI submit sentinel.
+        if let Some(delim) = pending_heredoc.as_deref() {
+            input.push_str(&line);
+            if trimmed == delim {
+                pending_heredoc = None;
+            }
+            continue;
+        }
+
+        // Heredoc opener on this line: enter heredoc mode.
+        if let Some(delim) = split_heredoc_delimiter(&line) {
+            pending_heredoc = Some(delim);
+            input.push_str(&line);
+            continue;
+        }
+
+        // Submit sentinel (only when no heredoc is pending).
+        if trimmed == "EOF" {
+            break;
+        }
+        input.push_str(&line);
+    }
+
+    Ok(input.trim().to_string())
+}
+
+fn compute_blast_radius_info(target_func: &str) -> String {
+    println!("\x1b[35m>> [AST] Refreshing Symbol Graph to catch new files...\x1b[0m");
+    let _ = Command::new("cargo").args(["run", "--bin", "repository_planner"]).output();
+    let _ = Command::new("cargo").args(["run", "--bin", "symbol_graph"]).output();
+    println!("\x1b[35m>> [IMPACT_ENGINE] Calculating Blast Radius...\x1b[0m");
+    let _ = Command::new("cargo")
+        .args([
+            "run",
+            "--bin",
+            "impact_analyzer",
+            "--",
+            "--target",
+            target_func,
+            "--symbol-graph",
+            "repository_analysis/symbol_graph.json",
+            "--symbol-graph",
+            "repository_analysis/symbol_graph.json",
+            "--output",
+            "repository_analysis/impact/latest_report.json",
+        ])
+        .output();
+
+    if let Ok(impact_data) =
+        std::fs::read_to_string("repository_analysis/impact/latest_report.json")
+    {
+        if let Ok(impact) = serde_json::from_str::<serde_json::Value>(&impact_data) {
+            if let Some(nodes) = impact["critical_blast_radius"].as_array() {
+                let names: Vec<&str> = nodes.iter().filter_map(|n| n.as_str()).collect();
+                let info = format!(
+                    "WARNING: This mutation has a blast radius of {}. You must preserve contracts with affected nodes: {}.",
+                    impact["blast_radius_score"],
+                    names.join(", ")
+                );
+                println!("\x1b[31m>> [IMPACT_ENGINE] {} \x1b[0m", info);
+                return info;
+            }
+        }
+    }
+    String::new()
+}
+
+async fn handle_mutate_command(
+    client: &Client,
+    task_url: &str,
+    token: &str,
+    raw_rest: &str,
+) -> bool {
+    let rest = raw_rest.trim();
+    let mut parts = rest.splitn(2, |c: char| c == '\n' || c.is_whitespace());
+    let target_func = parts.next().unwrap_or("").trim();
+    let instruction_raw = parts.next().unwrap_or("").trim();
+    let user_instruction = if instruction_raw.is_empty() {
+        "Analyze what it does, optimize or expand its capabilities"
+    } else {
+        instruction_raw
+    };
+
+    println!(
+        "\x1b[33m>> [AST] Locating '{}' in repository_analysis/symbol_graph.json...\x1b[0m",
+        target_func
+    );
+    let blast_radius_info = compute_blast_radius_info(target_func);
+
+    let Ok(map_data) = std::fs::read_to_string("repository_analysis/symbol_graph.json") else {
+        return false;
+    };
+    let Ok(map) = serde_json::from_str::<serde_json::Value>(&map_data) else {
+        return false;
+    };
+
+    let mut found = false;
+    let target_suffix = format!("::{}", target_func);
+    let empty_vec = vec![];
+    let nodes = map
+        .get("nodes")
+        .and_then(|n| n.as_array())
+        .unwrap_or_else(|| map.as_array().unwrap_or(&empty_vec));
+
+    for node in nodes {
+        let id = node.get("id").and_then(|i| i.as_str()).unwrap_or("");
+        let name = node.get("name").and_then(|n| n.as_str()).unwrap_or("");
+        if id.ends_with(&target_suffix) || name == target_func {
+            let path = node
+                .get("file_path")
+                .or_else(|| node.get("path"))
+                .and_then(|p| p.as_str())
+                .unwrap_or("");
+            let start = node.get("start_line").and_then(|s| s.as_u64()).unwrap_or(1);
+            let end = node.get("end_line").and_then(|e| e.as_u64()).unwrap_or(50);
+            let ntype = node
+                .get("kind")
+                .or_else(|| node.get("node_type"))
+                .and_then(|k| k.as_str())
+                .unwrap_or("Function");
+
+            println!(
+                "\x1b[32m>> [AST] Found {} in {} (Lines {}-{})\x1b[0m",
+                ntype, path, start, end
+            );
+
+            let prompt = format!(
+                "MISSION UPDATE (GOD MODE):\n1. You are optimizing the {} `{}`.\n2. DO NOT read any files. The code is located in `{}` exactly from line {} to {}.\n3. IMPACT FORESIGHT: {}\n4. INSTRUCTION: {}\n5. Immediately use your `DiffPatch` tool to apply the improvements.\n6. Once patched, run `cargo check` to verify.",
+                ntype, target_func, path, start, end, blast_radius_info, user_instruction
+            );
+
+            println!(
+                "\x1b[36m>> [ORCHESTRATOR] Fusing Surgical Prompt with Impact Foresight...\x1b[0m"
+            );
+            let _res = client
+                .post(task_url)
+                .header("Authorization", format!("Bearer {}", token))
+                .json(&serde_json::json!({ "directive": prompt }))
+                .send()
+                .await;
+
+            found = true;
+            break;
+        }
+    }
+
+    if !found {
+        println!("\x1b[31m>> [ERROR] Target '{}' not found in AST map.\x1b[0m", target_func);
+    }
+    true
+}
+
+async fn dispatch_directive(client: &Client, task_url: &str, token: &str, directive: &str) {
+    let res = client
+        .post(task_url)
+        .header("Authorization", format!("Bearer {}", token))
+        .json(&serde_json::json!({ "directive": directive }))
+        .send()
+        .await;
+
+    match res {
+        Ok(response) => {
+            if !response.status().is_success() {
+                println!("\x1b[31m>> [ERROR] Daemon rejected task: {}\x1b[0m", response.status());
+            } else {
+                println!("\x1b[32m>> [OK] Task dispatched to Background Executive Cortex.\x1b[0m");
+            }
+        }
+        Err(e) => println!("\x1b[31m>> [ERROR] Failed to contact Daemon: {}\x1b[0m", e),
+    }
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    dotenvy::dotenv().ok();
+    if std::env::args().skip(1).any(|a| a == "--tui") {
+        return run_tui_mode().await;
+    }
+    println!("\x1b[36m==================================================\x1b[0m");
+    println!("\x1b[1;36m>> NEXUS SINGULARITY v4.0 — THIN CLIENT ONLINE\x1b[0m");
+    println!("\x1b[36m==================================================\x1b[0m");
+
+    let token = std::fs::read_to_string(".nexus_ui_token")
+        .unwrap_or_else(|_| "".to_string())
+        .trim()
+        .to_string();
+
+    let (api_base, ws_base) = resolve_daemon_urls();
+    let task_url = format!("{}/api/task", api_base);
+    let ws_url = format!("{}/ws/telemetry?token={}", ws_base, token);
+
+    spawn_ws_telemetry_listener(ws_url).await;
 
     println!("\x1b[32m>> Neural Uplink Established. Substrate Ready.\x1b[0m");
     let client = Client::new();
@@ -190,47 +386,7 @@ async fn main() -> anyhow::Result<()> {
         let directive = if let Some(arg_directive) = pending_directive.take() {
             arg_directive
         } else {
-            print!(
-                "\n\x1b[1;32mnexus>\x1b[0m (Type prompt, then 'EOF' on a new line to submit)\n> "
-            );
-            io::stdout().flush()?;
-
-            let mut input = String::new();
-            let mut pending_heredoc: Option<String> = None;
-            loop {
-                let mut line = String::new();
-                let bytes_read = stdin.read_line(&mut line)?;
-                if bytes_read == 0 {
-                    break;
-                }
-                let trimmed = line.trim();
-
-                // Inside a pending heredoc: only the exact delimiter closes
-                // it. A bare `EOF` line inside `cat >f <<'EOF' ... EOF` is
-                // script content, not the CLI submit sentinel.
-                if let Some(delim) = pending_heredoc.as_deref() {
-                    input.push_str(&line);
-                    if trimmed == delim {
-                        pending_heredoc = None;
-                    }
-                    continue;
-                }
-
-                // Heredoc opener on this line: enter heredoc mode.
-                if let Some(delim) = split_heredoc_delimiter(&line) {
-                    pending_heredoc = Some(delim);
-                    input.push_str(&line);
-                    continue;
-                }
-
-                // Submit sentinel (only when no heredoc is pending).
-                if trimmed == "EOF" {
-                    break;
-                }
-                input.push_str(&line);
-            }
-
-            input.trim().to_string()
+            read_interactive_directive(&stdin)?
         };
 
         let directive = directive.trim();
@@ -245,148 +401,15 @@ async fn main() -> anyhow::Result<()> {
         }
 
         if let Some(raw_rest) = directive.strip_prefix("/mutate ") {
-            let rest = raw_rest.trim();
-            let mut parts = rest.splitn(2, |c: char| c == '\n' || c.is_whitespace());
-            let target_func = parts.next().unwrap_or("").trim();
-            let instruction_raw = parts.next().unwrap_or("").trim();
-            let user_instruction = if instruction_raw.is_empty() {
-                "Analyze what it does, optimize or expand its capabilities"
-            } else {
-                instruction_raw
-            };
-
-            println!(
-                "\x1b[33m>> [AST] Locating '{}' in repository_analysis/symbol_graph.json...\x1b[0m",
-                target_func
-            );
-
-            // 1. Run the Impact Engine silently
-            println!("\x1b[35m>> [AST] Refreshing Symbol Graph to catch new files...\x1b[0m");
-            let _ = Command::new("cargo").args(["run", "--bin", "repository_planner"]).output();
-            let _ = Command::new("cargo").args(["run", "--bin", "symbol_graph"]).output();
-            println!("\x1b[35m>> [IMPACT_ENGINE] Calculating Blast Radius...\x1b[0m");
-            let _ = Command::new("cargo")
-                .args([
-                    "run",
-                    "--bin",
-                    "impact_analyzer",
-                    "--",
-                    "--target",
-                    target_func,
-                    "--symbol-graph",
-                    "repository_analysis/symbol_graph.json",
-                    "--symbol-graph",
-                    "repository_analysis/symbol_graph.json",
-                    "--output",
-                    "repository_analysis/impact/latest_report.json",
-                ])
-                .output();
-
-            let mut blast_radius_info = String::new();
-            if let Ok(impact_data) =
-                std::fs::read_to_string("repository_analysis/impact/latest_report.json")
-            {
-                if let Ok(impact) = serde_json::from_str::<serde_json::Value>(&impact_data) {
-                    if let Some(nodes) = impact["critical_blast_radius"].as_array() {
-                        let names: Vec<&str> = nodes.iter().filter_map(|n| n.as_str()).collect();
-                        blast_radius_info = format!(
-                            "WARNING: This mutation has a blast radius of {}. You must preserve contracts with affected nodes: {}.",
-                            impact["blast_radius_score"],
-                            names.join(", ")
-                        );
-                        println!("\x1b[31m>> [IMPACT_ENGINE] {} \x1b[0m", blast_radius_info);
-                    }
+            if handle_mutate_command(&client, &task_url, &token, raw_rest).await {
+                if single_shot {
+                    break;
                 }
-            }
-
-            if let Ok(map_data) = std::fs::read_to_string("repository_analysis/symbol_graph.json") {
-                if let Ok(map) = serde_json::from_str::<serde_json::Value>(&map_data) {
-                    let mut found = false;
-                    let target_suffix = format!("::{}", target_func);
-                    let empty_vec = vec![];
-                    let nodes = map
-                        .get("nodes")
-                        .and_then(|n| n.as_array())
-                        .unwrap_or_else(|| map.as_array().unwrap_or(&empty_vec));
-
-                    for node in nodes {
-                        let id = node.get("id").and_then(|i| i.as_str()).unwrap_or("");
-                        let name = node.get("name").and_then(|n| n.as_str()).unwrap_or("");
-                        if id.ends_with(&target_suffix) || name == target_func {
-                            let path = node
-                                .get("file_path")
-                                .or_else(|| node.get("path"))
-                                .and_then(|p| p.as_str())
-                                .unwrap_or("");
-                            let start =
-                                node.get("start_line").and_then(|s| s.as_u64()).unwrap_or(1);
-                            let end = node.get("end_line").and_then(|e| e.as_u64()).unwrap_or(50);
-                            let ntype = node
-                                .get("kind")
-                                .or_else(|| node.get("node_type"))
-                                .and_then(|k| k.as_str())
-                                .unwrap_or("Function");
-
-                            println!(
-                                "\x1b[32m>> [AST] Found {} in {} (Lines {}-{})\x1b[0m",
-                                ntype, path, start, end
-                            );
-
-                            let prompt = format!(
-                                "MISSION UPDATE (GOD MODE):\n1. You are optimizing the {} `{}`.\n2. DO NOT read any files. The code is located in `{}` exactly from line {} to {}.\n3. IMPACT FORESIGHT: {}\n4. INSTRUCTION: {}\n5. Immediately use your `DiffPatch` tool to apply the improvements.\n6. Once patched, run `cargo check` to verify.",
-                                ntype, target_func, path, start, end, blast_radius_info, user_instruction
-                            );
-
-                            println!("\x1b[36m>> [ORCHESTRATOR] Fusing Surgical Prompt with Impact Foresight...\x1b[0m");
-                            let _res = client
-                                .post(&task_url)
-                                .header("Authorization", format!("Bearer {}", token))
-                                .json(&serde_json::json!({ "directive": prompt }))
-                                .send()
-                                .await;
-
-                            found = true;
-                            break;
-                        }
-                    }
-                    if !found {
-                        println!(
-                            "\x1b[31m>> [ERROR] Target '{}' not found in AST map.\x1b[0m",
-                            target_func
-                        );
-                    }
-
-                    if single_shot {
-                        break;
-                    }
-                    continue;
-                }
+                continue;
             }
         }
 
-        // Default routing for non-/mutate commands
-        let _res = client
-            .post(&task_url)
-            .header("Authorization", format!("Bearer {}", token))
-            .json(&serde_json::json!({ "directive": directive }))
-            .send()
-            .await;
-
-        match _res {
-            Ok(response) => {
-                if !response.status().is_success() {
-                    println!(
-                        "\x1b[31m>> [ERROR] Daemon rejected task: {}\x1b[0m",
-                        response.status()
-                    );
-                } else {
-                    println!(
-                        "\x1b[32m>> [OK] Task dispatched to Background Executive Cortex.\x1b[0m"
-                    );
-                }
-            }
-            Err(e) => println!("\x1b[31m>> [ERROR] Failed to contact Daemon: {}\x1b[0m", e),
-        }
+        dispatch_directive(&client, &task_url, &token, directive).await;
 
         // argv invocation is single-shot; interactive mode remains persistent.
         if single_shot {
@@ -395,7 +418,6 @@ async fn main() -> anyhow::Result<()> {
     }
     Ok(())
 }
-
 #[cfg(test)]
 mod heredoc_delimiter_tests {
     use super::split_heredoc_delimiter;

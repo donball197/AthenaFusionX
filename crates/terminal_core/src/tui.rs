@@ -459,99 +459,7 @@ impl App {
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
 
         if self.prefix_mode {
-            self.prefix_mode = false;
-            match key.code {
-                KeyCode::Char('g') if ctrl => {
-                    if let Some(tab) = self.active_tab_mut() {
-                        let _ = tab.pty.write_all(&[0x07]);
-                    }
-                    self.status_notice = "Sent literal ^G to PTY".into();
-                }
-                KeyCode::Char('h') | KeyCode::Char('?') => {
-                    self.show_help = true;
-                }
-                KeyCode::Char('b') => {
-                    self.show_sidebar = !self.show_sidebar;
-                    if !self.show_sidebar {
-                        self.focus = Focus::Terminal;
-                    }
-                }
-                KeyCode::Char('f') | KeyCode::Tab => {
-                    if !self.show_sidebar {
-                        self.show_sidebar = true;
-                        self.focus = Focus::CortexInput;
-                    } else {
-                        self.focus = match self.focus {
-                            Focus::Terminal => Focus::CortexInput,
-                            Focus::CortexInput => Focus::Terminal,
-                        };
-                    }
-                }
-                KeyCode::Char('t') | KeyCode::Char('n') => {
-                    let rows = self.last_term_inner.height.max(4);
-                    let cols = self.last_term_inner.width.max(10);
-                    self.spawn_tab(rows, cols, None)?;
-                    self.focus = Focus::Terminal;
-                    self.status_notice = format!("Opened tab {}", self.tabs.len());
-                }
-                KeyCode::Char('w') | KeyCode::Char('x') => {
-                    self.close_active_tab()?;
-                }
-                KeyCode::Char('p') | KeyCode::Char('[') | KeyCode::Left => {
-                    if !self.tabs.is_empty() {
-                        self.active_tab = (self.active_tab + self.tabs.len() - 1) % self.tabs.len();
-                    }
-                }
-                KeyCode::Char(']') | KeyCode::Right => {
-                    if !self.tabs.is_empty() {
-                        self.active_tab = (self.active_tab + 1) % self.tabs.len();
-                    }
-                }
-                KeyCode::Char(c @ '1'..='9') => {
-                    let idx = (c as usize) - ('1' as usize);
-                    if idx < self.tabs.len() {
-                        self.active_tab = idx;
-                    }
-                }
-                KeyCode::Char('u') | KeyCode::PageUp => match self.focus {
-                    Focus::Terminal => {
-                        if let Some(tab) = self.active_tab_mut() {
-                            let step = (tab.screen.rows() / 2).max(1) as usize;
-                            tab.screen.scroll_view_up(step);
-                        }
-                    }
-                    Focus::CortexInput => {
-                        self.cortex_scroll = self.cortex_scroll.saturating_add(5);
-                    }
-                },
-                KeyCode::Char('d') | KeyCode::PageDown => match self.focus {
-                    Focus::Terminal => {
-                        if let Some(tab) = self.active_tab_mut() {
-                            let step = (tab.screen.rows() / 2).max(1) as usize;
-                            tab.screen.scroll_view_down(step);
-                        }
-                    }
-                    Focus::CortexInput => {
-                        self.cortex_scroll = self.cortex_scroll.saturating_sub(5);
-                    }
-                },
-                KeyCode::Char('m') => {
-                    self.toggle_mouse_capture();
-                }
-                KeyCode::Char('c') => {
-                    self.copy_active_pane_osc52();
-                }
-                KeyCode::Char('q') => {
-                    self.should_quit = true;
-                }
-                KeyCode::Esc => {
-                    self.status_notice = "Prefix cancelled".into();
-                }
-                _ => {
-                    self.status_notice = "Unknown Ctrl+G key (Ctrl+G h for help)".into();
-                }
-            }
-            return Ok(());
+            return self.handle_prefix_key(key, ctrl);
         }
 
         if ctrl && matches!(key.code, KeyCode::Char('g') | KeyCode::Char('G')) {
@@ -561,128 +469,12 @@ impl App {
             return Ok(());
         }
 
-        match key.code {
-            KeyCode::F(1) => {
-                self.show_help = true;
-                return Ok(());
-            }
-            KeyCode::F(2) => {
-                self.show_sidebar = !self.show_sidebar;
-                if !self.show_sidebar {
-                    self.focus = Focus::Terminal;
-                }
-                return Ok(());
-            }
-            KeyCode::F(3) => {
-                if !self.show_sidebar {
-                    self.show_sidebar = true;
-                    self.focus = Focus::CortexInput;
-                } else {
-                    self.focus = match self.focus {
-                        Focus::Terminal => Focus::CortexInput,
-                        Focus::CortexInput => Focus::Terminal,
-                    };
-                }
-                return Ok(());
-            }
-            KeyCode::F(4) => {
-                let rows = self.last_term_inner.height.max(4);
-                let cols = self.last_term_inner.width.max(10);
-                self.spawn_tab(rows, cols, None)?;
-                self.focus = Focus::Terminal;
-                self.status_notice = format!("Opened tab {}", self.tabs.len());
-                return Ok(());
-            }
-            KeyCode::F(5) => {
-                if !self.tabs.is_empty() {
-                    self.active_tab = (self.active_tab + self.tabs.len() - 1) % self.tabs.len();
-                }
-                return Ok(());
-            }
-            KeyCode::F(6) => {
-                if !self.tabs.is_empty() {
-                    self.active_tab = (self.active_tab + 1) % self.tabs.len();
-                }
-                return Ok(());
-            }
-            KeyCode::F(10) => {
-                self.should_quit = true;
-                return Ok(());
-            }
-            KeyCode::PageUp if shift => {
-                if let Some(tab) = self.active_tab_mut() {
-                    let step = (tab.screen.rows() / 2).max(1) as usize;
-                    tab.screen.scroll_view_up(step);
-                }
-                return Ok(());
-            }
-            KeyCode::PageDown if shift => {
-                if let Some(tab) = self.active_tab_mut() {
-                    let step = (tab.screen.rows() / 2).max(1) as usize;
-                    tab.screen.scroll_view_down(step);
-                }
-                return Ok(());
-            }
-            _ => {}
+        if self.handle_function_shortcut(key, shift)? {
+            return Ok(());
         }
 
-        if alt {
-            match key.code {
-                KeyCode::Char('q') => {
-                    self.should_quit = true;
-                    return Ok(());
-                }
-                KeyCode::Char('b') => {
-                    self.show_sidebar = !self.show_sidebar;
-                    if !self.show_sidebar {
-                        self.focus = Focus::Terminal;
-                    }
-                    return Ok(());
-                }
-                KeyCode::Char('m') => {
-                    if !self.show_sidebar {
-                        self.show_sidebar = true;
-                        self.focus = Focus::CortexInput;
-                    } else {
-                        self.focus = match self.focus {
-                            Focus::Terminal => Focus::CortexInput,
-                            Focus::CortexInput => Focus::Terminal,
-                        };
-                    }
-                    return Ok(());
-                }
-                KeyCode::Char('t') => {
-                    let rows = self.last_term_inner.height.max(4);
-                    let cols = self.last_term_inner.width.max(10);
-                    self.spawn_tab(rows, cols, None)?;
-                    self.focus = Focus::Terminal;
-                    return Ok(());
-                }
-                KeyCode::Char('w') => {
-                    self.close_active_tab()?;
-                    return Ok(());
-                }
-                KeyCode::Left => {
-                    if !self.tabs.is_empty() {
-                        self.active_tab = (self.active_tab + self.tabs.len() - 1) % self.tabs.len();
-                    }
-                    return Ok(());
-                }
-                KeyCode::Right => {
-                    if !self.tabs.is_empty() {
-                        self.active_tab = (self.active_tab + 1) % self.tabs.len();
-                    }
-                    return Ok(());
-                }
-                KeyCode::Char(c @ '1'..='9') => {
-                    let idx = (c as usize) - ('1' as usize);
-                    if idx < self.tabs.len() {
-                        self.active_tab = idx;
-                    }
-                    return Ok(());
-                }
-                _ => {}
-            }
+        if alt && self.handle_alt_shortcut(key)? {
+            return Ok(());
         }
 
         match self.focus {
@@ -690,6 +482,143 @@ impl App {
             Focus::CortexInput => self.handle_cortex_key(key)?,
         }
         Ok(())
+    }
+
+    fn toggle_sidebar(&mut self) {
+        self.show_sidebar = !self.show_sidebar;
+        if !self.show_sidebar {
+            self.focus = Focus::Terminal;
+        }
+    }
+
+    fn toggle_sidebar_focus(&mut self) {
+        if !self.show_sidebar {
+            self.show_sidebar = true;
+            self.focus = Focus::CortexInput;
+        } else {
+            self.focus = match self.focus {
+                Focus::Terminal => Focus::CortexInput,
+                Focus::CortexInput => Focus::Terminal,
+            };
+        }
+    }
+
+    fn open_new_tab(&mut self, set_notice: bool) -> Result<()> {
+        let rows = self.last_term_inner.height.max(4);
+        let cols = self.last_term_inner.width.max(10);
+        self.spawn_tab(rows, cols, None)?;
+        self.focus = Focus::Terminal;
+        if set_notice {
+            self.status_notice = format!("Opened tab {}", self.tabs.len());
+        }
+        Ok(())
+    }
+
+    fn step_active_tab(&mut self, delta: isize) {
+        if self.tabs.is_empty() {
+            return;
+        }
+        let len = self.tabs.len() as isize;
+        self.active_tab = (self.active_tab as isize + delta).rem_euclid(len) as usize;
+    }
+
+    fn handle_prefix_key(&mut self, key: KeyEvent, ctrl: bool) -> Result<()> {
+        self.prefix_mode = false;
+        match key.code {
+            KeyCode::Char('g') if ctrl => {
+                if let Some(tab) = self.active_tab_mut() {
+                    let _ = tab.pty.write_all(&[0x07]);
+                }
+                self.status_notice = "Sent literal ^G to PTY".into();
+            }
+            KeyCode::Char('h') | KeyCode::Char('?') => self.show_help = true,
+            KeyCode::Char('b') => self.toggle_sidebar(),
+            KeyCode::Char('f') | KeyCode::Tab => self.toggle_sidebar_focus(),
+            KeyCode::Char('t') | KeyCode::Char('n') => self.open_new_tab(true)?,
+            KeyCode::Char('w') | KeyCode::Char('x') => self.close_active_tab()?,
+            KeyCode::Char('p') | KeyCode::Char('[') | KeyCode::Left => self.step_active_tab(-1),
+            KeyCode::Char(']') | KeyCode::Right => self.step_active_tab(1),
+            KeyCode::Char(c @ '1'..='9') => {
+                let idx = (c as usize) - ('1' as usize);
+                if idx < self.tabs.len() {
+                    self.active_tab = idx;
+                }
+            }
+            KeyCode::Char('u') | KeyCode::PageUp => match self.focus {
+                Focus::Terminal => {
+                    if let Some(tab) = self.active_tab_mut() {
+                        let step = (tab.screen.rows() / 2).max(1) as usize;
+                        tab.screen.scroll_view_up(step);
+                    }
+                }
+                Focus::CortexInput => {
+                    self.cortex_scroll = self.cortex_scroll.saturating_add(5);
+                }
+            },
+            KeyCode::Char('d') | KeyCode::PageDown => match self.focus {
+                Focus::Terminal => {
+                    if let Some(tab) = self.active_tab_mut() {
+                        let step = (tab.screen.rows() / 2).max(1) as usize;
+                        tab.screen.scroll_view_down(step);
+                    }
+                }
+                Focus::CortexInput => {
+                    self.cortex_scroll = self.cortex_scroll.saturating_sub(5);
+                }
+            },
+            KeyCode::Char('m') => self.toggle_mouse_capture(),
+            KeyCode::Char('c') => self.copy_active_pane_osc52(),
+            KeyCode::Char('q') => self.should_quit = true,
+            KeyCode::Esc => self.status_notice = "Prefix cancelled".into(),
+            _ => self.status_notice = "Unknown Ctrl+G key (Ctrl+G h for help)".into(),
+        }
+        Ok(())
+    }
+
+    fn handle_function_shortcut(&mut self, key: KeyEvent, shift: bool) -> Result<bool> {
+        match key.code {
+            KeyCode::F(1) => self.show_help = true,
+            KeyCode::F(2) => self.toggle_sidebar(),
+            KeyCode::F(3) => self.toggle_sidebar_focus(),
+            KeyCode::F(4) => self.open_new_tab(true)?,
+            KeyCode::F(5) => self.step_active_tab(-1),
+            KeyCode::F(6) => self.step_active_tab(1),
+            KeyCode::F(10) => self.should_quit = true,
+            KeyCode::PageUp if shift => {
+                if let Some(tab) = self.active_tab_mut() {
+                    let step = (tab.screen.rows() / 2).max(1) as usize;
+                    tab.screen.scroll_view_up(step);
+                }
+            }
+            KeyCode::PageDown if shift => {
+                if let Some(tab) = self.active_tab_mut() {
+                    let step = (tab.screen.rows() / 2).max(1) as usize;
+                    tab.screen.scroll_view_down(step);
+                }
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn handle_alt_shortcut(&mut self, key: KeyEvent) -> Result<bool> {
+        match key.code {
+            KeyCode::Char('q') => self.should_quit = true,
+            KeyCode::Char('b') => self.toggle_sidebar(),
+            KeyCode::Char('m') => self.toggle_sidebar_focus(),
+            KeyCode::Char('t') => self.open_new_tab(false)?,
+            KeyCode::Char('w') => self.close_active_tab()?,
+            KeyCode::Left => self.step_active_tab(-1),
+            KeyCode::Right => self.step_active_tab(1),
+            KeyCode::Char(c @ '1'..='9') => {
+                let idx = (c as usize) - ('1' as usize);
+                if idx < self.tabs.len() {
+                    self.active_tab = idx;
+                }
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
     }
 
     fn handle_terminal_key(&mut self, key: KeyEvent) -> Result<()> {
@@ -1040,227 +969,25 @@ impl App {
     }
 
     fn handle_mouse(&mut self, mouse: MouseEvent) {
-        if self.input_dragging {
-            match mouse.kind {
-                MouseEventKind::Drag(MouseButton::Left) => {
-                    self.input_cursor = self.directive_byte_from_mouse(mouse.column, mouse.row);
-                    self.keep_directive_cursor_visible();
-                    return;
-                }
-                MouseEventKind::Up(MouseButton::Left) => {
-                    self.input_cursor = self.directive_byte_from_mouse(mouse.column, mouse.row);
-                    self.input_dragging = false;
-                    if let Some((lo, hi)) = self.directive_selection() {
-                        let sel = self.input_buf[lo..hi].to_string();
-                        self.copy_text_osc52(&sel, "directive");
-                    } else {
-                        self.input_sel_anchor = None;
-                    }
-                    return;
-                }
-                _ => {}
-            }
+        if self.input_dragging && self.handle_input_drag_mouse(mouse) {
+            return;
         }
-
-        if self.term_dragging {
-            let ti = self.last_term_inner;
-            if ti.width > 0 && ti.height > 0 {
-                let c = mouse.column.clamp(ti.x, ti.x + ti.width - 1) - ti.x;
-                let r = mouse.row.clamp(ti.y, ti.y + ti.height - 1) - ti.y;
-                match mouse.kind {
-                    MouseEventKind::Drag(MouseButton::Left) => {
-                        if let Some((start, _)) = self.term_sel {
-                            self.term_sel = Some((start, (c, r)));
-                        }
-                        return;
-                    }
-                    MouseEventKind::Up(MouseButton::Left) => {
-                        self.term_dragging = false;
-                        if let Some((start, _)) = self.term_sel {
-                            let end = (c, r);
-                            self.term_sel = Some((start, end));
-                            if start != end {
-                                let txt = self
-                                    .tabs
-                                    .get(self.active_tab)
-                                    .map(|tab| extract_screen_selection(&tab.screen, start, end));
-                                if let Some(txt) = txt {
-                                    self.copy_text_osc52(&txt, "shell");
-                                }
-                            } else {
-                                self.term_sel = None;
-                            }
-                        }
-                        return;
-                    }
-                    _ => {}
-                }
-            } else {
-                self.term_dragging = false;
-            }
+        if self.term_dragging && self.handle_term_drag_mouse(mouse) {
+            return;
         }
 
         let pos = Position::new(mouse.column, mouse.row);
         if self.last_term_inner.contains(pos) {
-            let term_x = self.last_term_inner.x;
-            let term_y = self.last_term_inner.y;
-            let rel_c = mouse.column - term_x;
-            let rel_r = mouse.row - term_y;
-            let reporting =
-                self.tabs.get(self.active_tab).is_some_and(|t| t.screen.mouse_reporting);
-            if reporting {
-                let rel_x = rel_c + 1;
-                let rel_y = rel_r + 1;
-                let seq = match mouse.kind {
-                    MouseEventKind::Down(MouseButton::Left) => {
-                        Some(format!("\x1b[<0;{};{}M", rel_x, rel_y))
-                    }
-                    MouseEventKind::Up(MouseButton::Left) => {
-                        Some(format!("\x1b[<0;{};{}m", rel_x, rel_y))
-                    }
-                    MouseEventKind::ScrollUp => Some(format!("\x1b[<64;{};{}M", rel_x, rel_y)),
-                    MouseEventKind::ScrollDown => Some(format!("\x1b[<65;{};{}M", rel_x, rel_y)),
-                    _ => None,
-                };
-                if let (Some(s), Some(tab)) = (seq, self.active_tab_mut()) {
-                    let _ = tab.pty.write_all(s.as_bytes());
-                    return;
-                }
-            }
-            match mouse.kind {
-                MouseEventKind::Down(MouseButton::Left) => {
-                    self.focus = Focus::Terminal;
-                    self.term_sel = Some(((rel_c, rel_r), (rel_c, rel_r)));
-                    self.term_dragging = true;
-                }
-                MouseEventKind::Down(MouseButton::Right) => {
-                    if let Some((a, b)) = self.term_sel {
-                        if a != b {
-                            let txt = self
-                                .tabs
-                                .get(self.active_tab)
-                                .map(|tab| extract_screen_selection(&tab.screen, a, b));
-                            if let Some(txt) = txt {
-                                self.copy_text_osc52(&txt, "shell");
-                            }
-                        }
-                    }
-                }
-                MouseEventKind::ScrollUp => {
-                    self.term_sel = None;
-                    if let Some(tab) = self.active_tab_mut() {
-                        tab.screen.scroll_view_up(3);
-                    }
-                }
-                MouseEventKind::ScrollDown => {
-                    self.term_sel = None;
-                    if let Some(tab) = self.active_tab_mut() {
-                        tab.screen.scroll_view_down(3);
-                    }
-                }
-                _ => {}
-            }
+            self.handle_term_pane_mouse(mouse);
             return;
         }
         if self.last_input_rect.contains(pos) {
-            match mouse.kind {
-                MouseEventKind::Down(MouseButton::Left) => {
-                    self.focus = Focus::CortexInput;
-                    self.term_sel = None;
-                    let idx = self.directive_byte_from_mouse(mouse.column, mouse.row);
-                    let now = Instant::now();
-                    let clicks = match self.last_input_click {
-                        Some((t, lc, lr, n))
-                            if now.duration_since(t) <= Duration::from_millis(420)
-                                && lc.abs_diff(mouse.column) <= 1
-                                && lr == mouse.row =>
-                        {
-                            if n >= 3 {
-                                1
-                            } else {
-                                n + 1
-                            }
-                        }
-                        _ => 1,
-                    };
-                    self.last_input_click = Some((now, mouse.column, mouse.row, clicks));
-                    if clicks == 2 {
-                        let (lo, hi) = word_bounds_at(&self.input_buf, idx);
-                        self.input_sel_anchor = Some(lo);
-                        self.input_cursor = hi;
-                        self.input_dragging = false;
-                        if lo < hi {
-                            let sel = self.input_buf[lo..hi].to_string();
-                            self.copy_text_osc52(&sel, "directive");
-                        }
-                    } else if clicks == 3 {
-                        self.input_sel_anchor = Some(0);
-                        self.input_cursor = self.input_buf.len();
-                        self.input_dragging = false;
-                        if !self.input_buf.is_empty() {
-                            let sel = self.input_buf.clone();
-                            self.copy_text_osc52(&sel, "directive");
-                        }
-                    } else if mouse.modifiers.contains(KeyModifiers::SHIFT) {
-                        if self.input_sel_anchor.is_none() {
-                            self.input_sel_anchor = Some(self.input_cursor);
-                        }
-                        self.input_cursor = idx;
-                        self.input_dragging = true;
-                    } else {
-                        self.input_sel_anchor = Some(idx);
-                        self.input_cursor = idx;
-                        self.input_dragging = true;
-                    }
-                    self.keep_directive_cursor_visible();
-                }
-                MouseEventKind::Down(MouseButton::Middle) => {
-                    self.focus = Focus::CortexInput;
-                    let idx = self.directive_byte_from_mouse(mouse.column, mouse.row);
-                    self.input_sel_anchor = None;
-                    self.input_cursor = idx;
-                    if self.clipboard.is_empty() {
-                        self.status_notice =
-                            "Use Ctrl+Shift+V or Shift+MiddleClick to paste from host".into();
-                    } else {
-                        let clip = self.clipboard.clone();
-                        let n = self.insert_into_directive(&clip);
-                        self.status_notice = format!("Pasted {} char(s) into directive", n);
-                    }
-                }
-                MouseEventKind::Down(MouseButton::Right) => {
-                    self.focus = Focus::CortexInput;
-                    if let Some((lo, hi)) = self.directive_selection() {
-                        let sel = self.input_buf[lo..hi].to_string();
-                        self.copy_text_osc52(&sel, "directive");
-                    } else if !self.clipboard.is_empty() {
-                        let idx = self.directive_byte_from_mouse(mouse.column, mouse.row);
-                        self.input_sel_anchor = None;
-                        self.input_cursor = idx;
-                        let clip = self.clipboard.clone();
-                        let n = self.insert_into_directive(&clip);
-                        self.status_notice = format!("Pasted {} char(s) into directive", n);
-                    } else {
-                        self.status_notice =
-                            "Host paste: use Shift+RightClick or Ctrl+Shift+V".into();
-                    }
-                }
-                MouseEventKind::ScrollUp => {
-                    self.input_scroll = self.input_scroll.saturating_sub(1);
-                }
-                MouseEventKind::ScrollDown => {
-                    self.input_scroll = self.input_scroll.saturating_add(1);
-                }
-                _ => {}
-            }
+            self.handle_input_box_mouse(mouse);
             return;
         }
-
         if self.last_sidebar_rect.contains(pos) {
             match mouse.kind {
-                MouseEventKind::Down(MouseButton::Left) => {
-                    self.focus = Focus::CortexInput;
-                }
+                MouseEventKind::Down(MouseButton::Left) => self.focus = Focus::CortexInput,
                 MouseEventKind::ScrollUp => {
                     self.cortex_scroll = self.cortex_scroll.saturating_add(3);
                 }
@@ -1271,7 +998,6 @@ impl App {
             }
             return;
         }
-
         if self.last_tabs_rect.contains(pos)
             && matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
         {
@@ -1282,6 +1008,213 @@ impl App {
                 self.focus = Focus::Terminal;
             }
         }
+    }
+
+    fn handle_input_drag_mouse(&mut self, mouse: MouseEvent) -> bool {
+        match mouse.kind {
+            MouseEventKind::Drag(MouseButton::Left) => {
+                self.input_cursor = self.directive_byte_from_mouse(mouse.column, mouse.row);
+                self.keep_directive_cursor_visible();
+                true
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                self.input_cursor = self.directive_byte_from_mouse(mouse.column, mouse.row);
+                self.input_dragging = false;
+                if let Some((lo, hi)) = self.directive_selection() {
+                    let sel = self.input_buf[lo..hi].to_string();
+                    self.copy_text_osc52(&sel, "directive");
+                } else {
+                    self.input_sel_anchor = None;
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn handle_term_drag_mouse(&mut self, mouse: MouseEvent) -> bool {
+        let ti = self.last_term_inner;
+        if ti.width == 0 || ti.height == 0 {
+            self.term_dragging = false;
+            return false;
+        }
+        let c = mouse.column.clamp(ti.x, ti.x + ti.width - 1) - ti.x;
+        let r = mouse.row.clamp(ti.y, ti.y + ti.height - 1) - ti.y;
+        match mouse.kind {
+            MouseEventKind::Drag(MouseButton::Left) => {
+                if let Some((start, _)) = self.term_sel {
+                    self.term_sel = Some((start, (c, r)));
+                }
+                true
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                self.term_dragging = false;
+                if let Some((start, _)) = self.term_sel {
+                    let end = (c, r);
+                    self.term_sel = Some((start, end));
+                    if start != end {
+                        let txt = self
+                            .tabs
+                            .get(self.active_tab)
+                            .map(|tab| extract_screen_selection(&tab.screen, start, end));
+                        if let Some(txt) = txt {
+                            self.copy_text_osc52(&txt, "shell");
+                        }
+                    } else {
+                        self.term_sel = None;
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn handle_term_pane_mouse(&mut self, mouse: MouseEvent) {
+        let rel_c = mouse.column - self.last_term_inner.x;
+        let rel_r = mouse.row - self.last_term_inner.y;
+        let reporting = self.tabs.get(self.active_tab).is_some_and(|t| t.screen.mouse_reporting);
+        if reporting {
+            let (rel_x, rel_y) = (rel_c + 1, rel_r + 1);
+            let seq = match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    Some(format!("\x1b[<0;{};{}M", rel_x, rel_y))
+                }
+                MouseEventKind::Up(MouseButton::Left) => {
+                    Some(format!("\x1b[<0;{};{}m", rel_x, rel_y))
+                }
+                MouseEventKind::ScrollUp => Some(format!("\x1b[<64;{};{}M", rel_x, rel_y)),
+                MouseEventKind::ScrollDown => Some(format!("\x1b[<65;{};{}M", rel_x, rel_y)),
+                _ => None,
+            };
+            if let (Some(s), Some(tab)) = (seq, self.active_tab_mut()) {
+                let _ = tab.pty.write_all(s.as_bytes());
+                return;
+            }
+        }
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.focus = Focus::Terminal;
+                self.term_sel = Some(((rel_c, rel_r), (rel_c, rel_r)));
+                self.term_dragging = true;
+            }
+            MouseEventKind::Down(MouseButton::Right) => {
+                if let Some((a, b)) = self.term_sel {
+                    if a != b {
+                        let txt = self
+                            .tabs
+                            .get(self.active_tab)
+                            .map(|tab| extract_screen_selection(&tab.screen, a, b));
+                        if let Some(txt) = txt {
+                            self.copy_text_osc52(&txt, "shell");
+                        }
+                    }
+                }
+            }
+            MouseEventKind::ScrollUp => {
+                self.term_sel = None;
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.screen.scroll_view_up(3);
+                }
+            }
+            MouseEventKind::ScrollDown => {
+                self.term_sel = None;
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.screen.scroll_view_down(3);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_input_box_mouse(&mut self, mouse: MouseEvent) {
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => self.handle_input_left_click(mouse),
+            MouseEventKind::Down(MouseButton::Middle) => {
+                self.focus = Focus::CortexInput;
+                let idx = self.directive_byte_from_mouse(mouse.column, mouse.row);
+                self.input_sel_anchor = None;
+                self.input_cursor = idx;
+                if self.clipboard.is_empty() {
+                    self.status_notice =
+                        "Use Ctrl+Shift+V or Shift+MiddleClick to paste from host".into();
+                } else {
+                    let clip = self.clipboard.clone();
+                    let n = self.insert_into_directive(&clip);
+                    self.status_notice = format!("Pasted {} char(s) into directive", n);
+                }
+            }
+            MouseEventKind::Down(MouseButton::Right) => {
+                self.focus = Focus::CortexInput;
+                if let Some((lo, hi)) = self.directive_selection() {
+                    let sel = self.input_buf[lo..hi].to_string();
+                    self.copy_text_osc52(&sel, "directive");
+                } else if !self.clipboard.is_empty() {
+                    let idx = self.directive_byte_from_mouse(mouse.column, mouse.row);
+                    self.input_sel_anchor = None;
+                    self.input_cursor = idx;
+                    let clip = self.clipboard.clone();
+                    let n = self.insert_into_directive(&clip);
+                    self.status_notice = format!("Pasted {} char(s) into directive", n);
+                } else {
+                    self.status_notice = "Host paste: use Shift+RightClick or Ctrl+Shift+V".into();
+                }
+            }
+            MouseEventKind::ScrollUp => self.input_scroll = self.input_scroll.saturating_sub(1),
+            MouseEventKind::ScrollDown => self.input_scroll = self.input_scroll.saturating_add(1),
+            _ => {}
+        }
+    }
+
+    fn handle_input_left_click(&mut self, mouse: MouseEvent) {
+        self.focus = Focus::CortexInput;
+        self.term_sel = None;
+        let idx = self.directive_byte_from_mouse(mouse.column, mouse.row);
+        let now = Instant::now();
+        let clicks = match self.last_input_click {
+            Some((t, lc, lr, n))
+                if now.duration_since(t) <= Duration::from_millis(420)
+                    && lc.abs_diff(mouse.column) <= 1
+                    && lr == mouse.row =>
+            {
+                if n >= 3 {
+                    1
+                } else {
+                    n + 1
+                }
+            }
+            _ => 1,
+        };
+        self.last_input_click = Some((now, mouse.column, mouse.row, clicks));
+        if clicks == 2 {
+            let (lo, hi) = word_bounds_at(&self.input_buf, idx);
+            self.input_sel_anchor = Some(lo);
+            self.input_cursor = hi;
+            self.input_dragging = false;
+            if lo < hi {
+                let sel = self.input_buf[lo..hi].to_string();
+                self.copy_text_osc52(&sel, "directive");
+            }
+        } else if clicks == 3 {
+            self.input_sel_anchor = Some(0);
+            self.input_cursor = self.input_buf.len();
+            self.input_dragging = false;
+            if !self.input_buf.is_empty() {
+                let sel = self.input_buf.clone();
+                self.copy_text_osc52(&sel, "directive");
+            }
+        } else if mouse.modifiers.contains(KeyModifiers::SHIFT) {
+            if self.input_sel_anchor.is_none() {
+                self.input_sel_anchor = Some(self.input_cursor);
+            }
+            self.input_cursor = idx;
+            self.input_dragging = true;
+        } else {
+            self.input_sel_anchor = Some(idx);
+            self.input_cursor = idx;
+            self.input_dragging = true;
+        }
+        self.keep_directive_cursor_visible();
     }
 
     fn toggle_mouse_capture(&mut self) {

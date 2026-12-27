@@ -755,76 +755,7 @@ impl PlannerAgent {
         Self::generate_plan(client, api_key, directive).await
     }
 
-    pub async fn generate_plan(
-        client: &Client,
-        api_key: &str,
-        directive: &str,
-    ) -> Result<TaskGraph> {
-        // EXPLICIT NATIVE TOOL CONTRACT:
-        // An explicit SearchMemory directive must never be reinterpreted
-        // by the planner model as SearchCode, ReadFile, or filesystem work.
-        //
-        // Structured-mission suppression: the loose (search && memory)
-        // disjunct previously fired on any mission that mentioned both
-        // topics, collapsing multi-step structured missions (e.g. a
-        // peer-repo architecture audit with STEP 1..N headings, or a
-        // mission carrying READ_OK:/WRITE_OK:/SEARCH_CODE_OK: markers)
-        // into a single-node SEARCH_MEMORY_OK graph, defeating the LLM
-        // planner. The short-circuit now fires only when the directive's
-        // primary action is a SearchMemory native tool invocation.
-        let lower_directive = directive.to_lowercase();
-
-        let has_structured_criteria = directive.contains("READ_OK:")
-            || directive.contains("WRITE_OK:")
-            || directive.contains("SEARCH_CODE_OK:")
-            || directive.contains("SEARCH_CHECKED_OK:")
-            || directive.contains("READ_FUNCTION_OK:")
-            || directive.contains("PATCH_FUNCTION_OK:")
-            || directive.contains("DIFF_PATCH_OK:")
-            || directive.contains("CMD_OK");
-
-        let has_numbered_steps = lower_directive.contains("step 1")
-            || lower_directive.contains("step 2")
-            || lower_directive.contains("step 3");
-
-        let has_explicit_memory_criterion = lower_directive.contains("search_memory_ok:");
-
-        let search_memory_explicit = !has_structured_criteria
-            && !has_numbered_steps
-            && !has_explicit_memory_criterion
-            && (crate::completion_engine::any_word_unnegated(directive, &["searchmemory"])
-                || crate::completion_engine::any_word_unnegated(directive, &["search_memory"])
-                || (crate::completion_engine::any_word_unnegated(directive, &["search"])
-                    && crate::completion_engine::any_word_unnegated(directive, &["memory"])
-                    && is_short_plain_directive(directive)));
-
-        if search_memory_explicit {
-            return Ok(Self::create_search_memory_graph(directive));
-        }
-
-        // MATHEMATICAL DERIVATION CONTRACT:
-        // Mathematical verification cannot be left entirely to the planner
-        // model. A model-generated node such as "Verify the ALL/ANY algebra"
-        // is semantically meaningful but has no physical execution contract,
-        // while a bare CMD_OK is correctly rejected by validate_success_contracts.
-        //
-        // Convert mathematical derivation/verification missions into an
-        // explicitly executable node before model planning. The Strategist
-        // therefore receives an objective that requires a real programmatic
-        // calculation, and CMD_OK remains a physical execution contract.
-        if Self::is_mathematical_derivation_directive(directive) {
-            return Ok(Self::create_mathematical_verification_graph(directive));
-        }
-
-        let capability_catalog = nexus_algorithms::CapabilityRegistry::render_catalog();
-
-        let prompt = format!(
-            r#"You are the Lead DAG Planner Agent for AthenaFusionX.
-
-COGNITIVE CAPABILITY REFERENCE:
-{capability_catalog}
-
-These are cognitive capabilities available to the planner as planning concepts.
+    const PLANNER_RULES_TEMPLATE: &'static str = r#"These are cognitive capabilities available to the planner as planning concepts.
 They are NOT native tools or executable actions.
 Capability metadata does not grant filesystem, command, execution, or mutation authority.
 All physical work must still be represented by the native task/action contracts and remains subject to Cortex, Critic, and deterministic completion verification.
@@ -888,7 +819,42 @@ grounding check for pure audit/report nodes.
 
 CRITICAL RULE [AUDIT / REPORT NODES]: When the node objective is to produce an analysis, survey, audit, or report (and contains no subsequent patch/replace step), identifiers that appear verbatim in previously acquired READ_OK, CMD_OK, or SEARCH_CODE_OK evidence MAY be referenced descriptively. They do NOT need to be proven as `pub` items. Only inventing new public APIs or claiming un-evidenced behaviour is forbidden.
 
-CRITICAL RULE [TARGET-PATH BINDING FOR CODE SEARCHES]: This rule governs the <target-path> field of BOTH `SEARCH_CODE_OK:` and `SEARCH_CHECKED_OK:` criteria; the [AUDIT SEARCH USES CHECKED FORM] rule above determines which form to use. A bare SEARCH_CODE_OK:<term> criterion defaults the search root to crates/runtime_core/src inside the local workspace, which is only correct for self-audits. Whenever the mission's target code lives in a different directory, the criterion MUST use the form SEARCH_CODE_OK:<target-path>:<term> OR SEARCH_CHECKED_OK:<target-path>:<term> (per the [AUDIT SEARCH USES CHECKED FORM] rule above), where <target-path> is copied verbatim from the mission text. The target path may be absolute (for example an entry starting with a single forward slash) or workspace-relative (for example a path starting with vendor/, apps/, bins/, or drones/). Do not invent a path, and do not reuse any path that appears elsewhere in this instruction: use the exact path the mission names. If the mission says the clone lives at vendor/external_repo, the criterion is SEARCH_CODE_OK:vendor/external_repo:<term>. If the mission says the clone lives at an absolute path, use that absolute path verbatim.
+CRITICAL RULE [TARGET-PATH BINDING FOR CODE SEARCHES]: This rule governs the <target-path> field of BOTH `SEARCH_CODE_OK:` and `SEARCH_CHECKED_OK:` criteria; the [AUDIT SEARCH USES CHECKED FORM] rule above determines which form to use. A bare SEARCH_CODE_OK:<term> criterion defaults the search root to crates/runtime_core/src inside the local workspace, which is only correct for self-audits. Whenever the mission's target code lives in a different directory, the criterion MUST use the form SEARCH_CODE_OK:<target-path>:<term> OR SEARCH_CHECKED_OK:<target-path>:<term> (per the [AUDIT SEARCH USES CHECKED FORM] rule above), where <target-path> is copied verbatim from the mission text. The target path may be absolute (for example an entry starting with a single forward slash) or workspace-relative (for example a path starting with vendor/, apps/, bins/, or drones/). Do not invent a path, and do not reuse any path that appears elsewhere in this instruction: use the exact path the mission names. If the mission says the clone lives at vendor/external_repo, the criterion is SEARCH_CODE_OK:vendor/external_repo:<term>. If the mission says the clone lives at an absolute path, use that absolute path verbatim."#;
+
+    fn is_explicit_search_memory_directive(directive: &str) -> bool {
+        let lower_directive = directive.to_lowercase();
+        let has_structured_criteria = directive.contains("READ_OK:")
+            || directive.contains("WRITE_OK:")
+            || directive.contains("SEARCH_CODE_OK:")
+            || directive.contains("SEARCH_CHECKED_OK:")
+            || directive.contains("READ_FUNCTION_OK:")
+            || directive.contains("PATCH_FUNCTION_OK:")
+            || directive.contains("DIFF_PATCH_OK:")
+            || directive.contains("CMD_OK");
+        let has_numbered_steps = lower_directive.contains("step 1")
+            || lower_directive.contains("step 2")
+            || lower_directive.contains("step 3");
+        let has_explicit_memory_criterion = lower_directive.contains("search_memory_ok:");
+
+        !has_structured_criteria
+            && !has_numbered_steps
+            && !has_explicit_memory_criterion
+            && (crate::completion_engine::any_word_unnegated(directive, &["searchmemory"])
+                || crate::completion_engine::any_word_unnegated(directive, &["search_memory"])
+                || (crate::completion_engine::any_word_unnegated(directive, &["search"])
+                    && crate::completion_engine::any_word_unnegated(directive, &["memory"])
+                    && is_short_plain_directive(directive)))
+    }
+
+    fn build_planner_payload(directive: &str) -> serde_json::Value {
+        let capability_catalog = nexus_algorithms::CapabilityRegistry::render_catalog();
+        let prompt = format!(
+            r#"You are the Lead DAG Planner Agent for AthenaFusionX.
+
+COGNITIVE CAPABILITY REFERENCE:
+{}
+
+{}
 DIRECTIVE: {}
 OUTPUT ONLY VALID JSON with this exact structure:
 {{
@@ -902,33 +868,18 @@ OUTPUT ONLY VALID JSON with this exact structure:
     }}
   }}
 }}"#,
+            capability_catalog,
+            Self::PLANNER_RULES_TEMPLATE,
             directive
         );
-
-        let payload = serde_json::json!({
+        serde_json::json!({
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            // Deterministic decomposition: the same directive must produce
-            // the same DAG shape across runs. Confirmed source of the
-            // 12-node/1-node divergence on identical audit prompts. The
-            // cortex handles narrow nodes well and monolithic missions
-            // poorly, so making the plan stable is a correctness property,
-            // not a stylistic preference.
             "generationConfig": { "temperature": 0.0, "maxOutputTokens": 8192 }
-        });
+        })
+    }
 
-        let models = match nexus_algorithms::Router::select("plan") {
-            Some(nexus_algorithms::ModelTier::Heavy) => crate::model_config::get_heavy_models(),
-            Some(nexus_algorithms::ModelTier::Light) => crate::model_config::get_light_models(),
-            Some(nexus_algorithms::ModelTier::Planner) => crate::model_config::get_planner_models(),
-            None => crate::model_config::get_heavy_models(),
-        };
-
-        let text_res = crate::epistemic_engine::EpistemicEngine::safe_api_call(
-            client, api_key, &models, &payload,
-        )
-        .await;
-
-        let result = match text_res {
+    fn resolve_planner_result(text_res: Result<String>, directive: &str) -> Result<TaskGraph> {
+        match text_res {
             Ok(text) => match Self::parse_task_graph(&text, directive) {
                 Ok(graph) if !graph.nodes.is_empty() => Ok(graph),
                 Ok(_) => Err(anyhow::anyhow!(
@@ -949,26 +900,49 @@ OUTPUT ONLY VALID JSON with this exact structure:
                 );
                 Self::create_fallback_graph(directive)
             }
+        }
+    }
+
+    fn normalize_generated_graph(mut graph: TaskGraph, directive: &str) -> TaskGraph {
+        apply_patch_criterion_normalization(&mut graph, directive);
+        apply_read_only_search_rewrite(&mut graph, directive);
+        apply_audit_search_rewrite(&mut graph, directive);
+        drop_abstract_checked_criteria(&mut graph);
+        apply_write_deliverable_criterion(&mut graph, directive);
+        apply_command_deliverable_criterion(&mut graph, directive);
+        apply_directive_constraints_to_writers(&mut graph, directive);
+        apply_audit_recon_floor(&mut graph, directive);
+        apply_report_deliverable_criterion(&mut graph, directive);
+        graph
+    }
+
+    pub async fn generate_plan(
+        client: &Client,
+        api_key: &str,
+        directive: &str,
+    ) -> Result<TaskGraph> {
+        if Self::is_explicit_search_memory_directive(directive) {
+            return Ok(Self::create_search_memory_graph(directive));
+        }
+        if Self::is_mathematical_derivation_directive(directive) {
+            return Ok(Self::create_mathematical_verification_graph(directive));
+        }
+
+        let payload = Self::build_planner_payload(directive);
+        let models = match nexus_algorithms::Router::select("plan") {
+            Some(nexus_algorithms::ModelTier::Heavy) => crate::model_config::get_heavy_models(),
+            Some(nexus_algorithms::ModelTier::Light) => crate::model_config::get_light_models(),
+            Some(nexus_algorithms::ModelTier::Planner) => crate::model_config::get_planner_models(),
+            None => crate::model_config::get_heavy_models(),
         };
 
-        // Single normalization point for every successfully-generated
-        // graph, whether from the model or the fallback path. Both
-        // rewrite helpers are applied here so a future early-return
-        // branch that bypasses this match is the only way to skip
-        // normalization.
+        let text_res = crate::epistemic_engine::EpistemicEngine::safe_api_call(
+            client, api_key, &models, &payload,
+        )
+        .await;
 
-        result.map(|mut graph| {
-            apply_patch_criterion_normalization(&mut graph, directive);
-            apply_read_only_search_rewrite(&mut graph, directive);
-            apply_audit_search_rewrite(&mut graph, directive);
-            drop_abstract_checked_criteria(&mut graph);
-            apply_write_deliverable_criterion(&mut graph, directive);
-            apply_command_deliverable_criterion(&mut graph, directive);
-            apply_directive_constraints_to_writers(&mut graph, directive);
-            apply_audit_recon_floor(&mut graph, directive);
-            apply_report_deliverable_criterion(&mut graph, directive);
-            graph
-        })
+        Self::resolve_planner_result(text_res, directive)
+            .map(|graph| Self::normalize_generated_graph(graph, directive))
     }
 
     fn parse_task_graph(text: &str, directive: &str) -> Result<TaskGraph> {
@@ -1360,27 +1334,9 @@ OUTPUT ONLY VALID JSON with this exact structure:
             && !supplied_results
     }
 
-    fn create_mathematical_verification_graph(directive: &str) -> TaskGraph {
-        use nexus_evidence_requirements::Assessment;
-
-        // Capture the actual canonical implementation as independent input.
-        let canonical_all: Vec<Vec<String>> = Assessment::STATES
-            .iter()
-            .map(|a| Assessment::STATES.iter().map(|b| format!("{:?}", a.all(*b))).collect())
-            .collect();
-
-        let dual_states: Vec<String> =
-            Assessment::STATES.iter().map(|state| format!("{:?}", state.dual())).collect();
-
-        let directive_json =
-            serde_json::to_string(directive).expect("directive JSON serialization");
-        let canonical_json =
-            serde_json::to_string(&canonical_all).expect("canonical table JSON serialization");
-        let dual_json = serde_json::to_string(&dual_states).expect("dual map JSON serialization");
-
-        // The Python program parses the ALL table from the original directive.
-        // It does not silently replace that table with the Rust implementation.
-        let mut python = r###"
+    // The Python program parses the ALL table from the original directive.
+    // It does not silently replace that table with the Rust implementation.
+    const MATHEMATICAL_VERIFICATION_PY: &'static str = r###"
 import sys
 
 states = ["SC", "SP", "RC", "RP", "NP", "NN"]
@@ -1566,12 +1522,28 @@ for row, column, supplied, canonical in mismatches:
 # Exit successfully after all input and algebra checks have completed.
 print("VERIFICATION_EXECUTED True")
 print("VERIFICATION_COMPLETE True")
-"###
-        .to_string();
+"###;
 
-        python = python.replace("__DIRECTIVE_JSON__", &directive_json);
-        python = python.replace("__CANONICAL_JSON__", &canonical_json);
-        python = python.replace("__DUAL_JSON__", &dual_json);
+    fn create_mathematical_verification_graph(directive: &str) -> TaskGraph {
+        use nexus_evidence_requirements::Assessment;
+
+        let canonical_all: Vec<Vec<String>> = Assessment::STATES
+            .iter()
+            .map(|a| Assessment::STATES.iter().map(|b| format!("{:?}", a.all(*b))).collect())
+            .collect();
+        let dual_states: Vec<String> =
+            Assessment::STATES.iter().map(|state| format!("{:?}", state.dual())).collect();
+
+        let directive_json =
+            serde_json::to_string(directive).expect("directive JSON serialization");
+        let canonical_json =
+            serde_json::to_string(&canonical_all).expect("canonical table JSON serialization");
+        let dual_json = serde_json::to_string(&dual_states).expect("dual map JSON serialization");
+
+        let python = Self::MATHEMATICAL_VERIFICATION_PY
+            .replace("__DIRECTIVE_JSON__", &directive_json)
+            .replace("__CANONICAL_JSON__", &canonical_json)
+            .replace("__DUAL_JSON__", &dual_json);
 
         let command = format!(
             "python3 - <<'ATHENAFUSIONX_MATH_VERIFY_EOF'\n{}\nATHENAFUSIONX_MATH_VERIFY_EOF",
@@ -1580,8 +1552,7 @@ print("VERIFICATION_COMPLETE True")
 
         let objective = format!(
             "MATHEMATICAL_EXECUTION_VERIFIED: Execute `{}`. Parse and preserve the ALL table supplied in the directive, independently compare all 36 cells against the canonical Rust Assessment::all() table, derive ANY through duality, and calculate every requested algebraic property for both tables. Print complete tables, property results, and every mismatch. A mathematical contradiction is a valid verification finding; do not conceal it or convert it into an execution failure. DIRECTIVE: {}",
-            command,
-            directive
+            command, directive
         );
 
         let mut nodes = std::collections::HashMap::new();

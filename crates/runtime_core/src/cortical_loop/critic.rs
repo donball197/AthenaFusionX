@@ -308,6 +308,30 @@ impl CorticalLoop {
             }
         }
 
+        // A report that quotes the real first error line needs no LLM opinion.
+        if let [AgentAction::WriteFile { path, content, .. }] = actions {
+            let c = &session.contract;
+            let is_report = c.required_artifact_paths.iter().any(|p| {
+                crate::cortical::halt_claims::is_report_artifact(&p.path)
+                    && crate::cortical::contract_advance::same_workspace_path(path, &p.path)
+            });
+            if is_report
+                && c.objective.to_ascii_lowercase().contains("first error line")
+                && format!("{:?}", c).contains("ExpectedFailureEvidenced")
+                && expected_failure_line(&session.local_evidence)
+                    .is_some_and(|e| content.contains(e))
+                && crate::cortical::terminal_gate::missing_first_error_line(
+                    &c.objective,
+                    &session.local_evidence,
+                    std::slice::from_ref(content),
+                )
+                .is_none()
+            {
+                self.log(">> [CRITIC BYPASS] Report quotes the first error line.".to_string());
+                return true;
+            }
+        }
+
         let ef_ok = match actions.first() {
             Some(AgentAction::Halt { reasoning, .. })
                 if actions.len() == 1

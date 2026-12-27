@@ -497,91 +497,105 @@ pub fn derive_facts(events: &[EvidenceEvent], target: Option<&str>) -> Facts {
     let mut awaiting_target_write = true;
 
     for (idx, ev) in events.iter().enumerate() {
-        match ev {
-            EvidenceEvent::ReadOk { .. }
-            | EvidenceEvent::ReadChunkOk { .. }
-            | EvidenceEvent::ReadFunctionOk { .. } => {
-                f.has_any_read = true;
-                f.has_any_recon = true;
+        apply_event_to_facts(&mut f, idx, ev, target_norm, &mut awaiting_target_write);
+    }
+
+    derive_post_scan_flags(&mut f, target_norm);
+    derive_recent_counters(&mut f, events);
+    f
+}
+
+fn apply_event_to_facts(
+    f: &mut Facts,
+    idx: usize,
+    ev: &EvidenceEvent,
+    target_norm: Option<&str>,
+    awaiting_target_write: &mut bool,
+) {
+    match ev {
+        EvidenceEvent::ReadOk { .. }
+        | EvidenceEvent::ReadChunkOk { .. }
+        | EvidenceEvent::ReadFunctionOk { .. } => {
+            f.has_any_read = true;
+            f.has_any_recon = true;
+        }
+        EvidenceEvent::SearchCodeOk { .. }
+        | EvidenceEvent::SearchCheckedOk { .. }
+        | EvidenceEvent::CmdOk { .. } => {
+            f.has_any_recon = true;
+        }
+        EvidenceEvent::WriteOk { path } => {
+            f.has_any_mutation = true;
+            f.last_standard_mutation = Some(idx);
+            f.last_any_mutation = Some(idx);
+            if target_norm.is_some_and(|t| paths_match_for_gate(path, t)) {
+                f.last_target_write_ok = Some(idx);
+                if *awaiting_target_write {
+                    f.target_rewrite_cycles += 1;
+                    *awaiting_target_write = false;
+                }
             }
-            EvidenceEvent::SearchCodeOk { .. }
-            | EvidenceEvent::SearchCheckedOk { .. }
-            | EvidenceEvent::CmdOk { .. } => {
-                f.has_any_recon = true;
-            }
-            EvidenceEvent::WriteOk { path } => {
+        }
+        EvidenceEvent::PatchOk { kind, .. } => match kind {
+            PatchKind::DiffPatch | PatchKind::ReplaceLines | PatchKind::PatchFunction => {
                 f.has_any_mutation = true;
                 f.last_standard_mutation = Some(idx);
                 f.last_any_mutation = Some(idx);
-                if target_norm.is_some_and(|t| paths_match_for_gate(path, t)) {
-                    f.last_target_write_ok = Some(idx);
-                    if awaiting_target_write {
-                        f.target_rewrite_cycles += 1;
-                        awaiting_target_write = false;
-                    }
-                }
             }
-            EvidenceEvent::PatchOk { kind, .. } => match kind {
-                PatchKind::DiffPatch | PatchKind::ReplaceLines | PatchKind::PatchFunction => {
-                    f.has_any_mutation = true;
-                    f.last_standard_mutation = Some(idx);
-                    f.last_any_mutation = Some(idx);
-                }
-                PatchKind::AtomicPatch | PatchKind::GenericPatch => {
-                    f.has_any_mutation = true;
-                    f.last_any_mutation = Some(idx);
-                }
-                PatchKind::PatchIdempotent => {}
-            },
-            EvidenceEvent::WriteConformanceFailed { .. } => {
-                f.last_conformance_failed = Some(idx);
-                awaiting_target_write = true;
+            PatchKind::AtomicPatch | PatchKind::GenericPatch => {
+                f.has_any_mutation = true;
+                f.last_any_mutation = Some(idx);
             }
-            EvidenceEvent::ConformancePassed { .. } => {
-                f.last_conformance_passed = Some(idx);
-            }
-            EvidenceEvent::CriticVeto { halt_reasoning_only, demands_halt, .. } => {
-                f.last_critic_veto = Some(idx);
-                f.last_critic_veto_halt_only = *halt_reasoning_only;
-                f.last_critic_veto_demands_halt = *demands_halt;
-                if !*halt_reasoning_only {
-                    f.last_artifact_reject = Some(idx);
-                }
-                awaiting_target_write = true;
-            }
-            EvidenceEvent::HaltRejected { kind, .. } => {
-                f.last_halt_reject = Some(idx);
-                f.last_halt_reject_kind = Some(*kind);
-                if *kind == HaltRejectKind::Mission {
-                    f.last_mission_verify_reject = Some(idx);
-                }
-                if matches!(
-                    kind,
-                    HaltRejectKind::Mission
-                        | HaltRejectKind::SummaryMismatch
-                        | HaltRejectKind::Other
-                ) {
-                    f.last_artifact_reject = Some(idx);
-                }
-                if *kind != HaltRejectKind::AutoReject {
-                    awaiting_target_write = true;
-                }
-            }
-            EvidenceEvent::LoopVeto { .. } => {
-                f.last_loop_veto = Some(idx);
-            }
-            EvidenceEvent::Halt { deterministic_contract_satisfied, .. } => {
-                if *deterministic_contract_satisfied {
-                    f.has_deterministic_halt = true;
-                }
-            }
-            EvidenceEvent::Signal { signal: ControlSignal::CoderRecovery, .. } => {
-                f.coder_recovery_count += 1;
-            }
-            _ => {}
+            PatchKind::PatchIdempotent => {}
+        },
+        EvidenceEvent::WriteConformanceFailed { .. } => {
+            f.last_conformance_failed = Some(idx);
+            *awaiting_target_write = true;
         }
+        EvidenceEvent::ConformancePassed { .. } => {
+            f.last_conformance_passed = Some(idx);
+        }
+        EvidenceEvent::CriticVeto { halt_reasoning_only, demands_halt, .. } => {
+            f.last_critic_veto = Some(idx);
+            f.last_critic_veto_halt_only = *halt_reasoning_only;
+            f.last_critic_veto_demands_halt = *demands_halt;
+            if !*halt_reasoning_only {
+                f.last_artifact_reject = Some(idx);
+            }
+            *awaiting_target_write = true;
+        }
+        EvidenceEvent::HaltRejected { kind, .. } => {
+            f.last_halt_reject = Some(idx);
+            f.last_halt_reject_kind = Some(*kind);
+            if *kind == HaltRejectKind::Mission {
+                f.last_mission_verify_reject = Some(idx);
+            }
+            if matches!(
+                kind,
+                HaltRejectKind::Mission | HaltRejectKind::SummaryMismatch | HaltRejectKind::Other
+            ) {
+                f.last_artifact_reject = Some(idx);
+            }
+            if *kind != HaltRejectKind::AutoReject {
+                *awaiting_target_write = true;
+            }
+        }
+        EvidenceEvent::LoopVeto { .. } => {
+            f.last_loop_veto = Some(idx);
+        }
+        EvidenceEvent::Halt { deterministic_contract_satisfied, .. } => {
+            if *deterministic_contract_satisfied {
+                f.has_deterministic_halt = true;
+            }
+        }
+        EvidenceEvent::Signal { signal: ControlSignal::CoderRecovery, .. } => {
+            f.coder_recovery_count += 1;
+        }
+        _ => {}
     }
+}
 
+fn derive_post_scan_flags(f: &mut Facts, target_norm: Option<&str>) {
     let halt_only_veto_active = matches!(
         (f.last_standard_mutation, f.last_critic_veto),
         (Some(w), Some(v)) if v > w && f.last_critic_veto_halt_only
@@ -604,7 +618,9 @@ pub fn derive_facts(events: &[EvidenceEvent], target: Option<&str>) -> Facts {
         (Some(_), None) => true,
         _ => false,
     };
+}
 
+fn derive_recent_counters(f: &mut Facts, events: &[EvidenceEvent]) {
     let last_progress_idx = events
         .iter()
         .rposition(|ev| {
@@ -662,8 +678,6 @@ pub fn derive_facts(events: &[EvidenceEvent], target: Option<&str>) -> Facts {
             f.conformance_fails_since_recovery += 1;
         }
     }
-
-    f
 }
 
 fn paths_match_for_gate(recorded: &str, target: &str) -> bool {
@@ -696,7 +710,24 @@ fn parse_line(t: &str) -> EvidenceEvent {
         return EvidenceEvent::ParseFault { tag: tag.to_string(), raw: t.to_string() };
     }
 
-    match tag {
+    if let Some(ev) = parse_read_search_cmd_event(tag, rest)
+        .or_else(|| parse_write_patch_event(tag, rest))
+        .or_else(|| parse_gate_and_lifecycle_event(tag, rest))
+    {
+        return ev;
+    }
+
+    if let Some(signal) =
+        parse_loop_control_signal(tag).or_else(|| parse_runtime_control_signal(tag))
+    {
+        return sig(signal, t);
+    }
+
+    EvidenceEvent::Other
+}
+
+fn parse_read_search_cmd_event(tag: &str, rest: &str) -> Option<EvidenceEvent> {
+    let ev = match tag {
         "READ_OK" => EvidenceEvent::ReadOk { path: rest.to_string() },
         "READ_CHUNK_OK" => {
             let path = rest
@@ -733,7 +764,13 @@ fn parse_line(t: &str) -> EvidenceEvent {
             EvidenceEvent::CmdOk { command: cmd }
         }
         "CMD_ERR" | "CMD_ERROR" => EvidenceEvent::CmdFailed { raw: rest.to_string() },
+        _ => return None,
+    };
+    Some(ev)
+}
 
+fn parse_write_patch_event(tag: &str, rest: &str) -> Option<EvidenceEvent> {
+    let ev = match tag {
         "WRITE_OK" => EvidenceEvent::WriteOk { path: extract_write_path(rest) },
         "WRITE_NOOP" => {
             let path = rest.split_once("--").map(|(p, _)| p.trim()).unwrap_or(rest).to_string();
@@ -775,7 +812,13 @@ fn parse_line(t: &str) -> EvidenceEvent {
             path: non_empty(rest),
             function_name: None,
         },
+        _ => return None,
+    };
+    Some(ev)
+}
 
+fn parse_gate_and_lifecycle_event(tag: &str, rest: &str) -> Option<EvidenceEvent> {
+    let ev = match tag {
         "COMPILE_OK" => EvidenceEvent::CompileOk { raw: rest.to_string() },
         "COMPILE_FAIL" => EvidenceEvent::CompileFail { raw: rest.to_string() },
         "MUTATION_REVERTED" => EvidenceEvent::MutationReverted { raw: rest.to_string() },
@@ -821,153 +864,164 @@ fn parse_line(t: &str) -> EvidenceEvent {
             raw: rest.to_string(),
         },
         "NODE PHASE" => EvidenceEvent::NodePhase { message: rest.to_string() },
-
-        "PROPOSITION" => sig(ControlSignal::Proposition, t),
-        "CONTRACT_FIRST_FORCED" => sig(ControlSignal::ContractFirstForced, t),
-        "CORTEX" => sig(ControlSignal::Cortex, t),
-        "JOURNAL_PERSIST_FAILED" => sig(ControlSignal::JournalPersistFailed, t),
-        "CMD_HASH" => sig(ControlSignal::CmdHash, t),
-        "CONFORMANCE_EDIT_NOTE" => sig(ControlSignal::ConformanceEditNote, t),
-        "WRITE_ACCEPTED" => sig(ControlSignal::WriteAccepted, t),
-        "WRITE_TRUNCATION" => sig(ControlSignal::WriteTruncation, t),
-        "WRITE_TRUNCATION_TERMINAL" => sig(ControlSignal::WriteTruncationTerminal, t),
-        "DIFF_PATCH_REJECTED" => sig(ControlSignal::DiffPatchRejected, t),
-        "REPLACE_LINES_REJECTED" => sig(ControlSignal::ReplaceLinesRejected, t),
-        "VERIFY_READ_PENDING" => sig(ControlSignal::VerifyReadPending, t),
-        "AUTO_VERIFY_READ" => sig(ControlSignal::AutoVerifyRead, t),
-        "VERIFY_OK" => sig(ControlSignal::VerifyOk, t),
-        "VERIFY_FAIL" => sig(ControlSignal::VerifyFail, t),
-        "VERIFY_CMD_PHASE" => sig(ControlSignal::VerifyCmdPhase, t),
-        "AST_TARGET_STALLED" => sig(ControlSignal::AstTargetStalled, t),
-        "AST_UNADDRESSABLE_PIVOTED" => sig(ControlSignal::AstUnaddressablePivoted, t),
-        "ACTION" => sig(ControlSignal::Action, t),
-        "ACTION FAILED" => sig(ControlSignal::ActionFailed, t),
-        "CODER_RECOVERY" => sig(ControlSignal::CoderRecovery, t),
-        "TOOL" => sig(ControlSignal::Tool, t),
-        "HALT_PRE_GATE_HINT" => sig(ControlSignal::HaltPreGateHint, t),
-        "FUSION" => sig(ControlSignal::Fusion, t),
-        "CRITIC_VETO_ACTION" => sig(ControlSignal::CriticVetoAction, t),
-        "CRITIC_REPEAT_VETO" => sig(ControlSignal::CriticRepeatVeto, t),
-        "INTERNAL_CRITIC_VETO" => sig(ControlSignal::InternalCriticVeto, t),
-        "CRITIC_FACT_OVERRIDE" => sig(ControlSignal::CriticFactOverride, t),
-        "CRITIC_SELF_CONSISTENT" => sig(ControlSignal::CriticSelfConsistent, t),
-        "CRITIC_BATCH_FILTERED" => sig(ControlSignal::CriticBatchFiltered, t),
-        "CRITIC" => sig(ControlSignal::Critic, t),
-        "PRIOR_CONFORMANCE_FAILED" => sig(ControlSignal::PriorConformanceFailed, t),
-        "CONFORMANCE_PROGRESS" => sig(ControlSignal::ConformanceProgress, t),
-        "CONFORMANCE_PROGRESS_STEP" => sig(ControlSignal::ConformanceProgressStep, t),
-        "CONFORMANCE_FILE_SLICE" => sig(ControlSignal::ConformanceFileSlice, t),
-        "END_CONFORMANCE_FILE_SLICE" => sig(ControlSignal::EndConformanceFileSlice, t),
-        "CONFORMANCE_GATE" => sig(ControlSignal::ConformanceGate, t),
-        "TIMING" => sig(ControlSignal::Timing, t),
-        "STUCK_FORCED_REREAD" => sig(ControlSignal::StuckForcedReread, t),
-        "STUCK_HALT_INJECTED" => sig(ControlSignal::StuckHaltInjected, t),
-        "STUCK_NODE" => sig(ControlSignal::StuckNode, t),
-        "RETRY" => sig(ControlSignal::Retry, t),
-        "QUERY" => sig(ControlSignal::Query, t),
-        "ACTION_GATE_BLOCKED" => sig(ControlSignal::ActionGateBlocked, t),
-        "ACTION_TRANSLATION_REJECTED" => sig(ControlSignal::ActionTranslationRejected, t),
-        "ACTION_ERROR" => sig(ControlSignal::ActionError, t),
-        "VERIFIER" => sig(ControlSignal::Verifier, t),
-        "ROLLBACK_UNVERIFIED" => sig(ControlSignal::RollbackUnverified, t),
-        "ROLLBACK_VERIFIED" => sig(ControlSignal::RollbackVerified, t),
-        "REVERT_FAILED" => sig(ControlSignal::RevertFailed, t),
-        "COMPILE_REVERT_FAILED" => sig(ControlSignal::CompileRevertFailed, t),
-        "NEGATIVE_CONFIDENCE_REVERT_FAILED" => {
-            sig(ControlSignal::NegativeConfidenceRevertFailed, t)
-        }
-        "RECON_REQUESTED" => sig(ControlSignal::ReconRequested, t),
-        "PRIOR_PARSE_FAULT" => sig(ControlSignal::PriorParseFault, t),
-        "PATH_DOES_NOT_EXIST" => sig(ControlSignal::PathDoesNotExist, t),
-        "COMMAND" => sig(ControlSignal::Command, t),
-        "TEST_OK" => sig(ControlSignal::TestOk, t),
-        "RUN_TESTS_OK" => sig(ControlSignal::RunTestsOk, t),
-        "TEST_FAILED" => sig(ControlSignal::TestFailed, t),
-        "TEST_REJECTED" => sig(ControlSignal::TestRejected, t),
-        "SEARCH_MEMORY_EMPTY" => sig(ControlSignal::SearchMemoryEmpty, t),
-        "READ_ONLY_VIOLATION" => sig(ControlSignal::ReadOnlyViolation, t),
-        "NON_MUTATION_VIOLATION" => sig(ControlSignal::NonMutationViolation, t),
-        "PATCH_MUTATION_VERIFIED" => sig(ControlSignal::PatchMutationVerified, t),
-        "PATCH_MUTATION_CHECK" => sig(ControlSignal::PatchMutationCheck, t),
-        "PATCH_PHASE_FORCED" => sig(ControlSignal::PatchPhaseForced, t),
-        "PATCH_PAYLOAD_REJECTED" => sig(ControlSignal::PatchPayloadRejected, t),
-        "PATCH_COMMENT_ONLY_NOOP" => sig(ControlSignal::PatchCommentOnlyNoop, t),
-        "EPISTEMIC_ESCALATION_FAILED" => sig(ControlSignal::EpistemicEscalationFailed, t),
-        "DIGEST_ESCALATION" => sig(ControlSignal::DigestEscalation, t),
-        "CURRENT_FILE_STATE" => sig(ControlSignal::CurrentFileState, t),
-        "COMPILE_FAIL_BUDGET_EXHAUSTED" => sig(ControlSignal::CompileFailBudgetExhausted, t),
-        "COMPILE_FAIL_DETAIL" => sig(ControlSignal::CompileFailDetail, t),
-        "COMPILE_FAIL_ACTION" => sig(ControlSignal::CompileFailAction, t),
-        "COMPILER_FAULT" => sig(ControlSignal::CompilerFault, t),
-        "COMPILER_FAULT_RETRY" => sig(ControlSignal::CompilerFaultRetry, t),
-        "COMPILER_FAULT_BUDGET_EXHAUSTED" => sig(ControlSignal::CompilerFaultBudgetExhausted, t),
-        "CODER" => sig(ControlSignal::Coder, t),
-        "WRITE_REWRITE_REQUIRED" => sig(ControlSignal::WriteRewriteRequired, t),
-        "WRITE_REJECTED_TERMINAL" => sig(ControlSignal::WriteRejectedTerminal, t),
-        "WRITE_REJECTED_EXISTING" => sig(ControlSignal::WriteRejectedExisting, t),
-        "WRITE_FILE_TARGET" => sig(ControlSignal::WriteFileTarget, t),
-        "WRITE_FILE_CONTENT" => sig(ControlSignal::WriteFileContent, t),
-        "WRITE_CONFORMANCE_TERMINAL" => sig(ControlSignal::WriteConformanceTerminal, t),
-        "TRACEBACK_SOURCE" => sig(ControlSignal::TracebackSource, t),
-        "END_TRACEBACK_SOURCE" => sig(ControlSignal::EndTracebackSource, t),
-        "TIMEOUT" => sig(ControlSignal::Timeout, t),
-        "SNAPSHOT_BLOCKED" => sig(ControlSignal::SnapshotBlocked, t),
-        "REFUSAL_HALT_EMITTED" => sig(ControlSignal::RefusalHaltEmitted, t),
-        "PROMPT" => sig(ControlSignal::Prompt, t),
-        "MIRROR_DELEGATION_REQUESTED" => sig(ControlSignal::MirrorDelegationRequested, t),
-        "MIRROR_DELEGATION_CONSUMED" => sig(ControlSignal::MirrorDelegationConsumed, t),
-        "MIRROR" => sig(ControlSignal::Mirror, t),
-        "MESH_ROUTING" => sig(ControlSignal::MeshRouting, t),
-        "LOGIC" => sig(ControlSignal::Logic, t),
-        "LOCAL_EXEC" => sig(ControlSignal::LocalExec, t),
-        "INHERITED_EVIDENCE_BODY_CAPPED" => sig(ControlSignal::InheritedEvidenceBodyCapped, t),
-        "INHERITED_EVIDENCE_BODY_OMITTED" => sig(ControlSignal::InheritedEvidenceBodyOmitted, t),
-        "HYPOTHESIS_FLOOR_RESTORED" => sig(ControlSignal::HypothesisFloorRestored, t),
-        "HIGH_FITNESS_PATTERN" => sig(ControlSignal::HighFitnessPattern, t),
-        "EVIDENCE" => sig(ControlSignal::Evidence, t),
-        "ERROR" => sig(ControlSignal::Error, t),
-        "E0425" => sig(ControlSignal::CompilerErrorCode, t),
-        "DIRECTIVE" => sig(ControlSignal::Directive, t),
-        "DEADLOCK_PIVOT" => sig(ControlSignal::DeadlockPivot, t),
-        "CONDUCTOR" => sig(ControlSignal::Conductor, t),
-        "CACHE_HIT" => sig(ControlSignal::CacheHit, t),
-        "VERIFIED_SUCCESS_LESSON" => sig(ControlSignal::VerifiedSuccessLesson, t),
-        "REFLECTION_LESSON" => sig(ControlSignal::ReflectionLesson, t),
-        "TOOL_CALL_EXTRACT_ERR" => sig(ControlSignal::ToolCallExtractErr, t),
-        "SUBGOAL_COMPLETE" => sig(ControlSignal::SubgoalComplete, t),
-        "SUBGOAL_BUDGET_EXHAUSTED" => sig(ControlSignal::SubgoalBudgetExhausted, t),
-        "SEQUENTIAL_HASH_CHAIN" => sig(ControlSignal::SequentialHashChain, t),
-        "HASH_CHAIN" => sig(ControlSignal::HashChain, t),
-        "SEARCH_OK" => sig(ControlSignal::SearchOk, t),
-        "SCRAPE_URL" => sig(ControlSignal::ScrapeUrl, t),
-        "SCRAPE_OK" => sig(ControlSignal::ScrapeOk, t),
-        "SCOPE" => sig(ControlSignal::Scope, t),
-        "SCHEDULER" => sig(ControlSignal::Scheduler, t),
-        "READ_FILE_TARGET" => sig(ControlSignal::ReadFileTarget, t),
-        "READ_FILE" => sig(ControlSignal::ReadFile, t),
-        "READ_CHUNK_EOF" => sig(ControlSignal::ReadChunkEof, t),
-        "PARSE_LOOP" => sig(ControlSignal::ParseLoop, t),
-        "OBJECTIVE" => sig(ControlSignal::Objective, t),
-        "NEGATIVE_CONSTRAINT" => sig(ControlSignal::NegativeConstraint, t),
-        "LOCKED_FUNCTION_SOURCE" => sig(ControlSignal::LockedFunctionSource, t),
-        "HOST" => sig(ControlSignal::Host, t),
-        "GROUNDING" => sig(ControlSignal::Grounding, t),
-        "GRANULARITY" => sig(ControlSignal::Granularity, t),
-        "GOVERNANCE" => sig(ControlSignal::Governance, t),
-        "EXTRACT" => sig(ControlSignal::Extract, t),
-        "EXECUTE_COMMAND" => sig(ControlSignal::ExecuteCommand, t),
-        "EXAMPLE" => sig(ControlSignal::Example, t),
-        "EVENT" => sig(ControlSignal::Event, t),
-        "EVALUATION" => sig(ControlSignal::Evaluation, t),
-        "EMPTY_CONTENT" => sig(ControlSignal::EmptyContent, t),
-        "CODE_SHIFT_ALERT" => sig(ControlSignal::CodeShiftAlert, t),
-        "CITATION_GUARD" => sig(ControlSignal::CitationGuard, t),
-        "PATH" => sig(ControlSignal::Path, t),
-        "ANTI-LOOP" => sig(ControlSignal::AntiLoop, t),
-        _ => EvidenceEvent::Other,
-    }
+        _ => return None,
+    };
+    Some(ev)
 }
 
+fn parse_loop_control_signal(tag: &str) -> Option<ControlSignal> {
+    let signal = match tag {
+        "PROPOSITION" => ControlSignal::Proposition,
+        "CONTRACT_FIRST_FORCED" => ControlSignal::ContractFirstForced,
+        "CORTEX" => ControlSignal::Cortex,
+        "JOURNAL_PERSIST_FAILED" => ControlSignal::JournalPersistFailed,
+        "CMD_HASH" => ControlSignal::CmdHash,
+        "CONFORMANCE_EDIT_NOTE" => ControlSignal::ConformanceEditNote,
+        "WRITE_ACCEPTED" => ControlSignal::WriteAccepted,
+        "WRITE_TRUNCATION" => ControlSignal::WriteTruncation,
+        "WRITE_TRUNCATION_TERMINAL" => ControlSignal::WriteTruncationTerminal,
+        "DIFF_PATCH_REJECTED" => ControlSignal::DiffPatchRejected,
+        "REPLACE_LINES_REJECTED" => ControlSignal::ReplaceLinesRejected,
+        "VERIFY_READ_PENDING" => ControlSignal::VerifyReadPending,
+        "AUTO_VERIFY_READ" => ControlSignal::AutoVerifyRead,
+        "VERIFY_OK" => ControlSignal::VerifyOk,
+        "VERIFY_FAIL" => ControlSignal::VerifyFail,
+        "VERIFY_CMD_PHASE" => ControlSignal::VerifyCmdPhase,
+        "AST_TARGET_STALLED" => ControlSignal::AstTargetStalled,
+        "AST_UNADDRESSABLE_PIVOTED" => ControlSignal::AstUnaddressablePivoted,
+        "ACTION" => ControlSignal::Action,
+        "ACTION FAILED" => ControlSignal::ActionFailed,
+        "CODER_RECOVERY" => ControlSignal::CoderRecovery,
+        "TOOL" => ControlSignal::Tool,
+        "HALT_PRE_GATE_HINT" => ControlSignal::HaltPreGateHint,
+        "FUSION" => ControlSignal::Fusion,
+        "CRITIC_VETO_ACTION" => ControlSignal::CriticVetoAction,
+        "CRITIC_REPEAT_VETO" => ControlSignal::CriticRepeatVeto,
+        "INTERNAL_CRITIC_VETO" => ControlSignal::InternalCriticVeto,
+        "CRITIC_FACT_OVERRIDE" => ControlSignal::CriticFactOverride,
+        "CRITIC_SELF_CONSISTENT" => ControlSignal::CriticSelfConsistent,
+        "CRITIC_BATCH_FILTERED" => ControlSignal::CriticBatchFiltered,
+        "CRITIC" => ControlSignal::Critic,
+        "PRIOR_CONFORMANCE_FAILED" => ControlSignal::PriorConformanceFailed,
+        "CONFORMANCE_PROGRESS" => ControlSignal::ConformanceProgress,
+        "CONFORMANCE_PROGRESS_STEP" => ControlSignal::ConformanceProgressStep,
+        "CONFORMANCE_FILE_SLICE" => ControlSignal::ConformanceFileSlice,
+        "END_CONFORMANCE_FILE_SLICE" => ControlSignal::EndConformanceFileSlice,
+        "CONFORMANCE_GATE" => ControlSignal::ConformanceGate,
+        "TIMING" => ControlSignal::Timing,
+        "STUCK_FORCED_REREAD" => ControlSignal::StuckForcedReread,
+        "STUCK_HALT_INJECTED" => ControlSignal::StuckHaltInjected,
+        "STUCK_NODE" => ControlSignal::StuckNode,
+        "RETRY" => ControlSignal::Retry,
+        "QUERY" => ControlSignal::Query,
+        "ACTION_GATE_BLOCKED" => ControlSignal::ActionGateBlocked,
+        "ACTION_TRANSLATION_REJECTED" => ControlSignal::ActionTranslationRejected,
+        "ACTION_ERROR" => ControlSignal::ActionError,
+        "VERIFIER" => ControlSignal::Verifier,
+        "ROLLBACK_UNVERIFIED" => ControlSignal::RollbackUnverified,
+        "ROLLBACK_VERIFIED" => ControlSignal::RollbackVerified,
+        "REVERT_FAILED" => ControlSignal::RevertFailed,
+        "COMPILE_REVERT_FAILED" => ControlSignal::CompileRevertFailed,
+        "NEGATIVE_CONFIDENCE_REVERT_FAILED" => ControlSignal::NegativeConfidenceRevertFailed,
+        "RECON_REQUESTED" => ControlSignal::ReconRequested,
+        "PRIOR_PARSE_FAULT" => ControlSignal::PriorParseFault,
+        "PATH_DOES_NOT_EXIST" => ControlSignal::PathDoesNotExist,
+        "COMMAND" => ControlSignal::Command,
+        "TEST_OK" => ControlSignal::TestOk,
+        "RUN_TESTS_OK" => ControlSignal::RunTestsOk,
+        "TEST_FAILED" => ControlSignal::TestFailed,
+        "TEST_REJECTED" => ControlSignal::TestRejected,
+        "SEARCH_MEMORY_EMPTY" => ControlSignal::SearchMemoryEmpty,
+        "READ_ONLY_VIOLATION" => ControlSignal::ReadOnlyViolation,
+        "NON_MUTATION_VIOLATION" => ControlSignal::NonMutationViolation,
+        "PATCH_MUTATION_VERIFIED" => ControlSignal::PatchMutationVerified,
+        "PATCH_MUTATION_CHECK" => ControlSignal::PatchMutationCheck,
+        "PATCH_PHASE_FORCED" => ControlSignal::PatchPhaseForced,
+        "PATCH_PAYLOAD_REJECTED" => ControlSignal::PatchPayloadRejected,
+        "PATCH_COMMENT_ONLY_NOOP" => ControlSignal::PatchCommentOnlyNoop,
+        _ => return None,
+    };
+    Some(signal)
+}
+
+fn parse_runtime_control_signal(tag: &str) -> Option<ControlSignal> {
+    let signal = match tag {
+        "EPISTEMIC_ESCALATION_FAILED" => ControlSignal::EpistemicEscalationFailed,
+        "DIGEST_ESCALATION" => ControlSignal::DigestEscalation,
+        "CURRENT_FILE_STATE" => ControlSignal::CurrentFileState,
+        "COMPILE_FAIL_BUDGET_EXHAUSTED" => ControlSignal::CompileFailBudgetExhausted,
+        "COMPILE_FAIL_DETAIL" => ControlSignal::CompileFailDetail,
+        "COMPILE_FAIL_ACTION" => ControlSignal::CompileFailAction,
+        "COMPILER_FAULT" => ControlSignal::CompilerFault,
+        "COMPILER_FAULT_RETRY" => ControlSignal::CompilerFaultRetry,
+        "COMPILER_FAULT_BUDGET_EXHAUSTED" => ControlSignal::CompilerFaultBudgetExhausted,
+        "CODER" => ControlSignal::Coder,
+        "WRITE_REWRITE_REQUIRED" => ControlSignal::WriteRewriteRequired,
+        "WRITE_REJECTED_TERMINAL" => ControlSignal::WriteRejectedTerminal,
+        "WRITE_REJECTED_EXISTING" => ControlSignal::WriteRejectedExisting,
+        "WRITE_FILE_TARGET" => ControlSignal::WriteFileTarget,
+        "WRITE_FILE_CONTENT" => ControlSignal::WriteFileContent,
+        "WRITE_CONFORMANCE_TERMINAL" => ControlSignal::WriteConformanceTerminal,
+        "TRACEBACK_SOURCE" => ControlSignal::TracebackSource,
+        "END_TRACEBACK_SOURCE" => ControlSignal::EndTracebackSource,
+        "TIMEOUT" => ControlSignal::Timeout,
+        "SNAPSHOT_BLOCKED" => ControlSignal::SnapshotBlocked,
+        "REFUSAL_HALT_EMITTED" => ControlSignal::RefusalHaltEmitted,
+        "PROMPT" => ControlSignal::Prompt,
+        "MIRROR_DELEGATION_REQUESTED" => ControlSignal::MirrorDelegationRequested,
+        "MIRROR_DELEGATION_CONSUMED" => ControlSignal::MirrorDelegationConsumed,
+        "MIRROR" => ControlSignal::Mirror,
+        "MESH_ROUTING" => ControlSignal::MeshRouting,
+        "LOGIC" => ControlSignal::Logic,
+        "LOCAL_EXEC" => ControlSignal::LocalExec,
+        "INHERITED_EVIDENCE_BODY_CAPPED" => ControlSignal::InheritedEvidenceBodyCapped,
+        "INHERITED_EVIDENCE_BODY_OMITTED" => ControlSignal::InheritedEvidenceBodyOmitted,
+        "HYPOTHESIS_FLOOR_RESTORED" => ControlSignal::HypothesisFloorRestored,
+        "HIGH_FITNESS_PATTERN" => ControlSignal::HighFitnessPattern,
+        "EVIDENCE" => ControlSignal::Evidence,
+        "ERROR" => ControlSignal::Error,
+        "E0425" => ControlSignal::CompilerErrorCode,
+        "DIRECTIVE" => ControlSignal::Directive,
+        "DEADLOCK_PIVOT" => ControlSignal::DeadlockPivot,
+        "CONDUCTOR" => ControlSignal::Conductor,
+        "CACHE_HIT" => ControlSignal::CacheHit,
+        "VERIFIED_SUCCESS_LESSON" => ControlSignal::VerifiedSuccessLesson,
+        "REFLECTION_LESSON" => ControlSignal::ReflectionLesson,
+        "TOOL_CALL_EXTRACT_ERR" => ControlSignal::ToolCallExtractErr,
+        "SUBGOAL_COMPLETE" => ControlSignal::SubgoalComplete,
+        "SUBGOAL_BUDGET_EXHAUSTED" => ControlSignal::SubgoalBudgetExhausted,
+        "SEQUENTIAL_HASH_CHAIN" => ControlSignal::SequentialHashChain,
+        "HASH_CHAIN" => ControlSignal::HashChain,
+        "SEARCH_OK" => ControlSignal::SearchOk,
+        "SCRAPE_URL" => ControlSignal::ScrapeUrl,
+        "SCRAPE_OK" => ControlSignal::ScrapeOk,
+        "SCOPE" => ControlSignal::Scope,
+        "SCHEDULER" => ControlSignal::Scheduler,
+        "READ_FILE_TARGET" => ControlSignal::ReadFileTarget,
+        "READ_FILE" => ControlSignal::ReadFile,
+        "READ_CHUNK_EOF" => ControlSignal::ReadChunkEof,
+        "PARSE_LOOP" => ControlSignal::ParseLoop,
+        "OBJECTIVE" => ControlSignal::Objective,
+        "NEGATIVE_CONSTRAINT" => ControlSignal::NegativeConstraint,
+        "LOCKED_FUNCTION_SOURCE" => ControlSignal::LockedFunctionSource,
+        "HOST" => ControlSignal::Host,
+        "GROUNDING" => ControlSignal::Grounding,
+        "GRANULARITY" => ControlSignal::Granularity,
+        "GOVERNANCE" => ControlSignal::Governance,
+        "EXTRACT" => ControlSignal::Extract,
+        "EXECUTE_COMMAND" => ControlSignal::ExecuteCommand,
+        "EXAMPLE" => ControlSignal::Example,
+        "EVENT" => ControlSignal::Event,
+        "EVALUATION" => ControlSignal::Evaluation,
+        "EMPTY_CONTENT" => ControlSignal::EmptyContent,
+        "CODE_SHIFT_ALERT" => ControlSignal::CodeShiftAlert,
+        "CITATION_GUARD" => ControlSignal::CitationGuard,
+        "PATH" => ControlSignal::Path,
+        "ANTI-LOOP" => ControlSignal::AntiLoop,
+        _ => return None,
+    };
+    Some(signal)
+}
 fn sig(signal: ControlSignal, raw: &str) -> EvidenceEvent {
     EvidenceEvent::Signal { signal, raw: raw.to_string() }
 }

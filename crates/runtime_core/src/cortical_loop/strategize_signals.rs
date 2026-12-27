@@ -60,8 +60,8 @@ pub(super) fn read_loop_vetoed_since_edit(session: &EpistemicSession) -> bool {
 }
 
 /// Target of a forced re-read that has not happened yet.
-pub(super) fn stuck_forced_reread_target(session: &EpistemicSession) -> Option<String> {
-    let clean = strip_read_bodies_for_markers(&session.local_evidence);
+pub(crate) fn stuck_forced_reread_target_in_evidence(local_evidence: &str) -> Option<String> {
+    let clean = strip_read_bodies_for_markers(local_evidence);
     clean.rfind(crate::evidence_markers::tag::STUCK_FORCED_REREAD).and_then(|pos| {
         let line = clean[pos..].lines().next().unwrap_or("");
         let target = line
@@ -74,4 +74,9 @@ pub(super) fn stuck_forced_reread_target(session: &EpistemicSession) -> Option<S
             !crate::evidence_markers::has_read_ok_for_path(tail, t)
         })
     })
+}
+
+/// Target of a forced re-read that has not happened yet.
+pub(super) fn stuck_forced_reread_target(session: &EpistemicSession) -> Option<String> {
+    stuck_forced_reread_target_in_evidence(&session.local_evidence)
 }

@@ -178,28 +178,7 @@ fn acquire_daemon_lock() -> anyhow::Result<std::fs::File> {
     Ok(file)
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    dotenvy::dotenv().ok();
-    logger::init();
-
-    tracing::info!("==================================================");
-    tracing::info!(">> NEXUS SINGULARITY v4.0 — DAEMON ONLINE");
-    tracing::info!("==================================================");
-
-    // Must precede token creation and database initialization.
-    // Keep this handle alive until main exits.
-    let _daemon_lock = acquire_daemon_lock()?;
-    let _auth_key = auth::load_key_at_startup()?; // fail fast if NEXUS_AUTH_KEY missing/short
-
-    security::write_startup_token()?;
-    let api_key_str = std::env::var("GEMINI_API_KEY").unwrap_or_default().trim().to_string();
-    let api_key = SecretString::from(api_key_str.clone());
-    let req_client = reqwest::Client::new();
-
-    let (tx, _) = broadcast::channel::<String>(256);
-
-    let palace = Arc::new(MemoryPalace::new("nexus_daemon.db").await?);
+async fn recover_orphaned_plans_at_boot(palace: &MemoryPalace) {
     match palace.recover_or_abort_orphaned_plans().await {
         Ok(r) => {
             if !r.recoverable.is_empty() {
@@ -241,29 +220,27 @@ async fn main() -> anyhow::Result<()> {
     if let Err(e) = palace.prune_terminal_plan_runs(50).await {
         tracing::warn!("[BOOT] plan_runs prune failed: {}", e);
     }
+}
 
-    // 👇 The crucial fix: We clone the palace Arc so it can be shared!
-    let memory = Arc::new(MemoryCortex::new(palace.clone()));
-    let vmo_state = Arc::new(Mutex::new(VmoState::default()));
-    let cluster = Arc::new(ClusterMesh::new());
-    let dist = Arc::new(DistributedScheduler::new(cluster.clone()));
-    let orchestrator = Arc::new(Orchestrator::new());
-
-    let monitor = Arc::new(Mutex::new(nexus_ide_backend::system_monitor::SystemMonitor::new()));
-    let resonance = Arc::new(std::sync::atomic::AtomicU32::new(1000));
-
-    // Supervised workers share one shutdown channel. Each worker receives
-    // its own subscription so it can stop independently and be restarted.
-    let (shutdown_tx, shutdown_rx) = broadcast::channel::<()>(16);
-    let mut worker_tasks = tokio::task::JoinSet::new();
-
+#[allow(clippy::too_many_arguments)]
+fn spawn_daemon_workers(
+    worker_tasks: &mut tokio::task::JoinSet<()>,
+    shutdown_tx: &broadcast::Sender<()>,
+    palace: &Arc<MemoryPalace>,
+    tx: &broadcast::Sender<String>,
+    req_client: &reqwest::Client,
+    api_key_str: &str,
+    orchestrator: &Arc<Orchestrator>,
+    monitor: &Arc<Mutex<nexus_ide_backend::system_monitor::SystemMonitor>>,
+    resonance: &Arc<std::sync::atomic::AtomicU32>,
+) {
     let worker_shutdown = shutdown_tx.clone();
     let worker_palace = palace.clone();
     let worker_tx = tx.clone();
     let worker_client = req_client.clone();
-    let worker_api_key = api_key_str.clone();
+    let worker_api_key = api_key_str.to_string();
     let worker_orchestrator = orchestrator.clone();
-    spawn_supervised_worker(&mut worker_tasks, &shutdown_tx, "dream_cycle", move || {
+    spawn_supervised_worker(worker_tasks, shutdown_tx, "dream_cycle", move || {
         dream_cycle::run(
             worker_palace.clone(),
             worker_tx.clone(),
@@ -277,7 +254,7 @@ async fn main() -> anyhow::Result<()> {
     let worker_tx = tx.clone();
     let worker_monitor = monitor.clone();
     let self_healing_shutdown = shutdown_tx.clone();
-    spawn_supervised_worker(&mut worker_tasks, &shutdown_tx, "self_healing_engine", move || {
+    spawn_supervised_worker(worker_tasks, shutdown_tx, "self_healing_engine", move || {
         self_healing_engine::run(
             worker_tx.clone(),
             worker_monitor.clone(),
@@ -289,7 +266,7 @@ async fn main() -> anyhow::Result<()> {
     let worker_monitor = monitor.clone();
     let worker_resonance = resonance.clone();
     let telemetry_shutdown = shutdown_tx.clone();
-    spawn_supervised_worker(&mut worker_tasks, &shutdown_tx, "telemetry_bridge", move || {
+    spawn_supervised_worker(worker_tasks, shutdown_tx, "telemetry_bridge", move || {
         telemetry_bridge::run(
             worker_tx.clone(),
             worker_monitor.clone(),
@@ -299,103 +276,92 @@ async fn main() -> anyhow::Result<()> {
     });
 
     let thermal_shutdown = shutdown_tx.clone();
-    spawn_supervised_worker(&mut worker_tasks, &shutdown_tx, "thermal_governor", move || {
+    spawn_supervised_worker(worker_tasks, shutdown_tx, "thermal_governor", move || {
         thermal_governor::run(thermal_shutdown.subscribe())
     });
 
     let heartbeat_tx = tx.clone();
     let heartbeat_shutdown = shutdown_tx.clone();
-    spawn_supervised_worker(&mut worker_tasks, &shutdown_tx, "heartbeat", move || {
+    spawn_supervised_worker(worker_tasks, shutdown_tx, "heartbeat", move || {
         heartbeat::run(heartbeat_tx.clone(), heartbeat_shutdown.subscribe())
     });
+}
 
-    let state = Arc::new(server::AppState {
-        client: req_client,
-        monitor,
-        orchestrator,
-        memory,
-        api_key,
-        tx,
-        workspace_root: PathBuf::from("."),
-        vmo_state,
-        cluster,
-        dist,
-        mcp: Arc::new(McpServer::new()),
-    });
-
-    // 🌟 Boot WASM Sidecars 🌟
-    let sidecars_dir = PathBuf::from("sidecars");
-    let mut sidecar_tasks = tokio::task::JoinSet::new();
-    let mut sidecar_host_handle = None;
-    if let Ok(entries) = std::fs::read_dir(&sidecars_dir) {
-        if let Ok(sidecar_host) = nexus_runtime_core::sidecar_host::SidecarHost::new(true) {
-            let sidecar_host = Arc::new(sidecar_host);
-            sidecar_host_handle = Some(sidecar_host.clone());
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|s| s.to_str()) == Some("wasm") {
-                    tracing::info!(">> [SIDECAR] Loading external cognitive module: {:?}", path);
-                    let host = sidecar_host.clone();
-                    sidecar_tasks.spawn_blocking(move || {
-                        if let Err(e) = host.load_and_run(&path) {
-                            let err_str = e.to_string();
-                            if err_str.contains("_start")
-                                || err_str.contains("failed to find function export")
-                            {
-                                tracing::debug!(
-                                    "[SIDECAR] Loaded library module {:?} (no _start export)",
-                                    path
-                                );
-                            } else {
-                                tracing::error!("[SIDECAR] Failed to execute {:?}: {}", path, e);
-                            }
-                        }
-                    });
+fn spawn_wasm_sidecars(
+    sidecars_dir: &std::path::Path,
+    sidecar_tasks: &mut tokio::task::JoinSet<()>,
+) -> Option<Arc<nexus_runtime_core::sidecar_host::SidecarHost>> {
+    let entries = std::fs::read_dir(sidecars_dir).ok()?;
+    let sidecar_host = nexus_runtime_core::sidecar_host::SidecarHost::new(true).ok()?;
+    let sidecar_host = Arc::new(sidecar_host);
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) == Some("wasm") {
+            tracing::info!(">> [SIDECAR] Loading external cognitive module: {:?}", path);
+            let host = sidecar_host.clone();
+            sidecar_tasks.spawn_blocking(move || {
+                if let Err(e) = host.load_and_run(&path) {
+                    let err_str = e.to_string();
+                    if err_str.contains("_start")
+                        || err_str.contains("failed to find function export")
+                    {
+                        tracing::debug!(
+                            "[SIDECAR] Loaded library module {:?} (no _start export)",
+                            path
+                        );
+                    } else {
+                        tracing::error!("[SIDECAR] Failed to execute {:?}: {}", path, e);
+                    }
                 }
-            }
+            });
         }
     }
+    Some(sidecar_host)
+}
 
-    {
-        let palace = palace.clone();
-        let shutdown_tx = shutdown_tx.clone();
-        let sig_sidecar = sidecar_host_handle.clone();
-        let sig_handle = tokio::spawn(async move {
-            use tokio::signal::unix::{signal, SignalKind};
-            let (Ok(mut term), Ok(mut int)) =
-                (signal(SignalKind::terminate()), signal(SignalKind::interrupt()))
-            else {
-                return;
-            };
-            tokio::select! {
-                _ = term.recv() => tracing::info!("[SHUTDOWN] Received SIGTERM"),
-                _ = int.recv() => tracing::info!("[SHUTDOWN] Received SIGINT"),
-            }
-            if let Some(host) = &sig_sidecar {
-                host.request_shutdown();
-            }
-            let _ = shutdown_tx.send(());
-            tracing::info!("[SHUTDOWN] Graceful server shutdown requested.");
-            match palace.abort_plans_owned_by(std::process::id() as i64).await {
-                Ok(n) => tracing::warn!("[SHUTDOWN] Aborted {} in-flight plan(s).", n),
-                Err(e) => tracing::error!("[SHUTDOWN] Abort failed: {}", e),
-            }
-        });
+fn spawn_shutdown_signal_handler(
+    palace: Arc<MemoryPalace>,
+    shutdown_tx: broadcast::Sender<()>,
+    sig_sidecar: Option<Arc<nexus_runtime_core::sidecar_host::SidecarHost>>,
+) {
+    let sig_handle = tokio::spawn(async move {
+        use tokio::signal::unix::{signal, SignalKind};
+        let (Ok(mut term), Ok(mut int)) =
+            (signal(SignalKind::terminate()), signal(SignalKind::interrupt()))
+        else {
+            return;
+        };
+        tokio::select! {
+            _ = term.recv() => tracing::info!("[SHUTDOWN] Received SIGTERM"),
+            _ = int.recv() => tracing::info!("[SHUTDOWN] Received SIGINT"),
+        }
+        if let Some(host) = &sig_sidecar {
+            host.request_shutdown();
+        }
+        let _ = shutdown_tx.send(());
+        tracing::info!("[SHUTDOWN] Graceful server shutdown requested.");
+        match palace.abort_plans_owned_by(std::process::id() as i64).await {
+            Ok(n) => tracing::warn!("[SHUTDOWN] Aborted {} in-flight plan(s).", n),
+            Err(e) => tracing::error!("[SHUTDOWN] Abort failed: {}", e),
+        }
+    });
 
-        tokio::spawn(async move {
-            if let Err(e) = sig_handle.await {
-                if e.is_panic() {
-                    tracing::error!("[SHUTDOWN] FATAL: Signal handler task panicked: {}", e);
-                }
+    tokio::spawn(async move {
+        if let Err(e) = sig_handle.await {
+            if e.is_panic() {
+                tracing::error!("[SHUTDOWN] FATAL: Signal handler task panicked: {}", e);
             }
-        });
-    }
+        }
+    });
+}
 
-    tracing::info!(">> Core Subsystems online. Starting API gateway...");
-    server::start_server(state, shutdown_rx).await;
-
-    // Also signal workers if the server returns because of an internal error.
-    if let Some(host) = &sidecar_host_handle {
+async fn shutdown_workers_and_sidecars(
+    sidecar_host_handle: Option<&Arc<nexus_runtime_core::sidecar_host::SidecarHost>>,
+    shutdown_tx: &broadcast::Sender<()>,
+    mut worker_tasks: tokio::task::JoinSet<()>,
+    mut sidecar_tasks: tokio::task::JoinSet<()>,
+) {
+    if let Some(host) = sidecar_host_handle {
         host.request_shutdown();
     }
     let _ = shutdown_tx.send(());
@@ -417,6 +383,82 @@ async fn main() -> anyhow::Result<()> {
         tracing::warn!("[SHUTDOWN] Sidecar drain timed out; continuing");
     }
     tracing::info!("[SHUTDOWN] All supervised workers have terminated.");
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    dotenvy::dotenv().ok();
+    logger::init();
+
+    tracing::info!("==================================================");
+    tracing::info!(">> NEXUS SINGULARITY v4.0 — DAEMON ONLINE");
+    tracing::info!("==================================================");
+
+    // Must precede token creation and database initialization.
+    // Keep this handle alive until main exits.
+    let _daemon_lock = acquire_daemon_lock()?;
+    let _auth_key = auth::load_key_at_startup()?; // fail fast if NEXUS_AUTH_KEY missing/short
+
+    security::write_startup_token()?;
+    let api_key_str = std::env::var("GEMINI_API_KEY").unwrap_or_default().trim().to_string();
+    let api_key = SecretString::from(api_key_str.clone());
+    let req_client = reqwest::Client::new();
+    let (tx, _) = broadcast::channel::<String>(256);
+
+    let palace = Arc::new(MemoryPalace::new("nexus_daemon.db").await?);
+    recover_orphaned_plans_at_boot(&palace).await;
+
+    let memory = Arc::new(MemoryCortex::new(palace.clone()));
+    let vmo_state = Arc::new(Mutex::new(VmoState::default()));
+    let cluster = Arc::new(ClusterMesh::new());
+    let dist = Arc::new(DistributedScheduler::new(cluster.clone()));
+    let orchestrator = Arc::new(Orchestrator::new());
+    let monitor = Arc::new(Mutex::new(nexus_ide_backend::system_monitor::SystemMonitor::new()));
+    let resonance = Arc::new(std::sync::atomic::AtomicU32::new(1000));
+
+    let (shutdown_tx, shutdown_rx) = broadcast::channel::<()>(16);
+    let mut worker_tasks = tokio::task::JoinSet::new();
+    spawn_daemon_workers(
+        &mut worker_tasks,
+        &shutdown_tx,
+        &palace,
+        &tx,
+        &req_client,
+        &api_key_str,
+        &orchestrator,
+        &monitor,
+        &resonance,
+    );
+
+    let state = Arc::new(server::AppState {
+        client: req_client,
+        monitor,
+        orchestrator,
+        memory,
+        api_key,
+        tx,
+        workspace_root: PathBuf::from("."),
+        vmo_state,
+        cluster,
+        dist,
+        mcp: Arc::new(McpServer::new()),
+    });
+
+    let mut sidecar_tasks = tokio::task::JoinSet::new();
+    let sidecar_host_handle =
+        spawn_wasm_sidecars(std::path::Path::new("sidecars"), &mut sidecar_tasks);
+    spawn_shutdown_signal_handler(palace, shutdown_tx.clone(), sidecar_host_handle.clone());
+
+    tracing::info!(">> Core Subsystems online. Starting API gateway...");
+    server::start_server(state, shutdown_rx).await;
+
+    shutdown_workers_and_sidecars(
+        sidecar_host_handle.as_ref(),
+        &shutdown_tx,
+        worker_tasks,
+        sidecar_tasks,
+    )
+    .await;
 
     Ok(())
 }

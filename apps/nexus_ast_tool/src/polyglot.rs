@@ -701,6 +701,171 @@ impl PolyglotScanner {
         Self::parse_security_with_callgraph(path, source, &tree, rule, None)
     }
 
+    fn is_inline_suppressed(source_lines: &[&str], sink_start: usize, rule_id: &str) -> bool {
+        if sink_start >= source_lines.len() {
+            return false;
+        }
+        let check_start = sink_start.saturating_sub(1);
+        source_lines[check_start..=sink_start].iter().any(|line| {
+            let Some(pos) = line.find("nexus-ignore").or_else(|| line.find("nosemgrep")) else {
+                return false;
+            };
+            let rest = &line[pos..];
+            let has_word_all = rest
+                .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+                .any(|tok| tok == "all");
+            rest.contains(rule_id) || has_word_all
+        })
+    }
+
+    fn is_false_positive_sink(
+        lang: SupportedLanguage,
+        rule_id: &str,
+        node: tree_sitter::Node<'_>,
+        source: &str,
+        source_lines: &[&str],
+        sink_start: usize,
+        sink_end: usize,
+    ) -> bool {
+        if rule_id == "ZIG_COMMAND_INJECTION" && lang == SupportedLanguage::Zig {
+            let scope_text = find_enclosing_function(node)
+                .and_then(|f| f.utf8_text(source.as_bytes()).ok())
+                .unwrap_or("");
+            let check_slice;
+            let text_to_check = if scope_text.is_empty() {
+                let s = sink_start.saturating_sub(4);
+                let e = sink_end.min(source_lines.len().saturating_sub(1));
+                check_slice = source_lines[s..=e].join("\n");
+                check_slice.as_str()
+            } else {
+                scope_text
+            };
+            let has_shell = text_to_check.contains("\"sh\"")
+                || text_to_check.contains("\"bash\"")
+                || text_to_check.contains("\"cmd\"")
+                || text_to_check.contains("/bin/sh")
+                || text_to_check.contains("/bin/bash")
+                || text_to_check.contains("powershell");
+            if !has_shell {
+                return true;
+            }
+        }
+        if rule_id == "COMMAND_INJECTION"
+            && matches!(lang, SupportedLanguage::JavaScript | SupportedLanguage::TypeScript)
+        {
+            let mut call_opt = Some(node);
+            while let Some(n) = call_opt {
+                if n.kind() == "call_expression" {
+                    break;
+                }
+                call_opt = n.parent();
+            }
+            if let Some(call_node) = call_opt {
+                if let Some(func_node) = call_node.child_by_field_name("function") {
+                    if func_node.kind() == "member_expression" {
+                        let prop_name = func_node
+                            .child_by_field_name("property")
+                            .and_then(|p| p.utf8_text(source.as_bytes()).ok());
+                        if prop_name == Some("exec") {
+                            if let Some(obj) = func_node.child_by_field_name("object") {
+                                let obj_text =
+                                    obj.utf8_text(source.as_bytes()).unwrap_or("").trim();
+                                if obj.kind() == "regex"
+                                    || obj_text.starts_with('/')
+                                    || obj_text.starts_with("new RegExp")
+                                {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if rule_id == "PYTHON_INSECURE_DESERIALIZATION" {
+            if let Some(call_node) = node.parent() {
+                if let Some(func_node) = call_node.child_by_field_name("function") {
+                    if func_node.kind() == "identifier" {
+                        let has_unsafe_import = source.contains("pickle")
+                            || source.contains("cPickle")
+                            || source.contains("marshal");
+                        if !has_unsafe_import {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn trace_sink_taint(
+        path: &Path,
+        source: &str,
+        root: tree_sitter::Node<'_>,
+        node: tree_sitter::Node<'_>,
+        lang: SupportedLanguage,
+        rule_id: &str,
+        sink_start: usize,
+        call_graph: Option<&CallGraphIndex>,
+    ) -> Option<(Vec<String>, Vec<TaintLocation>)> {
+        if !matches!(
+            rule_id,
+            "SQL_INJECTION"
+                | "GO_SQL_INJECTION"
+                | "RUST_SQL_INJECTION"
+                | "COMMAND_INJECTION"
+                | "GO_COMMAND_INJECTION"
+                | "PHP_COMMAND_INJECTION"
+                | "RUST_COMMAND_INJECTION"
+                | "C_COMMAND_INJECTION"
+                | "CPP_COMMAND_INJECTION"
+                | "ZIG_COMMAND_INJECTION"
+                | "JS_XSS"
+                | "PYTHON_INSECURE_DESERIALIZATION"
+                | "PYTHON_SSTI"
+        ) {
+            return Some((Vec::new(), Vec::new()));
+        }
+
+        let mut taint_locations = Vec::new();
+        let func_node = find_enclosing_function(node);
+        let mut analyzer = TaintAnalyzer::new(source, lang);
+        if let Some(func) = func_node {
+            let (has_callers, caller_seeds) =
+                match (call_graph, enclosing_function_name(func, source)) {
+                    (Some(cg), Some(ref fname)) => cg.seeds_for(fname),
+                    _ => (false, Vec::new()),
+                };
+            let simple_seeds: Vec<(usize, TaintSource, Vec<String>)> =
+                caller_seeds.iter().map(|s| (s.param_index, s.source, s.trace.clone())).collect();
+            analyzer.analyze_function_with_callers(func, &simple_seeds, has_callers, sink_start);
+            for seed in caller_seeds {
+                if !taint_locations.contains(&seed.caller_step) {
+                    taint_locations.push(seed.caller_step);
+                }
+            }
+        } else {
+            analyzer.analyze_top_level_until(root, sink_start);
+        }
+        let taint_report = analyzer.check_expression(node);
+        if !taint_report.tainted {
+            return None;
+        }
+        let taint_path = taint_report.path;
+        if taint_locations.is_empty() && !taint_path.is_empty() {
+            let source_line =
+                func_node.map(|f| f.start_position().row + 1).unwrap_or(sink_start + 1);
+            taint_locations.push(TaintLocation {
+                path: path.to_path_buf(),
+                line: source_line,
+                message: format!("Taint origin: {}", taint_path.join(" -> ")),
+            });
+        }
+        Some((taint_path, taint_locations))
+    }
+
     fn parse_security_with_callgraph(
         path: &Path,
         source: &str,
@@ -711,199 +876,58 @@ impl PolyglotScanner {
         let SinkQuery { lang, query, rule_id, severity } = rule;
         let mut cursor = QueryCursor::new();
         let matches = cursor.matches(query, tree.root_node(), source.as_bytes());
-
         let mut results = Vec::new();
         let source_lines: Vec<&str> = source.lines().collect();
 
         for m in matches {
             for capture in m.captures {
-                let capture_name = query.capture_names()[capture.index as usize];
-                if !capture_name.starts_with("danger") {
+                if !query.capture_names()[capture.index as usize].starts_with("danger") {
                     continue;
                 }
-
                 let range = capture.node.range();
-                let sink_start = range.start_point.row;
-                let sink_end = range.end_point.row;
-
+                let (sink_start, sink_end) = (range.start_point.row, range.end_point.row);
                 let func_start = find_enclosing_function(capture.node)
                     .map(|f| f.start_position().row)
                     .unwrap_or(0);
                 let context_start = sink_start.saturating_sub(14).max(func_start);
                 let context_end = (sink_end + 2).min(source_lines.len().saturating_sub(1));
-
                 let snippet = if sink_start < source_lines.len() {
                     source_lines[context_start..=context_end].join("\n")
                 } else {
                     String::new()
                 };
-
                 let patch_snippet = if sink_end < source_lines.len() {
                     source_lines[sink_start..=sink_end].join("\n")
                 } else {
                     String::new()
                 };
-
                 let sink_text = capture.node.utf8_text(source.as_bytes()).unwrap_or("").to_string();
 
-                // Check for inline suppression comment on the sink line or preceding line
-                let is_suppressed = if sink_start < source_lines.len() {
-                    let check_start = sink_start.saturating_sub(1);
-                    source_lines[check_start..=sink_start].iter().any(|line| {
-                        let Some(pos) =
-                            line.find("nexus-ignore").or_else(|| line.find("nosemgrep"))
-                        else {
-                            return false;
-                        };
-                        let rest = &line[pos..];
-                        let has_word_all = rest
-                            .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
-                            .any(|tok| tok == "all");
-                        rest.contains(rule_id) || has_word_all
-                    })
-                } else {
-                    false
-                };
-
-                if is_suppressed {
+                if Self::is_inline_suppressed(&source_lines, sink_start, rule_id)
+                    || Self::is_false_positive_sink(
+                        lang,
+                        rule_id,
+                        capture.node,
+                        source,
+                        &source_lines,
+                        sink_start,
+                        sink_end,
+                    )
+                {
                     continue;
                 }
-
-                // Avoid false positives on Zig std.process.Child.init when no shell is invoked
-                if rule_id == "ZIG_COMMAND_INJECTION" && lang == SupportedLanguage::Zig {
-                    let scope_text = find_enclosing_function(capture.node)
-                        .and_then(|f| f.utf8_text(source.as_bytes()).ok())
-                        .unwrap_or("");
-                    let check_slice;
-                    let text_to_check = if scope_text.is_empty() {
-                        let s = sink_start.saturating_sub(4);
-                        let e = sink_end.min(source_lines.len().saturating_sub(1));
-                        check_slice = source_lines[s..=e].join("\n");
-                        check_slice.as_str()
-                    } else {
-                        scope_text
-                    };
-                    let has_shell = text_to_check.contains("\"sh\"")
-                        || text_to_check.contains("\"bash\"")
-                        || text_to_check.contains("\"cmd\"")
-                        || text_to_check.contains("/bin/sh")
-                        || text_to_check.contains("/bin/bash")
-                        || text_to_check.contains("powershell");
-                    if !has_shell {
-                        continue;
-                    }
-                }
-
-                // Avoid false positives on JS/TS RegExp.prototype.exec()
-                if rule_id == "COMMAND_INJECTION"
-                    && matches!(lang, SupportedLanguage::JavaScript | SupportedLanguage::TypeScript)
-                {
-                    let mut call_opt = Some(capture.node);
-                    while let Some(n) = call_opt {
-                        if n.kind() == "call_expression" {
-                            break;
-                        }
-                        call_opt = n.parent();
-                    }
-                    if let Some(call_node) = call_opt {
-                        if let Some(func_node) = call_node.child_by_field_name("function") {
-                            if func_node.kind() == "member_expression" {
-                                let prop_name = func_node
-                                    .child_by_field_name("property")
-                                    .and_then(|p| p.utf8_text(source.as_bytes()).ok());
-                                if prop_name == Some("exec") {
-                                    if let Some(obj) = func_node.child_by_field_name("object") {
-                                        let obj_text =
-                                            obj.utf8_text(source.as_bytes()).unwrap_or("").trim();
-                                        if obj.kind() == "regex"
-                                            || obj_text.starts_with('/')
-                                            || obj_text.starts_with("new RegExp")
-                                        {
-                                            continue;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Avoid false positives on bare json.loads() when matching `from pickle import loads`
-                if rule_id == "PYTHON_INSECURE_DESERIALIZATION" {
-                    if let Some(call_node) = capture.node.parent() {
-                        if let Some(func_node) = call_node.child_by_field_name("function") {
-                            if func_node.kind() == "identifier" {
-                                let has_unsafe_import = source.contains("pickle")
-                                    || source.contains("cPickle")
-                                    || source.contains("marshal");
-                                if !has_unsafe_import {
-                                    continue;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                let mut taint_path = Vec::new();
-                let mut taint_locations = Vec::new();
-
-                if matches!(
+                let Some((taint_path, taint_locations)) = Self::trace_sink_taint(
+                    path,
+                    source,
+                    tree.root_node(),
+                    capture.node,
+                    lang,
                     rule_id,
-                    "SQL_INJECTION"
-                        | "GO_SQL_INJECTION"
-                        | "RUST_SQL_INJECTION"
-                        | "COMMAND_INJECTION"
-                        | "GO_COMMAND_INJECTION"
-                        | "PHP_COMMAND_INJECTION"
-                        | "RUST_COMMAND_INJECTION"
-                        | "C_COMMAND_INJECTION"
-                        | "CPP_COMMAND_INJECTION"
-                        | "ZIG_COMMAND_INJECTION"
-                        | "JS_XSS"
-                        | "PYTHON_INSECURE_DESERIALIZATION"
-                        | "PYTHON_SSTI"
-                ) {
-                    let func_node = find_enclosing_function(capture.node);
-                    let mut analyzer = TaintAnalyzer::new(source, lang);
-                    if let Some(func) = func_node {
-                        let (has_callers, caller_seeds) =
-                            match (call_graph, enclosing_function_name(func, source)) {
-                                (Some(cg), Some(ref fname)) => cg.seeds_for(fname),
-                                _ => (false, Vec::new()),
-                            };
-                        let simple_seeds: Vec<(usize, TaintSource, Vec<String>)> = caller_seeds
-                            .iter()
-                            .map(|s| (s.param_index, s.source, s.trace.clone()))
-                            .collect();
-                        analyzer.analyze_function_with_callers(
-                            func,
-                            &simple_seeds,
-                            has_callers,
-                            sink_start,
-                        );
-                        for seed in caller_seeds {
-                            if !taint_locations.contains(&seed.caller_step) {
-                                taint_locations.push(seed.caller_step);
-                            }
-                        }
-                    } else {
-                        analyzer.analyze_top_level_until(tree.root_node(), sink_start);
-                    }
-                    let taint_report = analyzer.check_expression(capture.node);
-                    if !taint_report.tainted {
-                        continue;
-                    }
-                    taint_path = taint_report.path;
-                    if taint_locations.is_empty() && !taint_path.is_empty() {
-                        let source_line =
-                            func_node.map(|f| f.start_position().row + 1).unwrap_or(sink_start + 1);
-                        taint_locations.push(TaintLocation {
-                            path: path.to_path_buf(),
-                            line: source_line,
-                            message: format!("Taint origin: {}", taint_path.join(" -> ")),
-                        });
-                    }
-                }
+                    sink_start,
+                    call_graph,
+                ) else {
+                    continue;
+                };
 
                 results.push(SecurityFinding {
                     language: lang,
@@ -1098,201 +1122,207 @@ impl PolyglotScanner {
             return Err("BROKEN SQL PLACEHOLDER: '?' or '$1' must not be inside SQL quotes like LIKE '%?%' — write LIKE ? and pass '%' + val + '%' as parameter".into());
         }
         match lang {
-            SupportedLanguage::PHP => {
-                if patch.contains("->get_result()")
-                    && !patch.contains("->prepare(")
-                    && !patch.contains("->bind_param(")
-                {
-                    return Err("INCOMPLETE PATCH REJECTED: get_result() without preceding prepare()/bind_param()".into());
-                }
-                let has_var_prepare =
-                    patch.contains("->prepare($") || patch.contains("mysqli_prepare($con, $");
-                if has_var_prepare && !patch.contains('?') {
-                    return Err("SECURITY THEATER REJECTED: prepare() called with raw variable without parameterized template".into());
-                }
-
-                if patch.contains("->prepare(") || patch.contains("mysqli_prepare(") {
-                    let placeholder_count = patch.matches('?').count();
-                    if placeholder_count == 0
-                        && (patch.contains("WHERE")
-                            || patch.contains("where")
-                            || patch.contains("VALUES")
-                            || patch.contains("values")
-                            || patch.contains("SET")
-                            || patch.contains("set"))
-                    {
-                        return Err("MISSING PLACEHOLDERS: SQL query inside prepare() contains 0 '?' parameter markers".into());
-                    }
-
-                    if placeholder_count > 0 && !patch.contains("bind_param") {
-                        return Err(format!(
-                            "UNBOUND PLACEHOLDERS: Query contains {} '?' placeholder(s) but bind_param was omitted",
-                            placeholder_count
-                        ));
-                    }
-                    Self::validate_php_bind_param_args(patch)?;
-
-                    let mut start_idx = 0;
-                    while let Some(pos) = patch[start_idx..].find('$') {
-                        let abs_pos = start_idx + pos;
-                        let var_part = &patch[abs_pos..];
-                        let end_pos = var_part
-                            .find(|c: char| !c.is_alphanumeric() && c != '_')
-                            .unwrap_or(var_part.len());
-                        let var_name = &var_part[..end_pos];
-                        start_idx = abs_pos + var_name.len().max(1);
-
-                        if var_name == "$con"
-                            || var_name == "$stmt"
-                            || var_name == "$result"
-                            || var_name == "$row"
-                            || var_name == "$q"
-                            || var_name == "$msg"
-                            || var_name == "$search_term"
-                            || var_name.starts_with("$_")
-                        {
-                            continue;
-                        }
-
-                        let assigned_in_patch = patch.contains(&format!("{} =", var_name))
-                            || patch.contains(&format!("{}=", var_name));
-                        if !source.contains(var_name) && !assigned_in_patch {
-                            return Err(format!(
-                                "HALLUCINATED SYMBOL REJECTED: Variable '{}' does not exist in the source file",
-                                var_name
-                            ));
-                        }
-                    }
-                }
-            }
-            SupportedLanguage::Python => {
-                if patch.contains("execute(f\"")
-                    || patch.contains("execute(f'")
-                    || patch.contains("text(f\"")
-                    || patch.contains("text(f'")
-                    || ((patch.contains("execute(\"\"\"") || patch.contains("text(\"\"\""))
-                        && patch.contains('{'))
-                {
-                    return Err("UNSAFE PYTHON SQL: query uses f-string interpolation instead of bound parameters".into());
-                }
-                if (patch.contains("execute(") || patch.contains("text("))
-                    && (patch.contains(" % ") || patch.contains(".format("))
-                {
-                    return Err("UNSAFE PYTHON SQL: query uses string formatting instead of bound parameters".into());
-                }
-            }
+            SupportedLanguage::PHP => Self::verify_php_sqli_patch(source, patch),
+            SupportedLanguage::Python => Self::verify_python_sqli_patch(patch),
             SupportedLanguage::JavaScript | SupportedLanguage::TypeScript => {
-                fn has_interpolated_sql_template(patch: &str, call: &str) -> bool {
-                    let mut idx = 0;
-                    while let Some(rel) = patch[idx..].find(call) {
-                        let after_call = idx + rel + call.len();
-                        let ws = patch[after_call..].len() - patch[after_call..].trim_start().len();
-                        let arg_start = after_call + ws;
-                        if patch[arg_start..].starts_with('`') {
-                            let bytes = patch.as_bytes();
-                            let mut j = arg_start + 1;
-                            while j < bytes.len() {
-                                if bytes[j] == b'\\' {
-                                    j += 2;
-                                    continue;
-                                }
-                                if bytes[j] == b'`' {
-                                    break;
-                                }
-                                if bytes[j] == b'$' && j + 1 < bytes.len() && bytes[j + 1] == b'{' {
-                                    return true;
-                                }
-                                j += 1;
-                            }
-                        }
-                        idx = after_call;
-                    }
-                    false
+                Self::verify_js_sqli_patch(source, patch)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn verify_php_sqli_patch(source: &str, patch: &str) -> Result<(), String> {
+        if patch.contains("->get_result()")
+            && !patch.contains("->prepare(")
+            && !patch.contains("->bind_param(")
+        {
+            return Err("INCOMPLETE PATCH REJECTED: get_result() without preceding prepare()/bind_param()".into());
+        }
+        let has_var_prepare =
+            patch.contains("->prepare($") || patch.contains("mysqli_prepare($con, $");
+        if has_var_prepare && !patch.contains('?') {
+            return Err("SECURITY THEATER REJECTED: prepare() called with raw variable without parameterized template".into());
+        }
+
+        if patch.contains("->prepare(") || patch.contains("mysqli_prepare(") {
+            let placeholder_count = patch.matches('?').count();
+            if placeholder_count == 0
+                && (patch.contains("WHERE")
+                    || patch.contains("where")
+                    || patch.contains("VALUES")
+                    || patch.contains("values")
+                    || patch.contains("SET")
+                    || patch.contains("set"))
+            {
+                return Err("MISSING PLACEHOLDERS: SQL query inside prepare() contains 0 '?' parameter markers".into());
+            }
+            if placeholder_count > 0 && !patch.contains("bind_param") {
+                return Err(format!(
+                    "UNBOUND PLACEHOLDERS: Query contains {} '?' placeholder(s) but bind_param was omitted",
+                    placeholder_count
+                ));
+            }
+            Self::validate_php_bind_param_args(patch)?;
+
+            let mut start_idx = 0;
+            while let Some(pos) = patch[start_idx..].find('$') {
+                let abs_pos = start_idx + pos;
+                let var_part = &patch[abs_pos..];
+                let end_pos = var_part
+                    .find(|c: char| !c.is_alphanumeric() && c != '_')
+                    .unwrap_or(var_part.len());
+                let var_name = &var_part[..end_pos];
+                start_idx = abs_pos + var_name.len().max(1);
+
+                if matches!(
+                    var_name,
+                    "$con" | "$stmt" | "$result" | "$row" | "$q" | "$msg" | "$search_term"
+                ) || var_name.starts_with("$_")
+                {
+                    continue;
                 }
-                if has_interpolated_sql_template(patch, "query(")
-                    || has_interpolated_sql_template(patch, "execute(")
+
+                let assigned_in_patch = patch.contains(&format!("{} =", var_name))
+                    || patch.contains(&format!("{}=", var_name));
+                if !source.contains(var_name) && !assigned_in_patch {
+                    return Err(format!(
+                        "HALLUCINATED SYMBOL REJECTED: Variable '{}' does not exist in the source file",
+                        var_name
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn verify_python_sqli_patch(patch: &str) -> Result<(), String> {
+        if patch.contains("execute(f\"")
+            || patch.contains("execute(f'")
+            || patch.contains("text(f\"")
+            || patch.contains("text(f'")
+            || ((patch.contains("execute(\"\"\"") || patch.contains("text(\"\"\""))
+                && patch.contains('{'))
+        {
+            return Err("UNSAFE PYTHON SQL: query uses f-string interpolation instead of bound parameters".into());
+        }
+        if (patch.contains("execute(") || patch.contains("text("))
+            && (patch.contains(" % ") || patch.contains(".format("))
+        {
+            return Err("UNSAFE PYTHON SQL: query uses string formatting instead of bound parameters".into());
+        }
+        Ok(())
+    }
+
+    fn has_interpolated_sql_template(patch: &str, call: &str) -> bool {
+        let mut idx = 0;
+        while let Some(rel) = patch[idx..].find(call) {
+            let after_call = idx + rel + call.len();
+            let ws = patch[after_call..].len() - patch[after_call..].trim_start().len();
+            let arg_start = after_call + ws;
+            if patch[arg_start..].starts_with('`') {
+                let bytes = patch.as_bytes();
+                let mut j = arg_start + 1;
+                while j < bytes.len() {
+                    if bytes[j] == b'\\' {
+                        j += 2;
+                        continue;
+                    }
+                    if bytes[j] == b'`' {
+                        break;
+                    }
+                    if bytes[j] == b'$' && j + 1 < bytes.len() && bytes[j + 1] == b'{' {
+                        return true;
+                    }
+                    j += 1;
+                }
+            }
+            idx = after_call;
+        }
+        false
+    }
+
+    fn verify_js_sqli_patch(source: &str, patch: &str) -> Result<(), String> {
+        if Self::has_interpolated_sql_template(patch, "query(")
+            || Self::has_interpolated_sql_template(patch, "execute(")
+        {
+            return Err(concat!(
+                "UNSAFE JS SQL: query uses template literal ",
+                "interpolation ${...} instead of bound params"
+            )
+            .into());
+        }
+        let seq_ctx = source.contains("sequelize") || patch.contains("sequelize");
+        for call in [".query(", ".execute("] {
+            for args in split_call_args_after(patch, call) {
+                if args.is_empty() {
+                    continue;
+                }
+                let sql_arg = args[0].trim();
+                if seq_ctx
+                    && call == ".query("
+                    && args.len() >= 2
+                    && args[1].trim_start().starts_with('[')
                 {
                     return Err(concat!(
-                        "UNSAFE JS SQL: query uses template literal ",
-                        "interpolation ${...} instead of bound params"
+                        "INVALID SEQUELIZE QUERY ARGS: ",
+                        "sequelize.query(sql, options) needs ",
+                        "{ replacements: [...] } as 2nd arg, ",
+                        "not a bare array [...]"
                     )
                     .into());
                 }
-                let seq_ctx = source.contains("sequelize") || patch.contains("sequelize");
-                for call in [".query(", ".execute("] {
-                    for args in split_call_args_after(patch, call) {
-                        if args.is_empty() {
-                            continue;
-                        }
-                        let sql_arg = args[0].trim();
-                        if seq_ctx
-                            && call == ".query("
-                            && args.len() >= 2
-                            && args[1].trim_start().starts_with('[')
-                        {
+                if has_top_level_plus(sql_arg) && looks_like_sql(sql_arg) {
+                    return Err(concat!(
+                        "UNSAFE JS SQL: query uses '+' concat ",
+                        "instead of bound placeholders"
+                    )
+                    .into());
+                }
+                if args.len() == 1
+                    && looks_like_sql(sql_arg)
+                    && (sql_arg.contains('?') || sql_arg.contains("$1"))
+                {
+                    return Err(concat!(
+                        "UNBOUND JS SQL PLACEHOLDER: SQL query ",
+                        "has placeholders but omits 2nd arg"
+                    )
+                    .into());
+                }
+                if looks_like_sql(sql_arg) {
+                    let has_q = sql_arg.contains('?');
+                    let has_d = sql_arg
+                        .as_bytes()
+                        .windows(2)
+                        .any(|w| w[0] == b'$' && matches!(w[1], b'1'..=b'9'));
+                    if has_q && has_d {
+                        return Err(concat!(
+                            "INCONSISTENT PLACEHOLDERS: ",
+                            "do not mix '?' and '$1'; ",
+                            "use '?' + replacements"
+                        )
+                        .into());
+                    }
+                    if seq_ctx && call == ".query(" && args.len() >= 2 {
+                        let o = &args[1];
+                        if has_q && o.contains("bind:") && !o.contains("replacements:") {
                             return Err(concat!(
-                                "INVALID SEQUELIZE QUERY ARGS: ",
-                                "sequelize.query(sql, options) needs ",
-                                "{ replacements: [...] } as 2nd arg, ",
-                                "not a bare array [...]"
+                                "INVALID SEQUELIZE OPT: ",
+                                "'?' needs replacements, ",
+                                "not bind"
                             )
                             .into());
                         }
-                        if has_top_level_plus(sql_arg) && looks_like_sql(sql_arg) {
+                        if has_d && o.contains("replacements:") && !o.contains("bind:") {
                             return Err(concat!(
-                                "UNSAFE JS SQL: query uses '+' concat ",
-                                "instead of bound placeholders"
+                                "INVALID SEQUELIZE OPT: ",
+                                "'$1' needs bind, not ",
+                                "replacements"
                             )
                             .into());
-                        }
-                        if args.len() == 1
-                            && looks_like_sql(sql_arg)
-                            && (sql_arg.contains('?') || sql_arg.contains("$1"))
-                        {
-                            return Err(concat!(
-                                "UNBOUND JS SQL PLACEHOLDER: SQL query ",
-                                "has placeholders but omits 2nd arg"
-                            )
-                            .into());
-                        }
-                        if looks_like_sql(sql_arg) {
-                            let has_q = sql_arg.contains('?');
-                            let has_d = sql_arg
-                                .as_bytes()
-                                .windows(2)
-                                .any(|w| w[0] == b'$' && matches!(w[1], b'1'..=b'9'));
-                            if has_q && has_d {
-                                return Err(concat!(
-                                    "INCONSISTENT PLACEHOLDERS: ",
-                                    "do not mix '?' and '$1'; ",
-                                    "use '?' + replacements"
-                                )
-                                .into());
-                            }
-                            if seq_ctx && call == ".query(" && args.len() >= 2 {
-                                let o = &args[1];
-                                if has_q && o.contains("bind:") && !o.contains("replacements:") {
-                                    return Err(concat!(
-                                        "INVALID SEQUELIZE OPT: ",
-                                        "'?' needs replacements, ",
-                                        "not bind"
-                                    )
-                                    .into());
-                                }
-                                if has_d && o.contains("replacements:") && !o.contains("bind:") {
-                                    return Err(concat!(
-                                        "INVALID SEQUELIZE OPT: ",
-                                        "'$1' needs bind, not ",
-                                        "replacements"
-                                    )
-                                    .into());
-                                }
-                            }
                         }
                     }
                 }
             }
-            _ => {}
         }
         Ok(())
     }

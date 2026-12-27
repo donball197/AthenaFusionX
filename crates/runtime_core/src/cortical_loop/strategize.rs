@@ -58,19 +58,14 @@ mod strategize_propose;
 mod strategize_retry;
 #[path = "strategize_signals.rs"]
 mod strategize_signals;
+pub(super) use strategize_signals::stuck_forced_reread_target_in_evidence;
 #[path = "strategize_source_ref.rs"]
 mod strategize_source_ref;
 #[path = "strategize_unread.rs"]
 mod strategize_unread;
 
 impl CorticalLoop {
-    pub(super) async fn handle_strategize(
-        &mut self,
-        turn: u32,
-        session: &mut EpistemicSession,
-        mission: &str,
-        world_context: &str,
-    ) -> Result<CortexState> {
+    fn retire_completed_hypotheses(&self, session: &mut EpistemicSession) {
         let conditions = &session.contract.conditions;
         let evidence = &session.local_evidence;
         let retired = session.graph.retire_spent(|content| {
@@ -99,6 +94,85 @@ impl CorticalLoop {
         if retired > 0 {
             self.log(format!(">> [CORTEX] Retired {} finished hypotheses.", retired));
         }
+    }
+
+    fn check_terminal_or_refusal(
+        &self,
+        session: &mut EpistemicSession,
+        h_id: uuid::Uuid,
+        current_belief: f32,
+        status: &ContractStatus,
+    ) -> Option<CortexState> {
+        if *status == ContractStatus::Satisfied {
+            let command_only_contract = session.contract.conditions.len() == 1
+                && matches!(
+                    session.contract.conditions.first(),
+                    Some(
+                        crate::completion_engine::CompletionCondition::CommandExecutionVerified { .. }
+                    )
+                );
+            let requires_semantic_verification =
+                crate::completion_engine::requires_semantic_verification(
+                    &session.contract.objective,
+                );
+            if command_only_contract && !requires_semantic_verification {
+                self.log(
+                    "\x1b[1;36m>> [CORTEX TERMINAL] Pure command contract satisfied by physical CMD_OK evidence. No additional model turn required. Node complete.\x1b[0m"
+                        .to_string(),
+                );
+                return Some(CortexState::Complete {
+                    belief: current_belief.max(0.95),
+                    evidence: session.collect_evidence(h_id),
+                });
+            }
+            self.log(
+                "\x1b[1;33m>> [CORTEX] Local contract evidence is satisfied. Continuing through normal completion verification.\x1b[0m"
+                    .to_string(),
+            );
+        }
+
+        let unbindable = session.contract.conditions.iter().any(|c| {
+            matches!(
+                c,
+                crate::completion_engine::CompletionCondition::CommandExecutionVerified { command }
+                    if command == crate::contract_status::UNBINDABLE_EFFECTFUL_COMMAND
+            )
+        });
+        if unbindable {
+            let clean_ev = strip_read_bodies_for_markers(&session.local_evidence);
+            let errs = clean_ev
+                .lines()
+                .filter(|l| {
+                    crate::evidence_markers::starts_with_any(
+                        l.trim_start(),
+                        &[
+                            crate::evidence_markers::tag::ACTION_FAILED,
+                            crate::evidence_markers::tag::CMD_ERR,
+                            crate::evidence_markers::tag::ACTION_GATE_SECURITY_VIOLATION,
+                            crate::evidence_markers::tag::LOOP_VETO,
+                        ],
+                    )
+                })
+                .count();
+            if errs >= 2 {
+                session
+                    .local_evidence
+                    .push_str("\n[TASK_REFUSED] Unbindable effectful objective.\n");
+                self.log(">> [CORTEX REFUSAL] Unbindable objective; failing.".to_string());
+                return Some(CortexState::Fail { belief: current_belief });
+            }
+        }
+        None
+    }
+
+    pub(super) async fn handle_strategize(
+        &mut self,
+        turn: u32,
+        session: &mut EpistemicSession,
+        mission: &str,
+        world_context: &str,
+    ) -> Result<CortexState> {
+        self.retire_completed_hypotheses(session);
 
         let best_node = match session.graph.select_best_hypothesis().cloned() {
             Some(node) => node,
@@ -118,79 +192,13 @@ impl CorticalLoop {
             current_belief, h_content
         ));
 
-        // 1. Evaluate the contract, but NEVER turn artifact existence into
-        // unconditional node completion.
-        //
-        // WRITE_OK means the write action succeeded. The enclosing node may
-        // still require reads, searches, source evidence, analysis, and/or
-        // epistemic verification.
         let status =
             ContractEvaluator::evaluate(&session.contract, &session.local_evidence, current_belief);
-
-        if status == ContractStatus::Satisfied {
-            let command_only_contract = session.contract.conditions.len() == 1
-                && matches!(
-                    session.contract.conditions.first(),
-                    Some(
-                        crate::completion_engine::CompletionCondition::CommandExecutionVerified { .. }
-                    )
-                );
-
-            let requires_semantic_verification =
-                crate::completion_engine::requires_semantic_verification(
-                    &session.contract.objective,
-                );
-
-            if command_only_contract && !requires_semantic_verification {
-                self.log(
-                    "\x1b[1;36m>> [CORTEX TERMINAL] Pure command contract satisfied by physical CMD_OK evidence. No additional model turn required. Node complete.\x1b[0m"
-                        .to_string(),
-                );
-
-                return Ok(CortexState::Complete {
-                    belief: current_belief.max(0.95),
-                    evidence: session.collect_evidence(h_id),
-                });
-            }
-
-            self.log(
-                "\x1b[1;33m>> [CORTEX] Local contract evidence is satisfied. Continuing through normal completion verification.\x1b[0m"
-                    .to_string(),
-            );
+        if let Some(state) = self.check_terminal_or_refusal(session, h_id, current_belief, &status)
+        {
+            return Ok(state);
         }
 
-        let unbindable = session.contract.conditions.iter().any(|c| {
-            matches!(
-                c,
-                crate::completion_engine::CompletionCondition::CommandExecutionVerified { command }
-                    if command == crate::contract_status::UNBINDABLE_EFFECTFUL_COMMAND
-            )
-        });
-        if unbindable {
-            let clean_ev = strip_read_bodies_for_markers(&session.local_evidence);
-            let errs = clean_ev
-                .lines()
-                .filter(|l| {
-                    let t = l.trim_start();
-                    crate::evidence_markers::starts_with_any(
-                        t,
-                        &[
-                            crate::evidence_markers::tag::ACTION_FAILED,
-                            crate::evidence_markers::tag::CMD_ERR,
-                            crate::evidence_markers::tag::ACTION_GATE_SECURITY_VIOLATION,
-                            crate::evidence_markers::tag::LOOP_VETO,
-                        ],
-                    )
-                })
-                .count();
-            if errs >= 2 {
-                session
-                    .local_evidence
-                    .push_str("\n[TASK_REFUSED] Unbindable effectful objective.\n");
-                self.log(">> [CORTEX REFUSAL] Unbindable objective; failing.".to_string());
-                return Ok(CortexState::Fail { belief: current_belief });
-            }
-        }
         let raw_ev = session.collect_evidence(h_id);
         let evidence_history = if raw_ev.chars().count() <= 150_000 {
             raw_ev
@@ -554,7 +562,8 @@ pub(super) fn has_actionable_cmd_failure(tail: &str) -> bool {
     let block = &tail[i..];
     !(block.contains("execute_command: command not found")
         || block.contains("exit status: 127")
-        || block.contains("ACTION_GATE_SECURITY_VIOLATION"))
+        || block.contains("ACTION_GATE_SECURITY_VIOLATION")
+        || (block.contains("couldn't read") && block.contains("No such file or directory")))
 }
 
 pub(super) fn write_halt_conditions_satisfied(

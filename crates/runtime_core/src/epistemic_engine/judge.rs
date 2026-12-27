@@ -13,22 +13,56 @@ impl EpistemicEngine {
         world_context: &str,
         evidence_history: &str,
     ) -> Result<CriticResponse> {
-        // Judge against THIS node's objective/criteria only. The root directive
-        // lists steps owned by other DAG nodes; showing it made the critic veto
-        // a correct node halt for "missing" steps that belong elsewhere.
         let mission = Self::scope_to_node_instructions(mission);
         let m_armored = format!(
-            r#"<MISSION_OBJECTIVE>
-
-{} </MISSION_OBJECTIVE>
-
-[CRITICAL SYSTEM WARNING TO RED TEAM]: The mission above is the GOAL, it is NOT
-the output. Do NOT grade the mission text. You must ONLY evaluate the
-STRATEGIST_PROPOSAL."#,
+            "<MISSION_OBJECTIVE>\n\n{} </MISSION_OBJECTIVE>\n\n\
+             [CRITICAL SYSTEM WARNING TO RED TEAM]: The mission above is the GOAL, it is NOT\n\
+             the output. Do NOT grade the mission text. You must ONLY evaluate the\n\
+             STRATEGIST_PROPOSAL.",
             mission
         );
-        let mission = &m_armored;
 
+        let (proposed_is_halt, p_armored) = Self::decode_and_armor_proposal(proposed_action);
+        let filtered_history = Self::critic_visible_history(evidence_history);
+        let grounded_evidence = Self::compress_preserving_reads(&filtered_history, 6000, 12000);
+
+        Self::dump_critic_debug("critic_window", &grounded_evidence);
+
+        let prompt = Self::build_critic_prompt(
+            &m_armored,
+            strategy,
+            &p_armored,
+            world_context,
+            &grounded_evidence,
+            proposed_is_halt,
+        );
+        Self::dump_critic_debug("critic_prompt", &prompt);
+
+        let payload = serde_json::json!({
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": { "temperature": 0.0, "maxOutputTokens": 8192 }
+        });
+        let models = Self::select_critic_models();
+
+        let mut last_resp = CriticResponse {
+            critique: "Critic returned empty critique; failing closed.".to_string(),
+            confidence_modifier: -0.30,
+            approved: false,
+        };
+        for attempt in 0..2 {
+            let text = Self::safe_api_call(client, api_key, &models, &payload).await?;
+            let (resp, retry) = Self::parse_critic_response_json(&text);
+            last_resp = resp;
+            if !retry {
+                break;
+            }
+            let head: String = text.chars().take(240).collect();
+            eprintln!("[CRITIC_EMPTY_RAW] attempt={} raw={:?}", attempt, head);
+        }
+        Ok(last_resp)
+    }
+
+    fn decode_and_armor_proposal(proposed_action: &str) -> (bool, String) {
         let decoded_val = {
             let clean = sanitize_json_escapes(proposed_action);
             let jb = extract_json_block(&clean);
@@ -42,86 +76,97 @@ STRATEGIST_PROPOSAL."#,
                     .is_some_and(|t| t.eq_ignore_ascii_case("halt"))
             })
         });
-        let decoded_proposal = {
-            decoded_val
-                .map(|val| {
-                    let items = val.as_array().cloned().unwrap_or_else(|| vec![val]);
-                    let mut out = String::new();
-                    for (idx, item) in items.iter().enumerate() {
-                        let ty = item.get("type").and_then(|v| v.as_str()).unwrap_or("unknown");
-                        out.push_str(&format!("Action #{} type={}", idx + 1, ty));
-                        if let Some(p) = item.get("path").and_then(|v| v.as_str()) {
-                            out.push_str(&format!(" path={}", p));
-                        }
-                        if let Some(cmd) = item.get("command").and_then(|v| v.as_str()) {
-                            out.push_str(&format!(" command={}", cmd));
-                        }
-                        out.push('\n');
-                        if let Some(r) = item.get("reasoning").and_then(|v| v.as_str()) {
-                            let r_cap: String = r.chars().take(40_000).collect();
-                            out.push_str(
-                                "UNESCAPED_REASONING:
-",
-                            );
-                            out.push_str(&r_cap);
-                            out.push('\n');
-                        }
-                        if let Some(c) = item.get("content").and_then(|v| v.as_str()) {
-                            let c_cap: String = c.chars().take(40_000).collect();
-                            out.push_str(
-                                "UNESCAPED_CONTENT:
-",
-                            );
-                            out.push_str(&c_cap);
-                            out.push('\n');
-                        }
+        let decoded_proposal = decoded_val
+            .map(|val| {
+                let items = val.as_array().cloned().unwrap_or_else(|| vec![val]);
+                let mut out = String::new();
+                for (idx, item) in items.iter().enumerate() {
+                    let ty = item.get("type").and_then(|v| v.as_str()).unwrap_or("unknown");
+                    out.push_str(&format!("Action #{} type={}", idx + 1, ty));
+                    if let Some(p) = item.get("path").and_then(|v| v.as_str()) {
+                        out.push_str(&format!(" path={}", p));
                     }
-                    out
-                })
-                .unwrap_or_default()
-        };
-        let p_armored = format!(
-            r#"<STRATEGIST_PROPOSAL>
+                    if let Some(cmd) = item.get("command").and_then(|v| v.as_str()) {
+                        out.push_str(&format!(" command={}", cmd));
+                    }
+                    out.push('\n');
+                    if let Some(r) = item.get("reasoning").and_then(|v| v.as_str()) {
+                        let r_cap: String = r.chars().take(40_000).collect();
+                        out.push_str("UNESCAPED_REASONING:\n");
+                        out.push_str(&r_cap);
+                        out.push('\n');
+                    }
+                    if let Some(c) = item.get("content").and_then(|v| v.as_str()) {
+                        let c_cap: String = c.chars().take(40_000).collect();
+                        out.push_str("UNESCAPED_CONTENT:\n");
+                        out.push_str(&c_cap);
+                        out.push('\n');
+                    }
+                }
+                out
+            })
+            .unwrap_or_default();
 
-{} </STRATEGIST_PROPOSAL>
-{}
-[EVALUATION DIRECTIVE]: Evaluate ONLY the validity of the JSON proposal inside
-the XML tags above (UNESCAPED_REASONING / UNESCAPED_CONTENT show the exact decoded
-strings without JSON quote escaping; do NOT claim a string is truncated due to JSON \" escapes). Do NOT veto legitimate search/recon commands. When the mission directive or context contains the necessary analysis details, writing the requested report or artifact is fully authorized without requiring codebase searches."#,
+        let p_armored = format!(
+            "<STRATEGIST_PROPOSAL>\n\n{} </STRATEGIST_PROPOSAL>\n{}\n\
+             [EVALUATION DIRECTIVE]: Evaluate ONLY the validity of the JSON proposal inside\n\
+             the XML tags above (UNESCAPED_REASONING / UNESCAPED_CONTENT show the exact decoded\n\
+             strings without JSON quote escaping; do NOT claim a string is truncated due to JSON \\\" escapes). \
+             Do NOT veto legitimate search/recon commands. When the mission directive or context contains the \
+             necessary analysis details, writing the requested report or artifact is fully authorized without \
+             requiring codebase searches.",
             proposed_action,
             if decoded_proposal.is_empty() {
                 String::new()
             } else {
-                format!(
-                    "
-<DECODED_PROPOSAL_FIELDS>
-{}</DECODED_PROPOSAL_FIELDS>
-",
-                    decoded_proposal
-                )
+                format!("\n<DECODED_PROPOSAL_FIELDS>\n{}</DECODED_PROPOSAL_FIELDS>\n", decoded_proposal)
             }
         );
-        let proposed_action = &p_armored;
+        (proposed_is_halt, p_armored)
+    }
 
-        let filtered_history = Self::critic_visible_history(evidence_history);
-        // Judgment-layer window: recent material plus every physically read
-        // source region, so RULE 6 can pair claims with quotes.
-        let grounded_evidence = Self::compress_preserving_reads(&filtered_history, 6000, 12000);
-
-        // NEXUS_FIX_CRITIC_DUMP: record what the critic is shown
-        {
-            let ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis())
-                .unwrap_or(0);
-            let _ = std::fs::create_dir_all(".nexus_debug");
-            let _ = std::fs::write(
-                format!(".nexus_debug/critic_window_{}.txt", ts),
-                &grounded_evidence,
-            );
+    fn dump_critic_debug(prefix: &str, body: &str) {
+        if std::env::var("NEXUS_DEBUG").as_deref() != Ok("1") {
+            return;
         }
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let _ = std::fs::create_dir_all(".nexus_debug");
+        let _ = std::fs::write(format!(".nexus_debug/{}_{}.txt", prefix, ts), body);
+    }
 
-        let prompt = format!(
+    fn select_critic_models() -> Vec<String> {
+        let models_default = match nexus_algorithms::Router::select("critique") {
+            Some(nexus_algorithms::ModelTier::Heavy) => crate::model_config::get_heavy_models(),
+            Some(nexus_algorithms::ModelTier::Light) => crate::model_config::get_light_models(),
+            Some(nexus_algorithms::ModelTier::Planner) => crate::model_config::get_planner_models(),
+            None => crate::model_config::get_heavy_models(),
+        };
+        match std::env::var("NEXUS_CRITIC_MODEL") {
+            Ok(v) if !v.trim().is_empty() => {
+                v.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()
+            }
+            _ => models_default,
+        }
+    }
+
+    fn build_critic_prompt(
+        mission: &str,
+        strategy: &str,
+        proposed_action: &str,
+        world_context: &str,
+        grounded_evidence: &str,
+        proposed_is_halt: bool,
+    ) -> String {
+        let completion_rule = if proposed_is_halt {
+            "CRITICAL RULE 2 [STRICT COMPLETION]: If the proposed action is to HALT or declare the task complete, you MUST VETO IT unless the EVIDENCE HISTORY definitively proves that ALL components of the current STRATEGY have been successfully executed and logged. If the strategy dictates creating or writing a document, you must see a [WRITE_OK], [DIFF_PATCH_OK], [REPLACE_LINES_OK], or [CMD_OK] specifically confirming that final file was written before approving a halt (for expected-failure tasks, `[CMD_ERR]` satisfies compiler/command failure verification). Conversely, when STRATEGY is already `halt` and PROPOSED ACTION is `halt` and the required deliverable `[WRITE_OK]` plus required `[READ_OK]` / `[CMD_OK]` / `[CMD_ERR]` markers ALREADY appear in EVIDENCE HISTORY, APPROVE the halt unless a specific written deliverable or factual claim is defective or contradicted by source lines."
+        } else {
+            "CRITICAL RULE 2.5 [NON-HALT ACTION]: The PROPOSED ACTION is NOT `halt` (it is a `write_file`, edit, read, or command action). NEVER veto it because `[WRITE_OK]`, `[CMD_OK]`, or `halt` summary text does not exist yet — writing the file IS how `[WRITE_OK]` gets created. Judge ONLY whether the proposed action itself is grounded in EVIDENCE HISTORY."
+        };
+
+        format!(
             r#"{preamble}
 
 You are the Adversarial Critic. ORIGINAL DIRECTIVE: {mission} STRATEGY:
@@ -146,68 +191,27 @@ documentation or comments while preserving the requested behavior, this is a
 legitimate mutation and MUST NOT receive a no-op veto. Only call a patch a
 no-op when the proposed implementation is materially identical to the existing
 implementation and does not satisfy any remaining mutation requirement.
-CRITICAL RULE 4: CONSTRUCTIVE VETO.
+CRITICAL RULE 4 [CONSTRUCTIVE VETO]: If you issue a negative confidence_modifier,
+your critique MUST explicitly state the exact command or action the Strategist
+should take next to escape the failure.
 CRITICAL RULE 5 [ANTI-REDUNDANT-READ]: If EVIDENCE HISTORY already contains a successful [READ_OK] for a file, you MUST VETO any subsequent read_file on that exact same path with a negative modifier (-0.30) and instruct the Strategist to proceed immediately to writing or patching.
 
 EXCEPTION (measurement actions): an `execute_command` whose completion condition is `CommandExecutionVerified` is the mechanism that PRODUCES [Measured] evidence. Do not require [Measured] before permitting it. Gate the FINAL CLAIM on [Measured], not on the execution itself.
-CRITICAL RULE 5.5 [NEGATIVE RESULTS ARE VALID EVIDENCE]: A search_code, read_file, execute_command, or other inspection action that finds nothing (e.g. "No code matches found", a file that does not exist, an empty directory) is NOT a failed or invalid action -- it is successful evidence gathering that has physically confirmed an absence. Do NOT veto an inspection action merely because its result was negative. This is especially true when the mission or strategy is explicitly about checking whether something exists, is present, or has already been created: a "not found" result directly and correctly answers that question. Only veto an inspection action for reasons unrelated to the polarity of its result (e.g. wrong path entirely, malformed query, redundant with a prior identical attempt). If you issue a negative confidence_modifier, your critique
-MUST explicitly state the exact command or action the Strategist should take
-next to escape the failure. CRITICAL RULE 3: THE EVIDENCE VERIFICATION TAXONOMY.
+CRITICAL RULE 5.5 [NEGATIVE RESULTS ARE VALID EVIDENCE]: A search_code, read_file, execute_command, or other inspection action that finds nothing (e.g. "No code matches found", a file that does not exist, an empty directory) is NOT a failed or invalid action -- it is successful evidence gathering that has physically confirmed an absence. Do NOT veto an inspection action merely because its result was negative. This is especially true when the mission or strategy is explicitly about checking whether something exists, is present, or has already been created: a "not found" result directly and correctly answers that question. Only veto an inspection action for reasons unrelated to the polarity of its result (e.g. wrong path entirely, malformed query, redundant with a prior identical attempt).
+CRITICAL RULE 5.6 [EVIDENCE VERIFICATION TAXONOMY]:
 If the proposed action contains a benchmark, latency, throughput, memory, or performance metric not backed by a [Measured] execution log, you MUST VETO it. EXEMPTION: file paths, line/column spans (e.g., `1:26`), compiler error codes (e.g., `E0308`), and exit statuses (e.g., `exit status: 1`) directly visible in a [READ_OK], [SEARCH_*_OK], [CMD_OK], or [CMD_ERR] block ARE already verified physical evidence — NEVER veto them for lacking `[Measured]` or `[CMD_OK] grep -n`.
 CRITICAL RULE 6 [CLAIM CHECK]: (Applies to HALT/audit claims about existing source files or command outputs — NEVER compare a proposed `write_file` content payload against a prior on-disk draft of that same target path, and when `[CMD_ERR]` already records an expected compiler/command failure, NEVER demand `[CMD_OK]` or `[CMD_OK] grep -n`.) PAIRING-EVIDENCE-EXT: Pairing evidence also includes (a) the stdout/stderr text inside a [CMD_OK] or [CMD_ERR] block, such as grep/rg match lists, file listings, cargo warnings, and compiler/runtime diagnostics; (b) any [SEARCH_CODE_OK] or [SEARCH_CHECKED_OK] block, where the exact line `No code matches found in specified path.` proves that query is absent from that path; and (c) the content shown in ACTION TAKEN. A claim is verified when its quoted file, line number, symbol or count appears in one of these. A claim whose specifics appear nowhere in EVIDENCE is still unverified and must fail. Lines marked TRUNCATED mean output was cut: do not fail a claim only because the visible excerpt is incomplete when the visible part is consistent with it. When the PROPOSED ACTION is a halt on an analysis or audit objective, verify every claimed behavior against the actual source text in EVIDENCE HISTORY before approving. Quote the exact source lines that support or contradict each numbered claim in the critique. If a claim cannot be paired with source lines, or if the source shows different behavior than claimed, VETO with a negative confidence_modifier and name the contradicted claim.
 CRITICAL RULE 7 [NO-DEFECT HALTS]: When the PROPOSED ACTION is a halt that reports NO defect on an audit whose directive says a defect may be reported only if the source establishes a violated contract, you may veto it ONLY by supplying a concrete counterexample: specific argument values for the function, and the exact sequence of branches the code takes for them, ending in the incorrect result. Walk the early returns and guards in order, since an earlier return can make a later branch unreachable for those inputs. A code comment is not a contract and cannot by itself establish a violation. If you cannot supply such a counterexample, approve the halt.
 OUTPUT ONLY VALID JSON: {{"approved": <true|false>, "critique": "<concise explanation>", "confidence_modifier": <float from
 -0.5 to 0.5>}}"#,
             preamble = CRITIC_GROUNDING_PREAMBLE,
-            completion_rule = if proposed_is_halt {
-                "CRITICAL RULE 2 [STRICT COMPLETION]: If the proposed action is to HALT or declare the task complete, you MUST VETO IT unless the EVIDENCE HISTORY definitively proves that ALL components of the current STRATEGY have been successfully executed and logged. If the strategy dictates creating or writing a document, you must see a [WRITE_OK], [DIFF_PATCH_OK], [REPLACE_LINES_OK], or [CMD_OK] specifically confirming that final file was written before approving a halt (for expected-failure tasks, `[CMD_ERR]` satisfies compiler/command failure verification). Conversely, when STRATEGY is already `halt` and PROPOSED ACTION is `halt` and the required deliverable `[WRITE_OK]` plus required `[READ_OK]` / `[CMD_OK]` / `[CMD_ERR]` markers ALREADY appear in EVIDENCE HISTORY, APPROVE the halt unless a specific written deliverable or factual claim is defective or contradicted by source lines."
-            } else {
-                "CRITICAL RULE 2.5 [NON-HALT ACTION]: The PROPOSED ACTION is NOT `halt` (it is a `write_file`, edit, read, or command action). NEVER veto it because `[WRITE_OK]`, `[CMD_OK]`, or `halt` summary text does not exist yet — writing the file IS how `[WRITE_OK]` gets created. Judge ONLY whether the proposed action itself is grounded in EVIDENCE HISTORY."
-            },
+            completion_rule = completion_rule,
             mission = mission,
             strategy = strategy,
             proposed_action = proposed_action,
             world_context = world_context,
-            grounded_evidence = grounded_evidence
-        );
-
-        let _ = std::fs::write(
-            format!(
-                ".nexus_debug/critic_prompt_{}.txt",
-                std::time::UNIX_EPOCH.elapsed().map(|d| d.as_millis()).unwrap_or(0)
-            ),
-            &prompt,
-        );
-        let payload = serde_json::json!({"contents": [{"role": "user", "parts": [{"text": prompt}]}], "generationConfig": { "temperature": 0.0, "maxOutputTokens": 8192 }});
-        let models_default = match nexus_algorithms::Router::select("critique") {
-            Some(nexus_algorithms::ModelTier::Heavy) => crate::model_config::get_heavy_models(),
-            Some(nexus_algorithms::ModelTier::Light) => crate::model_config::get_light_models(),
-            Some(nexus_algorithms::ModelTier::Planner) => crate::model_config::get_planner_models(),
-            None => crate::model_config::get_heavy_models(),
-        };
-        let models: Vec<String> = match std::env::var("NEXUS_CRITIC_MODEL") {
-            Ok(v) if !v.trim().is_empty() => {
-                v.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()
-            }
-            _ => models_default,
-        };
-        let empty_msg = "Critic returned empty critique; failing closed.";
-        let mut last_resp = CriticResponse {
-            critique: empty_msg.to_string(),
-            confidence_modifier: -0.30,
-            approved: false,
-        };
-        for attempt in 0..2 {
-            let text = Self::safe_api_call(client, api_key, &models, &payload).await?;
-            let (resp, retry) = Self::parse_critic_response_json(&text);
-            last_resp = resp;
-            if !retry {
-                break;
-            }
-            let head: String = text.chars().take(240).collect();
-            eprintln!("[CRITIC_EMPTY_RAW] attempt={} raw={:?}", attempt, head);
-        }
-        Ok(last_resp)
+            grounded_evidence = grounded_evidence,
+        )
     }
 
     pub(crate) fn parse_critic_response_json(raw: &str) -> (CriticResponse, bool) {

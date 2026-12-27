@@ -132,7 +132,34 @@ pub(super) fn deterministic_bypass(
         );
     }
 
+    // 8. StuckForcedReread
+    // When `[STUCK_FORCED_REREAD]` mandates reading a stale conformance path,
+    // letting the LLM critic run causes CRITICAL RULE 5 [ANTI-REDUNDANT-READ]
+    // to veto the forced re-read and deadlock the node.
+    if is_stuck_forced_reread(&session.local_evidence, actions) {
+        return Some(
+            "\x1b[1;36m>> [CRITIC BYPASS] Stuck-recovery forced re-read; LLM critic skipped.\x1b[0m",
+        );
+    }
+
     None
+}
+
+fn is_stuck_forced_reread(local_evidence: &str, actions: &[AgentAction]) -> bool {
+    if actions.len() != 1 {
+        return false;
+    }
+    let Some(forced_target) =
+        crate::cortical_loop::strategize::stuck_forced_reread_target_in_evidence(local_evidence)
+    else {
+        return false;
+    };
+    match &actions[0] {
+        AgentAction::ReadFile { path, .. } | AgentAction::ReadFileChunk { path, .. } => {
+            crate::evidence_paths::paths_equivalent(&forced_target, path)
+        }
+        _ => false,
+    }
 }
 
 fn line_mentions_path(line: &str, path: &str) -> bool {
@@ -202,5 +229,34 @@ mod json_first_write_tests {
         std::fs::write(p, "x").unwrap();
         assert!(!ok(p, r#"{"retries": 3}"#, obj));
         std::fs::remove_file(p).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod stuck_forced_reread_bypass_tests {
+    use super::is_stuck_forced_reread;
+    use crate::agent_protocol::AgentAction;
+
+    fn read_action(path: &str) -> Vec<AgentAction> {
+        vec![AgentAction::ReadFile {
+            path: path.to_string(),
+            _thought_process: None,
+            reasoning: String::new(),
+        }]
+    }
+
+    #[test]
+    fn bypasses_forced_reread_until_read_ok_arrives() {
+        let ev = "[READ_OK] tmp/stress/a3/test_slugify.py
+                  [STUCK_FORCED_REREAD] Stuck during conformance repair. The next action MUST be read_file:tmp/stress/a3/test_slugify.py to see the current file state.
+";
+        assert!(is_stuck_forced_reread(ev, &read_action("./tmp/stress/a3/test_slugify.py")));
+        assert!(!is_stuck_forced_reread(ev, &read_action("tmp/stress/a3/other.py")));
+
+        let after = format!(
+            "{ev}[READ_OK] tmp/stress/a3/test_slugify.py
+"
+        );
+        assert!(!is_stuck_forced_reread(&after, &read_action("tmp/stress/a3/test_slugify.py")));
     }
 }

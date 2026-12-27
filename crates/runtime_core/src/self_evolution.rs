@@ -728,6 +728,75 @@ pub fn examine_external_repo(
     )
 }
 
+fn symbol_kind_priority(kind: &str) -> u8 {
+    if kind == "trait" {
+        0
+    } else if kind == "struct" || kind == "class" {
+        1
+    } else {
+        2
+    }
+}
+
+fn match_athena_adoption_crates(
+    workspace_root: &Path,
+    domain_counts: &BTreeMap<String, usize>,
+    focus_lower: &str,
+) -> Vec<String> {
+    let athena_targets = discover_athena_targets(workspace_root);
+    let mut matched = Vec::new();
+    for target in &athena_targets {
+        let tail = target.rsplit('/').next().unwrap_or("");
+        if domain_counts.keys().any(|d| d.contains("mcp") && tail.contains("ast"))
+            || tail == "runtime_core"
+            || tail == "external_code_intelligence"
+            || (!focus_lower.is_empty() && tail.contains(focus_lower))
+        {
+            matched.push(target.clone());
+        }
+    }
+    matched.truncate(10);
+    matched
+}
+
+#[allow(clippy::too_many_arguments)]
+fn format_adoption_markdown(
+    repo_name: &str,
+    repo_dir: &Path,
+    focus_label: &str,
+    files_len: usize,
+    rust_files: usize,
+    python_files: usize,
+    test_files: usize,
+    dependencies: &[String],
+    domain_counts: &BTreeMap<String, usize>,
+    symbol_bullets: &[String],
+    recommended_directive: &str,
+) -> String {
+    let mut md = String::new();
+    md.push_str(&format!("# External Adoption Analysis: `{}`\n\n", repo_name));
+    md.push_str(&format!("- Path: `{}`\n", repo_dir.display()));
+    md.push_str(&format!("- Focus: `{}`\n", focus_label));
+    md.push_str(&format!(
+        "- Scanned: {} files ({} Rust, {} Python, {} test files)\n",
+        files_len, rust_files, python_files, test_files
+    ));
+    if !dependencies.is_empty() {
+        md.push_str(&format!("- Dependencies: `{}`\n", dependencies.join("`, `")));
+    }
+    md.push_str("\n## Domain Signal Breakdown\n\n");
+    for (dom, cnt) in domain_counts {
+        md.push_str(&format!("- `{}`: {} symbols\n", dom, cnt));
+    }
+    md.push_str("\n## Top Candidate Symbols\n\n");
+    for line in symbol_bullets {
+        md.push_str(line);
+    }
+    md.push_str("\n## Recommended Scoped Mission Directive\n\n");
+    md.push_str(&format!("```text\n{}\n```\n", recommended_directive));
+    md
+}
+
 pub fn examine_external_repo_with_roots(
     repo_input: &str,
     focus: &str,
@@ -740,17 +809,14 @@ pub fn examine_external_repo_with_roots(
     let mut files = Vec::new();
     collect_source_files(&repo_dir, &mut files, MAX_SCAN_FILES);
 
-    let mut rust_files = 0usize;
-    let mut python_files = 0usize;
-    let mut test_files = 0usize;
+    let (mut rust_files, mut python_files, mut test_files) = (0usize, 0usize, 0usize);
     let mut deps = BTreeSet::new();
     let mut symbols = Vec::new();
     let mut domain_counts = BTreeMap::new();
 
     for file in &files {
         let rel = file.strip_prefix(&repo_dir).unwrap_or(file).display().to_string();
-        let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if name == "Cargo.toml" {
+        if file.file_name().and_then(|n| n.to_str()) == Some("Cargo.toml") {
             collect_cargo_deps(file, &mut deps);
             continue;
         }
@@ -772,105 +838,60 @@ pub fn examine_external_repo_with_roots(
     }
 
     let focus_lower = focus.trim().to_ascii_lowercase();
+    let matches_focus = |name: &str, file: &str, domain: &str| {
+        !focus_lower.is_empty()
+            && (name.to_ascii_lowercase().contains(&focus_lower)
+                || file.to_ascii_lowercase().contains(&focus_lower)
+                || domain.contains(&focus_lower))
+    };
     symbols.sort_by(|a, b| {
-        let a_focus = !focus_lower.is_empty()
-            && (a.name.to_ascii_lowercase().contains(&focus_lower)
-                || a.file.to_ascii_lowercase().contains(&focus_lower)
-                || a.domain.contains(&focus_lower));
-        let b_focus = !focus_lower.is_empty()
-            && (b.name.to_ascii_lowercase().contains(&focus_lower)
-                || b.file.to_ascii_lowercase().contains(&focus_lower)
-                || b.domain.contains(&focus_lower));
-        let a_pri = if a.kind == "trait" {
-            0
-        } else if a.kind == "struct" || a.kind == "class" {
-            1
-        } else {
-            2
-        };
-        let b_pri = if b.kind == "trait" {
-            0
-        } else if b.kind == "struct" || b.kind == "class" {
-            1
-        } else {
-            2
-        };
+        let a_focus = matches_focus(&a.name, &a.file, &a.domain);
+        let b_focus = matches_focus(&b.name, &b.file, &b.domain);
         b_focus
             .cmp(&a_focus)
-            .then_with(|| a_pri.cmp(&b_pri))
+            .then_with(|| symbol_kind_priority(&a.kind).cmp(&symbol_kind_priority(&b.kind)))
             .then_with(|| a.file.cmp(&b.file))
             .then_with(|| a.line.cmp(&b.line))
     });
     symbols.truncate(24);
 
-    let athena_targets = discover_athena_targets(workspace_root);
-    let mut matched_athena_crates = Vec::new();
-    for target in &athena_targets {
-        let tail = target.rsplit('/').next().unwrap_or("");
-        if domain_counts.keys().any(|d| d.contains("mcp") && tail.contains("ast"))
-            || tail == "runtime_core"
-            || tail == "external_code_intelligence"
-            || (!focus_lower.is_empty() && tail.contains(&focus_lower))
-        {
-            matched_athena_crates.push(target.clone());
-        }
-    }
-    matched_athena_crates.truncate(10);
-
+    let matched_athena_crates =
+        match_athena_adoption_crates(workspace_root, &domain_counts, &focus_lower);
     let focus_label = if focus.trim().is_empty() {
         "architecture & reusable traits".to_string()
     } else {
         focus.trim().to_string()
     };
-
     let sample_files: Vec<String> =
         symbols.iter().take(3).map(|s| format!("{}/{}", repo_dir.display(), s.file)).collect();
-    let sample_list = if sample_files.is_empty() {
-        repo_dir.display().to_string()
-    } else {
-        sample_files.join(", ")
-    };
-
+    let sample_list =
+        if sample_files.is_empty() { repo_dir.display().to_string() } else { sample_files.join(", ") };
     let recommended_directive = format!(
         "Read the adopted pattern candidates in {} (focus: {}). Inspect crates/runtime_core/src/self_evolution.rs and propose minimal modular Rust integration + unit tests verified in a shadow worktree without touching unrelated modules.",
         sample_list, focus_label
     );
 
     let dependencies: Vec<String> = deps.into_iter().take(25).collect();
-    let mut md = String::new();
-    md.push_str(&format!("# External Adoption Analysis: `{}`\n\n", repo_name));
-    md.push_str(&format!("- Path: `{}`\n", repo_dir.display()));
-    md.push_str(&format!("- Focus: `{}`\n", focus_label));
-    md.push_str(&format!(
-        "- Scanned: {} files ({} Rust, {} Python, {} test files)\n",
+    let symbol_bullets: Vec<String> = symbols
+        .iter()
+        .map(|s| format!("- `[{}]` `{} {}` (`{}:{}`)\n", s.domain, s.kind, s.name, s.file, s.line))
+        .collect();
+    let md = format_adoption_markdown(
+        &repo_name,
+        &repo_dir,
+        &focus_label,
         files.len(),
         rust_files,
         python_files,
-        test_files
-    ));
-    if !dependencies.is_empty() {
-        md.push_str(&format!("- Dependencies: `{}`\n", dependencies.join("`, `")));
-    }
+        test_files,
+        &dependencies,
+        &domain_counts,
+        &symbol_bullets,
+        &recommended_directive,
+    );
 
-    md.push_str("\n## Domain Signal Breakdown\n\n");
-    for (dom, cnt) in &domain_counts {
-        md.push_str(&format!("- `{}`: {} symbols\n", dom, cnt));
-    }
-
-    md.push_str("\n## Top Candidate Symbols\n\n");
-    for sym in &symbols {
-        md.push_str(&format!(
-            "- `[{}]` `{} {}` (`{}:{}`)\n",
-            sym.domain, sym.kind, sym.name, sym.file, sym.line
-        ));
-    }
-
-    md.push_str("\n## Recommended Scoped Mission Directive\n\n");
-    md.push_str(&format!("```text\n{}\n```\n", recommended_directive));
-
-    let report_filename = format!("ADOPTION_{}.md", repo_name);
     let report_path = if write_report {
-        Some(write_research_report(research_dir, &report_filename, &md)?)
+        Some(write_research_report(research_dir, &format!("ADOPTION_{}.md", repo_name), &md)?)
     } else {
         None
     };

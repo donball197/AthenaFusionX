@@ -289,7 +289,64 @@ fn curl_is_safe(args: &[String]) -> bool {
     has_http_url
 }
 
-pub(crate) fn is_read_only_safe_command(cmd: &str) -> bool {
+fn push_unquoted_segment_char(
+    chars: &[char],
+    i: &mut usize,
+    cur: &mut String,
+    segments: &mut Vec<String>,
+    single: &mut bool,
+    double: &mut bool,
+) -> bool {
+    let rest: String = chars[*i..].iter().take(11).collect();
+    if rest.starts_with("2>&1") {
+        *i += 4;
+        return true;
+    }
+    if rest.starts_with("2>/dev/null") {
+        *i += 11;
+        return true;
+    }
+    match chars[*i] {
+        '\'' => {
+            *single = true;
+            cur.push('\'');
+        }
+        '"' => {
+            *double = true;
+            cur.push('"');
+        }
+        '|' => {
+            segments.push(std::mem::take(cur));
+            if chars.get(*i + 1) == Some(&'|') {
+                *i += 2;
+                return true;
+            }
+        }
+        '&' => {
+            if chars.get(*i + 1) == Some(&'&') {
+                segments.push(std::mem::take(cur));
+                *i += 2;
+                return true;
+            }
+            return false;
+        }
+        ';' => {
+            if !cur.trim().is_empty() {
+                segments.push(std::mem::take(cur));
+            } else {
+                cur.clear();
+            }
+        }
+        '(' | ')' => cur.push(' '),
+        '>' | '<' | '`' | '\n' | '\r' => return false,
+        '$' if chars.get(*i + 1) == Some(&'(') => return false,
+        other => cur.push(other),
+    }
+    *i += 1;
+    true
+}
+
+fn split_safe_command_segments(cmd: &str) -> Option<Vec<String>> {
     let chars: Vec<char> = cmd.chars().collect();
     let mut segments: Vec<String> = Vec::new();
     let mut cur = String::new();
@@ -317,208 +374,130 @@ pub(crate) fn is_read_only_safe_command(cmd: &str) -> bool {
             if c == '"' {
                 double = false;
             } else if c == '`' || (c == '$' && chars.get(i + 1) == Some(&'(')) {
-                return false;
+                return None;
             }
             cur.push(c);
             i += 1;
             continue;
         }
-        let rest: String = chars[i..].iter().take(11).collect();
-        if rest.starts_with("2>&1") {
-            i += 4;
-            continue;
+        if !push_unquoted_segment_char(
+            &chars,
+            &mut i,
+            &mut cur,
+            &mut segments,
+            &mut single,
+            &mut double,
+        ) {
+            return None;
         }
-        if rest.starts_with("2>/dev/null") {
-            i += 11;
-            continue;
-        }
-        match c {
-            '\'' => {
-                single = true;
-                cur.push(c);
-            }
-            '"' => {
-                double = true;
-                cur.push(c);
-            }
-            '|' => {
-                // `||` — logical OR chain. Each side is an independent
-                // read-only command; split and continue. A lone `|` is a
-                // pipe: also split (downstream command analyzed on its own).
-                segments.push(std::mem::take(&mut cur));
-                if chars.get(i + 1) == Some(&'|') {
-                    i += 2;
-                    continue;
-                }
-            }
-            '&' => {
-                // `&&` — logical AND chain. Both sides are independently
-                // evaluated; if either fails SAFE_COMMANDS, the whole
-                // compound fails. A lone `&` (backgrounding) is refused.
-                if chars.get(i + 1) == Some(&'&') {
-                    segments.push(std::mem::take(&mut cur));
-                    i += 2;
-                    continue;
-                }
-                return false;
-            }
-            ';' => {
-                // Sequential separator. Each segment is analyzed on its own
-                // against SAFE_COMMANDS below, same as `&&`.
-                if !cur.trim().is_empty() {
-                    segments.push(std::mem::take(&mut cur));
-                } else {
-                    cur.clear();
-                }
-            }
-            '(' | ')' => cur.push(' '),
-            '>' | '<' | '`' | '\n' | '\r' => return false,
-            '$' if chars.get(i + 1) == Some(&'(') => return false,
-            _ => cur.push(c),
-        }
-        i += 1;
     }
     if single || double {
-        return false;
+        return None;
     }
-    // A trailing `;` leaves an empty tail segment; that is not a command.
     if !(cur.trim().is_empty() && cmd.trim_end().ends_with(';')) {
         segments.push(cur);
     }
-    if segments.is_empty() {
+    (!segments.is_empty()).then_some(segments)
+}
+
+fn is_safe_git_command(args: &[String]) -> bool {
+    let Some(sub) = args.first() else {
+        return false;
+    };
+    if !SAFE_GIT.contains(&sub.as_str()) {
         return false;
     }
-
-    for seg in &segments {
-        let mut toks: Vec<String> = seg.split_whitespace().map(norm).collect();
-        if toks.is_empty() {
-            return false; // an empty segment is never a command (e.g. "ls |")
-        }
-        // Header-only segments carry no command.
-        match toks.first().map(String::as_str) {
-            Some("for") | Some("case") | Some("[") | Some("[[") => continue,
-            Some("fi") | Some("done") | Some("esac") | Some("}") if toks.len() == 1 => continue,
-            _ => {}
-        }
-        // Prefix keywords: strip them, then validate the command that follows.
-        while matches!(
-            toks.first().map(String::as_str),
-            Some("if" | "then" | "else" | "elif" | "do" | "while" | "until" | "!" | "{")
-        ) {
-            toks.remove(0);
-        }
-        if toks.is_empty() || matches!(toks[0].as_str(), "[" | "[[") {
-            continue;
-        }
-        let Some(first) = toks.first() else {
+    if args.iter().any(|t| {
+        t.starts_with("--output")
+            || t.starts_with("--ext-diff")
+            || t.starts_with("--open-files-in-pager")
+            || t.starts_with("-O")
+    }) {
+        return false;
+    }
+    if sub.as_str() == "branch" {
+        let mutarg = args.iter().skip(1).any(|t| {
+            matches!(
+                t.as_str(),
+                "-d" | "-D"
+                    | "-m"
+                    | "-M"
+                    | "-c"
+                    | "-C"
+                    | "-f"
+                    | "--delete"
+                    | "--move"
+                    | "--copy"
+                    | "--edit-description"
+                    | "--set-upstream-to"
+                    | "--unset-upstream"
+            ) || (!t.starts_with('-') && t != "branch")
+        });
+        if mutarg {
             return false;
-        };
-        let args = &toks[1..];
-        if is_safe_pytest_invocation(first.as_str(), args) {
-            continue;
-        }
-        if !SAFE_COMMANDS.contains(&first.as_str()) {
-            return false;
-        }
-
-        // sed -i / --in-place write files. Refused.
-        if first.as_str() == "sed" && !sed_is_safe(args) {
-            return false;
-        }
-
-        // cargo: only check / metadata / tree, no config or target-dir overrides.
-        if first.as_str() == "cargo" && !cargo_is_safe(args) {
-            return false;
-        }
-
-        // curl: read-only HTTP(S) GET/HEAD checks only.
-        if first.as_str() == "curl" && !curl_is_safe(args) {
-            return false;
-        }
-
-        // sqlite3 requires either a safe read dot-command, or
-        // SELECT/PRAGMA/WITH gated by -readonly and free of write keywords.
-        if first.as_str() == "sqlite3"
-            && (cmd.contains('\n') || cmd.contains('\r') || !sqlite3_is_safe(args))
-        {
-            return false;
-        }
-
-        match first.as_str() {
-            "find" if args.iter().any(|t| BAD_FIND.contains(&t.as_str())) => return false,
-            "sort"
-                if args.iter().any(|t| {
-                    t.starts_with("--output")
-                        || (t.starts_with('-') && !t.starts_with("--") && t.contains('o'))
-                }) =>
-            {
-                return false
-            }
-            "git" => {
-                let Some(sub) = args.first() else {
-                    return false;
-                };
-                if !SAFE_GIT.contains(&sub.as_str()) {
-                    return false;
-                }
-                if args.iter().any(|t| {
-                    t.starts_with("--output")
-                        || t.starts_with("--ext-diff")
-                        || t.starts_with("--open-files-in-pager")
-                        || t.starts_with("-O")
-                }) {
-                    return false;
-                }
-                // `git branch` without a positional is a listing (safe).
-                // `git branch <name>` / `-d` / `-D` / `-m` / `-M` / `--delete`
-                // / `--move` / `--copy` / `-c` / `--edit-description` /
-                // `--set-upstream-to` are mutations and are refused.
-                if sub.as_str() == "branch" {
-                    let mutarg = args.iter().skip(1).any(|t| {
-                        matches!(
-                            t.as_str(),
-                            "-d" | "-D"
-                                | "-m"
-                                | "-M"
-                                | "-c"
-                                | "-C"
-                                | "-f"
-                                | "--delete"
-                                | "--move"
-                                | "--copy"
-                                | "--edit-description"
-                                | "--set-upstream-to"
-                                | "--unset-upstream"
-                        ) || (!t.starts_with('-') && t != "branch")
-                    });
-                    if mutarg {
-                        return false;
-                    }
-                }
-            }
-            "tail"
-                if args.iter().any(|t| {
-                    matches!(t.as_str(), "-f" | "-F" | "--follow") || t.starts_with("--follow=")
-                }) =>
-            {
-                return false
-            }
-            "ss" if args.iter().any(|t| t == "-K" || t == "--kill") => return false,
-            "ulimit" if args.iter().any(|t| t != "-a") => return false,
-            "date"
-                if args.iter().any(|t| {
-                    let s = t.as_str();
-                    s == "-s"
-                        || s.starts_with("--set")
-                        || !(s.starts_with('-') || s.starts_with('+'))
-                }) =>
-            {
-                return false
-            }
-            _ => {}
         }
     }
     true
+}
+
+fn is_safe_command_segment(seg: &str, cmd: &str) -> bool {
+    let mut toks: Vec<String> = seg.split_whitespace().map(norm).collect();
+    if toks.is_empty() {
+        return false;
+    }
+    match toks.first().map(String::as_str) {
+        Some("for") | Some("case") | Some("[") | Some("[[") => return true,
+        Some("fi") | Some("done") | Some("esac") | Some("}") if toks.len() == 1 => return true,
+        _ => {}
+    }
+    while matches!(
+        toks.first().map(String::as_str),
+        Some("if" | "then" | "else" | "elif" | "do" | "while" | "until" | "!" | "{")
+    ) {
+        toks.remove(0);
+    }
+    if toks.is_empty() || matches!(toks[0].as_str(), "[" | "[[") {
+        return true;
+    }
+    let Some(first) = toks.first() else {
+        return false;
+    };
+    let args = &toks[1..];
+    if is_safe_pytest_invocation(first.as_str(), args) {
+        return true;
+    }
+    if !SAFE_COMMANDS.contains(&first.as_str()) {
+        return false;
+    }
+    match first.as_str() {
+        "sed" => sed_is_safe(args),
+        "cargo" => cargo_is_safe(args),
+        "curl" => curl_is_safe(args),
+        "sqlite3" => !(cmd.contains('\n') || cmd.contains('\r') || !sqlite3_is_safe(args)),
+        "find" => !args.iter().any(|t| BAD_FIND.contains(&t.as_str())),
+        "sort" => !args.iter().any(|t| {
+            t.starts_with("--output")
+                || (t.starts_with('-') && !t.starts_with("--") && t.contains('o'))
+        }),
+        "git" => is_safe_git_command(args),
+        "tail" => !args.iter().any(|t| {
+            matches!(t.as_str(), "-f" | "-F" | "--follow") || t.starts_with("--follow=")
+        }),
+        "ss" => !args.iter().any(|t| t == "-K" || t == "--kill"),
+        "ulimit" => !args.iter().any(|t| t != "-a"),
+        "date" => !args.iter().any(|t| {
+            let s = t.as_str();
+            s == "-s" || s.starts_with("--set") || !(s.starts_with('-') || s.starts_with('+'))
+        }),
+        _ => true,
+    }
+}
+
+pub(crate) fn is_read_only_safe_command(cmd: &str) -> bool {
+    let Some(segments) = split_safe_command_segments(cmd) else {
+        return false;
+    };
+    segments.iter().all(|seg| is_safe_command_segment(seg, cmd))
 }
 
 /// True when `action` must be refused under a READ-ONLY contract.

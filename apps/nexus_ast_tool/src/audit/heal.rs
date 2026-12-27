@@ -20,6 +20,12 @@ struct GateOutcome {
     static_error: String,
 }
 
+enum PocOutcome {
+    Halted,
+    Proceed(Option<bool>),
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn auto_heal_finding(
     finding: &SecurityFinding,
     classification: &str,
@@ -47,26 +53,22 @@ pub(super) fn auto_heal_finding(
     };
 
     let lines: Vec<&str> = file_source.lines().collect();
-
     let Some((live_sink_start, live_sink_end)) = resolve_anchor(&file_source, &finding) else {
         println!("        [ℹ️ Already Resolved] Sink lines no longer present. Marked clean.");
         state.already_resolved_count += 1;
         return Ok(());
     };
 
-    let live_sink_line = live_sink_start + 1;
-
     let is_secondary_fetch = finding.sink_text.contains("$result = mysqli_query")
         || finding.sink_text.contains("$result=mysqli_query");
-
     let has_prior_prepare = lines[..live_sink_start]
         .iter()
         .any(|l| l.contains("$stmt = $con->prepare") || l.contains("$stmt=$con->prepare"));
     let (cleaned_patch, effective_start, effective_end) = if is_secondary_fetch && has_prior_prepare
     {
         println!(
-                "        [⚡ Deterministic Splice] Connecting secondary fetch to active prepared statement."
-            );
+            "        [⚡ Deterministic Splice] Connecting secondary fetch to active prepared statement."
+        );
         ("$result = $stmt->get_result();".to_string(), live_sink_start, live_sink_end)
     } else {
         match generate_retry_patch(
@@ -75,7 +77,7 @@ pub(super) fn auto_heal_finding(
             &lines,
             live_sink_start,
             live_sink_end,
-            live_sink_line,
+            live_sink_start + 1,
             lang_str,
             rules,
         ) {
@@ -88,6 +90,78 @@ pub(super) fn auto_heal_finding(
         }
     };
 
+    if let Some(rejection_msg) =
+        validate_heal_patch(finding, &lines, effective_start, effective_end, &cleaned_patch)
+    {
+        println!("        [❌ Patch Rejected] {}", rejection_msg);
+        state.failed_fix_count += 1;
+        return Ok(());
+    }
+
+    let (new_source, patch_text) =
+        build_patched_source(&file_source, &lines, effective_start, effective_end, &cleaned_patch);
+    let gate = run_verification_gates(
+        finding,
+        &file_source,
+        &new_source,
+        &cleaned_patch,
+        &patch_text,
+        effective_start,
+        lang_str,
+        rules,
+    );
+
+    if gate.syntax_ok && gate.semantic_ok && gate.ast_ok && gate.static_ok {
+        if let PocOutcome::Proceed(poc_result) = verify_heal_poc(
+            finding,
+            classification,
+            reason,
+            llm_severity,
+            &lines,
+            effective_start,
+            effective_end,
+            &cleaned_patch,
+            poc_verify,
+            state,
+        ) {
+            commit_accepted_heal_patch(
+                finding,
+                classification,
+                reason,
+                llm_severity,
+                lang_str,
+                heal_sandbox,
+                &edit_path,
+                &new_source,
+                &cleaned_patch,
+                gate.lint,
+                poc_result,
+                state,
+            );
+        }
+        return Ok(());
+    }
+
+    record_rejected_heal_patch(
+        finding,
+        classification,
+        reason,
+        llm_severity,
+        lang_str,
+        &cleaned_patch,
+        &gate,
+        state,
+    );
+    Ok(())
+}
+
+fn validate_heal_patch(
+    finding: &SecurityFinding,
+    lines: &[&str],
+    effective_start: usize,
+    effective_end: usize,
+    cleaned_patch: &str,
+) -> Option<&'static str> {
     let has_exec_line = cleaned_patch.lines().any(|l| {
         let t = l.trim();
         !t.is_empty()
@@ -98,22 +172,14 @@ pub(super) fn auto_heal_finding(
             && !t.starts_with("*/")
     });
     if cleaned_patch.trim().is_empty() || !has_exec_line {
-        println!("        [❌ Patch Rejected] Empty or comment-only replacement.");
-        state.failed_fix_count += 1;
-        return Ok(());
+        return Some("Empty or comment-only replacement.");
     }
     if cleaned_patch.contains("\"payload\"") {
-        println!("        [❌ Patch Rejected] Unwrapped JSON payload marker detected.");
-        state.failed_fix_count += 1;
-        return Ok(());
+        return Some("Unwrapped JSON payload marker detected.");
     }
     let orig_slice = lines[effective_start..=effective_end].join("\n");
     if cleaned_patch.trim_start().starts_with('.') && !orig_slice.trim_start().starts_with('.') {
-        println!(
-            "        [❌ Patch Rejected] Patch starts with '.' and dropped the receiver/query call."
-        );
-        state.failed_fix_count += 1;
-        return Ok(());
+        return Some("Patch starts with '.' and dropped the receiver/query call.");
     }
     if finding.pattern_name == "SQL_INJECTION"
         && matches!(
@@ -125,141 +191,153 @@ pub(super) fn auto_heal_finding(
         && !cleaned_patch.contains(".query(")
         && !cleaned_patch.contains(".execute(")
     {
-        println!(
-            "        [❌ Patch Rejected] Patch dropped the database .query()/.execute() call."
-        );
-        state.failed_fix_count += 1;
-        return Ok(());
+        return Some("Patch dropped the database .query()/.execute() call.");
     }
+    None
+}
 
-    let (new_source, patch_text) =
-        build_patched_source(&file_source, &lines, effective_start, effective_end, &cleaned_patch);
-
-    let GateOutcome {
-        ts_ok,
-        lint,
-        syntax_ok,
-        semantic_ok,
-        semantic_error,
-        ast_ok,
-        static_ok,
-        static_error,
-    } = run_verification_gates(
-        finding,
-        &file_source,
-        &new_source,
-        &cleaned_patch,
-        &patch_text,
-        effective_start,
-        lang_str,
-        rules,
-    );
-
-    if syntax_ok && semantic_ok && ast_ok && static_ok {
-        let poc_result = if poc_verify {
-            let outcome = verify_poc_against_patch(
-                &finding,
-                &lines[effective_start.saturating_sub(5)
-                    ..=(effective_end + 5).min(lines.len().saturating_sub(1))]
-                    .join("\n"),
-                &cleaned_patch,
-            );
-            println!("        [🧪 PoC Gate] {}", outcome.detail);
-            match (outcome.executed, outcome.exploited_before, outcome.blocked_after) {
-                (true, Some(true), Some(true)) => Some(true),
-                (true, Some(true), Some(false)) => Some(false),
-                _ => None,
-            }
-        } else {
-            None
-        };
-
-        if poc_strict_mode() && poc_verify && poc_result.is_none() {
-            state.unconfirmed_count += 1;
-            println!("        [⚠️ Patch Unconfirmed] PoC did not demonstrate exploit-then-block. Nothing was written.");
-            state.audit_records.push(AuditFindingRecord {
-                finding: finding.clone(),
-                triage_state: classification.to_string(),
-                triage_reason: Some(reason.to_string()),
-                model_severity: Some(llm_severity.to_string()),
-                remediation_status: "UNCONFIRMED".to_string(),
-                remediation_detail: Some(cleaned_patch.clone()),
-                poc_verified: None,
-            });
-            return Ok(());
-        }
-
-        if poc_strict_mode() && poc_result == Some(false) {
-            state.failed_fix_count += 1;
-            println!("        [❌ Patch Rejected] PoC verification failed.");
-            state.audit_records.push(AuditFindingRecord {
-                finding: finding.clone(),
-                triage_state: classification.to_string(),
-                triage_reason: Some(reason.to_string()),
-                model_severity: Some(llm_severity.to_string()),
-                remediation_status: "REJECTED".to_string(),
-                remediation_detail: Some("PoC verification failed".to_string()),
-                poc_verified: poc_result,
-            });
-            return Ok(());
-        }
-
-        if let Err(e) = fs::write(&edit_path, &new_source) {
-            println!("        [❌ Patch Error] I/O write error: {}", e);
-            state.failed_fix_count += 1;
-            return Ok(());
-        }
-        if !state.written_files.contains(&edit_path) {
-            state.written_files.push(edit_path.clone());
-        }
-        if heal_sandbox.is_some() && !state.sandbox_modified_files.contains(&finding.path) {
-            state.sandbox_modified_files.push(finding.path.clone());
-        }
-        state.fixed_count += 1;
-        println!(
-            "        [✅ Patch Accepted] Syntax OK, semantic checks passed, \
-            AST rescan confirms sink eliminated. Runtime behavior NOT verified \
-            (runtime unverified)."
+#[allow(clippy::too_many_arguments)]
+fn verify_heal_poc(
+    finding: &SecurityFinding,
+    classification: &str,
+    reason: &str,
+    llm_severity: &str,
+    lines: &[&str],
+    effective_start: usize,
+    effective_end: usize,
+    cleaned_patch: &str,
+    poc_verify: bool,
+    state: &mut AuditState,
+) -> PocOutcome {
+    let poc_result = if poc_verify {
+        let outcome = verify_poc_against_patch(
+            &finding,
+            &lines[effective_start.saturating_sub(5)
+                ..=(effective_end + 5).min(lines.len().saturating_sub(1))]
+                .join("\n"),
+            cleaned_patch,
         );
-        let md_heading = if poc_result == Some(true) {
-            "### Recommended Patch (Auto-Healed, PoC-Verified)\n"
-        } else if lint == Some(true) {
-            concat!(
-                "### Recommended Patch (Auto-Healed, Lint+AST Verified; ",
-                "Runtime Unverified)\n"
-            )
-        } else {
-            concat!(
-                "### Recommended Patch (Auto-Healed, AST+Semantic Verified; ",
-                "Runtime Unverified)\n"
-            )
-        };
-        state.report_md.push_str(md_heading);
-        state.report_md.push_str(&format!(
-            "```{}\n{}\n```\n\n---\n\n",
-            lang_str.to_lowercase(),
-            cleaned_patch
-        ));
+        println!("        [🧪 PoC Gate] {}", outcome.detail);
+        match (outcome.executed, outcome.exploited_before, outcome.blocked_after) {
+            (true, Some(true), Some(true)) => Some(true),
+            (true, Some(true), Some(false)) => Some(false),
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    if poc_strict_mode() && poc_verify && poc_result.is_none() {
+        state.unconfirmed_count += 1;
+        println!("        [⚠️ Patch Unconfirmed] PoC did not demonstrate exploit-then-block. Nothing was written.");
         state.audit_records.push(AuditFindingRecord {
             finding: finding.clone(),
             triage_state: classification.to_string(),
             triage_reason: Some(reason.to_string()),
             model_severity: Some(llm_severity.to_string()),
-            remediation_status: "FIXED".to_string(),
-            remediation_detail: Some(cleaned_patch.clone()),
-            poc_verified: poc_result,
+            remediation_status: "UNCONFIRMED".to_string(),
+            remediation_detail: Some(cleaned_patch.to_string()),
+            poc_verified: None,
         });
-        return Ok(());
+        return PocOutcome::Halted;
     }
 
-    let reject_reason = if !ts_ok {
+    if poc_strict_mode() && poc_result == Some(false) {
+        state.failed_fix_count += 1;
+        println!("        [❌ Patch Rejected] PoC verification failed.");
+        state.audit_records.push(AuditFindingRecord {
+            finding: finding.clone(),
+            triage_state: classification.to_string(),
+            triage_reason: Some(reason.to_string()),
+            model_severity: Some(llm_severity.to_string()),
+            remediation_status: "REJECTED".to_string(),
+            remediation_detail: Some("PoC verification failed".to_string()),
+            poc_verified: poc_result,
+        });
+        return PocOutcome::Halted;
+    }
+
+    PocOutcome::Proceed(poc_result)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn commit_accepted_heal_patch(
+    finding: &SecurityFinding,
+    classification: &str,
+    reason: &str,
+    llm_severity: &str,
+    lang_str: &str,
+    heal_sandbox: &Option<HealSandbox>,
+    edit_path: &std::path::Path,
+    new_source: &str,
+    cleaned_patch: &str,
+    lint: Option<bool>,
+    poc_result: Option<bool>,
+    state: &mut AuditState,
+) {
+    if let Err(e) = fs::write(edit_path, new_source) {
+        println!("        [❌ Patch Error] I/O write error: {}", e);
+        state.failed_fix_count += 1;
+        return;
+    }
+    if !state.written_files.iter().any(|p| p.as_path() == edit_path) {
+        state.written_files.push(edit_path.to_path_buf());
+    }
+    if heal_sandbox.is_some() && !state.sandbox_modified_files.contains(&finding.path) {
+        state.sandbox_modified_files.push(finding.path.clone());
+    }
+    state.fixed_count += 1;
+    println!(
+        "        [✅ Patch Accepted] Syntax OK, semantic checks passed, \
+        AST rescan confirms sink eliminated. Runtime behavior NOT verified \
+        (runtime unverified)."
+    );
+    let md_heading = if poc_result == Some(true) {
+        "### Recommended Patch (Auto-Healed, PoC-Verified)\n"
+    } else if lint == Some(true) {
+        concat!("### Recommended Patch (Auto-Healed, Lint+AST Verified; ", "Runtime Unverified)\n")
+    } else {
+        concat!(
+            "### Recommended Patch (Auto-Healed, AST+Semantic Verified; ",
+            "Runtime Unverified)\n"
+        )
+    };
+    state.report_md.push_str(md_heading);
+    state.report_md.push_str(&format!(
+        "```{}\n{}\n```\n\n---\n\n",
+        lang_str.to_lowercase(),
+        cleaned_patch
+    ));
+    state.audit_records.push(AuditFindingRecord {
+        finding: finding.clone(),
+        triage_state: classification.to_string(),
+        triage_reason: Some(reason.to_string()),
+        model_severity: Some(llm_severity.to_string()),
+        remediation_status: "FIXED".to_string(),
+        remediation_detail: Some(cleaned_patch.to_string()),
+        poc_verified: poc_result,
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_rejected_heal_patch(
+    finding: &SecurityFinding,
+    classification: &str,
+    reason: &str,
+    llm_severity: &str,
+    lang_str: &str,
+    cleaned_patch: &str,
+    gate: &GateOutcome,
+    state: &mut AuditState,
+) {
+    let reject_reason = if !gate.ts_ok {
         "tree-sitter syntax gate failed"
-    } else if lint == Some(false) {
+    } else if gate.lint == Some(false) {
         "external linter rejected the patch"
-    } else if !semantic_ok {
-        &semantic_error
-    } else if !static_ok {
-        &static_error
+    } else if !gate.semantic_ok {
+        &gate.semantic_error
+    } else if !gate.static_ok {
+        &gate.static_error
     } else {
         "AST rescan still detects the sink"
     };
@@ -281,7 +359,6 @@ pub(super) fn auto_heal_finding(
         remediation_detail: Some(reject_reason.to_string()),
         poc_verified: None,
     });
-    Ok(())
 }
 
 fn narrow_js_chain_end(

@@ -145,8 +145,8 @@ impl ActionGate {
         Self { sandbox: ExecutionSandbox { active_capabilities: caps } }
     }
 
-    pub fn approve(&self, command: &MotorCommand) -> Result<()> {
-        let action_capability = match &command.action {
+    fn required_capability_for(action: &MotorAction) -> crate::policy::Capability {
+        match action {
             MotorAction::ExecuteCommand { .. } | MotorAction::RunTests { .. } => {
                 crate::policy::Capability::ExecuteSystemCall
             }
@@ -165,17 +165,64 @@ impl ActionGate {
             | MotorAction::SearchMemory { .. }
             | MotorAction::ScrapeUrl { .. } => crate::policy::Capability::ReadSubstrate,
             MotorAction::Halt { .. } => crate::policy::Capability::HaltCognition,
-        };
+        }
+    }
 
-        if command.required_capability != action_capability {
+    fn validate_execute_command_action(&self, cmd_str: &str) -> Result<()> {
+        let cmd_lower = cmd_str.to_lowercase();
+        if cmd_lower.contains("rm -rf /")
+            || cmd_lower.contains("rm -rf ~")
+            || cmd_lower.contains("mkfs")
+        {
             return Err(anyhow!(
-                "ACTION_GATE_CAPABILITY_MISMATCH: action requires {:?}, command declares {:?}",
-                action_capability,
-                command.required_capability
+                "ACTION_GATE_SECURITY_VIOLATION: Destructive command blocked: '{}'",
+                cmd_str
             ));
         }
+        if command_inspects_secrets(&cmd_lower) {
+            return Err(anyhow!(
+                "ACTION_GATE_SECURITY_VIOLATION: Secret inspection command blocked: '{}'",
+                cmd_str
+            ));
+        }
+        self.sandbox
+            .validate_intent("execute_command")
+            .map_err(|e| anyhow!("ACTION_GATE_POLICY_FAULT: {}", e))
+    }
 
-        match &command.action {
+    fn validate_scrape_url_action(&self, url: &str, prompt: &str) -> Result<()> {
+        let lower = url.to_lowercase();
+        if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+            return Err(anyhow!(
+                "ACTION_GATE_SECURITY_VIOLATION: Scrape URL must use http:// or https://: '{}'",
+                url
+            ));
+        }
+        let after_scheme = if lower.starts_with("https://") { &url[8..] } else { &url[7..] };
+        let host_only = after_scheme.split(['/', '?', '#']).next().unwrap_or(after_scheme);
+        if host_only.trim().is_empty() {
+            return Err(anyhow!("ACTION_GATE_SECURITY_VIOLATION: Scrape URL has no host."));
+        }
+        if crate::secrets_guard::host_is_private(host_only) {
+            return Err(anyhow!(
+                "ACTION_GATE_SECURITY_VIOLATION: Scrape URL targets a private host: '{}'. \
+                 NOTE: string-only check; does NOT resolve DNS or follow redirects. \
+                 A public host that 302s to a private address is still allowed through.",
+                host_only
+            ));
+        }
+        if prompt.trim().is_empty() {
+            return Err(anyhow!(
+                "ACTION_GATE_SECURITY_VIOLATION: Scrape extraction prompt cannot be empty."
+            ));
+        }
+        self.sandbox
+            .validate_intent("scrape_url")
+            .map_err(|e| anyhow!("ACTION_GATE_POLICY_FAULT: {}", e))
+    }
+
+    fn validate_mutation_action(&self, action: &MotorAction) -> Result<()> {
+        match action {
             MotorAction::PolyglotAstPatch { path, .. } => {
                 if path.contains("..") {
                     return Err(anyhow!(
@@ -184,33 +231,18 @@ impl ActionGate {
                 }
                 self.sandbox
                     .validate_intent("patch_function")
-                    .map_err(|e| anyhow!("ACTION_GATE_POLICY_FAULT: {}", e))?;
+                    .map_err(|e| anyhow!("ACTION_GATE_POLICY_FAULT: {}", e))
             }
-            MotorAction::PatchFile { .. } => {
+            MotorAction::PatchFile { path, .. } => {
+                if path.contains("..") {
+                    return Err(anyhow!(
+                        "ACTION_GATE_SECURITY_VIOLATION: Path traversal detected: '{}'",
+                        path
+                    ));
+                }
                 self.sandbox
                     .validate_intent("patch_file")
-                    .map_err(|e| anyhow!("ACTION_GATE_POLICY_FAULT: {}", e))?;
-            }
-            MotorAction::ExecuteCommand { command: cmd_str } => {
-                let cmd_lower = cmd_str.to_lowercase();
-                if cmd_lower.contains("rm -rf /")
-                    || cmd_lower.contains("rm -rf ~")
-                    || cmd_lower.contains("mkfs")
-                {
-                    return Err(anyhow!(
-                        "ACTION_GATE_SECURITY_VIOLATION: Destructive command blocked: '{}'",
-                        cmd_str
-                    ));
-                }
-                if command_inspects_secrets(&cmd_lower) {
-                    return Err(anyhow!(
-                        "ACTION_GATE_SECURITY_VIOLATION: Secret inspection command blocked: '{}'",
-                        cmd_str
-                    ));
-                }
-                self.sandbox
-                    .validate_intent("execute_command")
-                    .map_err(|e| anyhow!("ACTION_GATE_POLICY_FAULT: {}", e))?;
+                    .map_err(|e| anyhow!("ACTION_GATE_POLICY_FAULT: {}", e))
             }
             MotorAction::WriteFile { path, content } => {
                 if path.contains("..") {
@@ -224,49 +256,18 @@ impl ActionGate {
                 }
                 self.sandbox
                     .validate_intent("write_file")
-                    .map_err(|e| anyhow!("ACTION_GATE_POLICY_FAULT: {}", e))?;
+                    .map_err(|e| anyhow!("ACTION_GATE_POLICY_FAULT: {}", e))
             }
-            MotorAction::ReadFile { path } => {
-                if crate::secrets_guard::is_secret_path(path) {
+            MotorAction::ReplaceLines { path, .. } => {
+                if path.contains("..") {
                     return Err(anyhow!(
-                        "ACTION_GATE_SECURITY_VIOLATION: secret material read blocked: '{}'",
+                        "ACTION_GATE_SECURITY_VIOLATION: Path traversal detected: '{}'",
                         path
                     ));
                 }
-                self.sandbox
-                    .validate_intent("read_file")
-                    .map_err(|e| anyhow!("ACTION_GATE_POLICY_FAULT: {}", e))?;
-            }
-            MotorAction::ReadFunction { .. } => {
-                self.sandbox
-                    .validate_intent("read_function")
-                    .map_err(|e| anyhow!("ACTION_GATE_POLICY_FAULT: {}", e))?;
-            }
-            MotorAction::ReadFileChunk { path, .. } => {
-                if crate::secrets_guard::is_secret_path(path) {
-                    return Err(anyhow!(
-                        "ACTION_GATE_SECURITY_VIOLATION: secret material read blocked: '{}'",
-                        path
-                    ));
-                }
-                self.sandbox
-                    .validate_intent("read_file_chunk")
-                    .map_err(|e| anyhow!("ACTION_GATE_POLICY_FAULT: {}", e))?;
-            }
-            MotorAction::SearchCode { .. } => {
-                self.sandbox
-                    .validate_intent("search_code")
-                    .map_err(|e| anyhow!("ACTION_GATE_POLICY_FAULT: {}", e))?;
-            }
-            MotorAction::ReplaceLines { .. } => {
                 self.sandbox
                     .validate_intent("replace_lines")
-                    .map_err(|e| anyhow::anyhow!("ACTION_GATE_POLICY_FAULT: {}", e))?;
-            }
-            MotorAction::RunTests { .. } => {
-                self.sandbox
-                    .validate_intent("run_tests")
-                    .map_err(|e| anyhow::anyhow!("ACTION_GATE_POLICY_FAULT: {}", e))?;
+                    .map_err(|e| anyhow::anyhow!("ACTION_GATE_POLICY_FAULT: {}", e))
             }
             MotorAction::AtomicPatch { patches } => {
                 for patch in patches {
@@ -277,7 +278,7 @@ impl ActionGate {
                 }
                 self.sandbox
                     .validate_intent("write_file")
-                    .map_err(|e| anyhow::anyhow!("ACTION_GATE_POLICY_FAULT: {}", e))?;
+                    .map_err(|e| anyhow::anyhow!("ACTION_GATE_POLICY_FAULT: {}", e))
             }
             MotorAction::DiffPatch { path, .. } => {
                 if path.contains("..") {
@@ -288,7 +289,7 @@ impl ActionGate {
                 }
                 self.sandbox
                     .validate_intent("diff_patch")
-                    .map_err(|e| anyhow!("ACTION_GATE_POLICY_FAULT: {}", e))?;
+                    .map_err(|e| anyhow!("ACTION_GATE_POLICY_FAULT: {}", e))
             }
             MotorAction::PatchFunction { path, .. } => {
                 if path.contains("..") {
@@ -299,61 +300,101 @@ impl ActionGate {
                 }
                 self.sandbox
                     .validate_intent("patch_function")
-                    .map_err(|e| anyhow!("ACTION_GATE_POLICY_FAULT: {}", e))?;
+                    .map_err(|e| anyhow!("ACTION_GATE_POLICY_FAULT: {}", e))
             }
-            MotorAction::SearchMemory { .. } => {
-                self.sandbox
-                    .validate_intent("search_memory")
-                    .map_err(|e| anyhow!("ACTION_GATE_POLICY_FAULT: {}", e))?;
-            }
-            MotorAction::ScrapeUrl { url, prompt } => {
-                let lower = url.to_lowercase();
-                if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+            MotorAction::SynthesizeReport { output_path, .. } => {
+                if output_path.contains("..") {
                     return Err(anyhow!(
-                        "ACTION_GATE_SECURITY_VIOLATION: Scrape URL must use http:// or https://: '{}'",
-                        url
+                        "ACTION_GATE_SECURITY_VIOLATION: Path traversal detected: '{}'",
+                        output_path
                     ));
                 }
-
-                let after_scheme =
-                    if lower.starts_with("https://") { &url[8..] } else { &url[7..] };
-                let host_only = after_scheme.split(['/', '?', '#']).next().unwrap_or(after_scheme);
-
-                if host_only.trim().is_empty() {
-                    return Err(anyhow!("ACTION_GATE_SECURITY_VIOLATION: Scrape URL has no host."));
-                }
-
-                if crate::secrets_guard::host_is_private(host_only) {
-                    return Err(anyhow!(
-                        "ACTION_GATE_SECURITY_VIOLATION: Scrape URL targets a private host: '{}'. \
-                         NOTE: string-only check; does NOT resolve DNS or follow redirects. \
-                         A public host that 302s to a private address is still allowed through.",
-                        host_only
-                    ));
-                }
-
-                if prompt.trim().is_empty() {
-                    return Err(anyhow!(
-                        "ACTION_GATE_SECURITY_VIOLATION: Scrape extraction prompt cannot be empty."
-                    ));
-                }
-
-                self.sandbox
-                    .validate_intent("scrape_url")
-                    .map_err(|e| anyhow!("ACTION_GATE_POLICY_FAULT: {}", e))?;
-            }
-            MotorAction::SynthesizeReport { .. } => {
                 self.sandbox
                     .validate_intent("write_file")
-                    .map_err(|e| anyhow!("ACTION_GATE_POLICY_FAULT: {}", e))?;
+                    .map_err(|e| anyhow!("ACTION_GATE_POLICY_FAULT: {}", e))
             }
-            MotorAction::Halt { .. } => {
+            MotorAction::ExecuteCommand { .. }
+            | MotorAction::RunTests { .. }
+            | MotorAction::ReadFile { .. }
+            | MotorAction::ReadFunction { .. }
+            | MotorAction::ReadFileChunk { .. }
+            | MotorAction::SearchCode { .. }
+            | MotorAction::SearchMemory { .. }
+            | MotorAction::ScrapeUrl { .. }
+            | MotorAction::Halt { .. } => Err(anyhow!(
+                "ACTION_GATE_POLICY_FAULT: non-mutation action routed to validate_mutation_action"
+            )),
+        }
+    }
+
+    pub fn approve(&self, command: &MotorCommand) -> Result<()> {
+        let action_capability = Self::required_capability_for(&command.action);
+        if command.required_capability != action_capability {
+            return Err(anyhow!(
+                "ACTION_GATE_CAPABILITY_MISMATCH: action requires {:?}, command declares {:?}",
+                action_capability,
+                command.required_capability
+            ));
+        }
+
+        match &command.action {
+            MotorAction::ExecuteCommand { command: cmd_str } => {
+                self.validate_execute_command_action(cmd_str)
+            }
+            MotorAction::ReadFile { path } => {
+                if crate::secrets_guard::is_secret_path(path) {
+                    return Err(anyhow!(
+                        "ACTION_GATE_SECURITY_VIOLATION: secret material read blocked: '{}'",
+                        path
+                    ));
+                }
                 self.sandbox
-                    .validate_intent("halt")
-                    .map_err(|e| anyhow!("ACTION_GATE_POLICY_FAULT: {}", e))?;
+                    .validate_intent("read_file")
+                    .map_err(|e| anyhow!("ACTION_GATE_POLICY_FAULT: {}", e))
+            }
+            MotorAction::ReadFunction { .. } => self
+                .sandbox
+                .validate_intent("read_function")
+                .map_err(|e| anyhow!("ACTION_GATE_POLICY_FAULT: {}", e)),
+            MotorAction::ReadFileChunk { path, .. } => {
+                if crate::secrets_guard::is_secret_path(path) {
+                    return Err(anyhow!(
+                        "ACTION_GATE_SECURITY_VIOLATION: secret material read blocked: '{}'",
+                        path
+                    ));
+                }
+                self.sandbox
+                    .validate_intent("read_file_chunk")
+                    .map_err(|e| anyhow!("ACTION_GATE_POLICY_FAULT: {}", e))
+            }
+            MotorAction::SearchCode { .. } => self
+                .sandbox
+                .validate_intent("search_code")
+                .map_err(|e| anyhow!("ACTION_GATE_POLICY_FAULT: {}", e)),
+            MotorAction::RunTests { .. } => self
+                .sandbox
+                .validate_intent("run_tests")
+                .map_err(|e| anyhow::anyhow!("ACTION_GATE_POLICY_FAULT: {}", e)),
+            MotorAction::SearchMemory { .. } => self
+                .sandbox
+                .validate_intent("search_memory")
+                .map_err(|e| anyhow!("ACTION_GATE_POLICY_FAULT: {}", e)),
+            MotorAction::ScrapeUrl { url, prompt } => self.validate_scrape_url_action(url, prompt),
+            MotorAction::Halt { .. } => self
+                .sandbox
+                .validate_intent("halt")
+                .map_err(|e| anyhow!("ACTION_GATE_POLICY_FAULT: {}", e)),
+            MotorAction::WriteFile { .. }
+            | MotorAction::ReplaceLines { .. }
+            | MotorAction::AtomicPatch { .. }
+            | MotorAction::DiffPatch { .. }
+            | MotorAction::PatchFunction { .. }
+            | MotorAction::PatchFile { .. }
+            | MotorAction::SynthesizeReport { .. }
+            | MotorAction::PolyglotAstPatch { .. } => {
+                self.validate_mutation_action(&command.action)
             }
         }
-        Ok(())
     }
 
     /// Approve a motor command, additionally enforcing that a forced
@@ -666,6 +707,31 @@ mod authorization_boundary_regression_tests {
         );
         assert!(gate.approve(&cmd).is_ok());
     }
+
+    #[test]
+    fn patch_file_and_replace_lines_reject_traversal() {
+        let gate = ActionGate::with_capabilities(vec![Capability::WriteSubstrate]);
+        let patch_cmd = command(
+            MotorAction::PatchFile {
+                path: "../escape.txt".to_string(),
+                target: "old".to_string(),
+                replacement: "new".to_string(),
+            },
+            Capability::WriteSubstrate,
+        );
+        assert!(gate.approve(&patch_cmd).is_err());
+
+        let replace_cmd = command(
+            MotorAction::ReplaceLines {
+                path: "../escape.txt".to_string(),
+                start_line: 1,
+                end_line: 1,
+                replacement: "new".to_string(),
+            },
+            Capability::WriteSubstrate,
+        );
+        assert!(gate.approve(&replace_cmd).is_err());
+    }
 }
 
 #[cfg(test)]
@@ -739,7 +805,14 @@ pub fn check_expected_failure_action(
             }
             Ok(())
         }
-        _ => Ok(()),
+        MotorAction::RunTests { .. }
+        | MotorAction::ReadFile { .. }
+        | MotorAction::ReadFunction { .. }
+        | MotorAction::ReadFileChunk { .. }
+        | MotorAction::SearchCode { .. }
+        | MotorAction::SearchMemory { .. }
+        | MotorAction::ScrapeUrl { .. }
+        | MotorAction::Halt { .. } => Ok(()),
     }
 }
 

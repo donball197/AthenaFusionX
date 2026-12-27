@@ -230,7 +230,7 @@ pub fn command_condition_met(cmd: &str, evidence: &str) -> bool {
         return false;
     }
 
-    let stripped = strip_workspace_cd_prefix(cmd);
+    let stripped = strip_safe_prefixes(cmd);
     let want = cmd_hash(stripped);
     if hash_marker_present(&want, evidence) || cmd_ok_block_matches(&want, evidence) {
         return true;
@@ -240,7 +240,79 @@ pub fn command_condition_met(cmd: &str, evidence: &str) -> bool {
     // contains the required command as one segment. The required command
     // did run; it just wasn't the sole content of the block. Match on any
     // `&&`/`;`/`|` segment of any recorded [CMD_OK] Command payload.
-    command_segment_met(stripped, evidence)
+    if command_segment_met(stripped, evidence) {
+        return true;
+    }
+    if let Some(unwrapped) = strip_exit_report_wrapper(stripped) {
+        return command_segment_met(unwrapped, evidence);
+    }
+    false
+}
+
+fn strip_exit_report_wrapper(cmd: &str) -> Option<&str> {
+    cmd.strip_suffix("; c=$?; echo exit=$c; exit $c").map(str::trim_end)
+}
+
+/// Strip safe workspace `cd` and `export KEY=VAL &&`/`;` or `KEY=VAL ` env
+/// setup prefixes so `export PYTHONPATH=$PYTHONPATH:. && cmd` matches `cmd`.
+fn strip_safe_prefixes(mut cmd: &str) -> &str {
+    loop {
+        cmd = strip_workspace_cd_prefix(cmd).trim_start();
+        if let Some(rest) = strip_env_export_prefix(cmd).or_else(|| strip_inline_env_prefix(cmd)) {
+            cmd = rest.trim_start();
+            continue;
+        }
+        return cmd;
+    }
+}
+
+fn is_safe_env_value(val: &str) -> bool {
+    !val.is_empty()
+        && !val.contains("$(")
+        && !val.contains('`')
+        && !val.contains('\n')
+        && !val.contains('\n')
+}
+
+fn strip_env_export_prefix(s: &str) -> Option<&str> {
+    let rest = s.strip_prefix("export ")?.trim_start();
+    let (sep_pos, sep_len) = match (rest.find("&&"), rest.find(';')) {
+        (Some(a), Some(b)) => {
+            if a < b {
+                (a, 2)
+            } else {
+                (b, 1)
+            }
+        }
+        (Some(a), None) => (a, 2),
+        (None, Some(b)) => (b, 1),
+        (None, None) => return None,
+    };
+    let lhs = rest[..sep_pos].trim();
+    let (key, val) = lhs.split_once('=')?;
+    let key = key.trim();
+    let val = val.trim();
+    if key.is_empty()
+        || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        || val.split_whitespace().count() > 1
+        || !is_safe_env_value(val)
+    {
+        return None;
+    }
+    Some(rest[sep_pos + sep_len..].trim_start())
+}
+
+fn strip_inline_env_prefix(s: &str) -> Option<&str> {
+    let (first, rest) = s.split_once(char::is_whitespace)?;
+    let (key, val) = first.split_once('=')?;
+    if key.is_empty()
+        || !key.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        || !is_safe_env_value(val)
+    {
+        return None;
+    }
+    let after = rest.trim_start();
+    (!after.is_empty()).then_some(after)
 }
 
 /// True when any segment of any successful `[CMD_OK] Command:` payload
@@ -291,6 +363,7 @@ fn segment_match_line(line: &str, want_norm: &str) -> bool {
         if s.is_empty() {
             continue;
         }
+        let s = strip_safe_prefixes(s);
         let norm = normalize_cmd(s);
         let stripped = normalize_cmd(strip_trailing_display_pipe(s));
         if norm == want_norm || stripped == want_norm {
@@ -320,7 +393,7 @@ fn cmd_ok_block_matches(want: &str, evidence: &str) -> bool {
                 // A command counts as executed ONLY on a clean exit. A
                 // non-zero status must never satisfy the condition.
                 if status_line_ok(trimmed) {
-                    let no_cd = strip_workspace_cd_prefix(buf);
+                    let no_cd = strip_safe_prefixes(buf);
                     let stripped = strip_trailing_display_pipe(no_cd);
                     if cmd_hash(no_cd) == want || cmd_hash(stripped) == want {
                         return true;
@@ -487,6 +560,21 @@ pub(crate) fn wrap_for_exit_report(objective: &str, cmd: &str) -> String {
 #[cfg(test)]
 mod exit_report_tests {
     use super::wrap_for_exit_report as wrap;
+
+    #[test]
+    fn export_pythonpath_prefix_satisfies_wrapped_exit_command() {
+        let req = "python3 tmp/stress/a3/test_slugify.py; c=$?; echo exit=$c; exit $c";
+        let ev = concat!(
+            "[CMD_OK] Command: export PYTHONPATH=$PYTHONPATH:. && ",
+            "python3 tmp/stress/a3/test_slugify.py; c=$?; echo exit=$c; exit $c\n",
+            "Status: exit status: 0\nSTDOUT:\nAll tests passed!\nexit=0\n",
+        );
+        assert!(crate::cmd_match::command_condition_met(req, ev));
+        assert!(crate::cmd_match::command_condition_met(
+            "python3 tmp/stress/a3/test_slugify.py",
+            ev
+        ));
+    }
 
     #[test]
     fn wraps_only_when_asked() {

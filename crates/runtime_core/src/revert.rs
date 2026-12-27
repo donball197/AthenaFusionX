@@ -382,125 +382,219 @@ impl MutationSnapshot {
         Ok(Self { path: path.to_string(), resolved_path: target, state })
     }
 
-    pub fn restore_and_verify_no_journal(&self) -> RollbackReport {
-        match &self.state {
-            PreMutationState::Missing => {
-                let remove_res = match std::fs::symlink_metadata(&self.resolved_path) {
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                    Err(e) => Err(e.to_string()),
-                    Ok(_) => std::fs::remove_file(&self.resolved_path).map_err(|e| e.to_string()),
+    fn restore_missing_target(&self) -> RollbackReport {
+        let remove_res = match std::fs::symlink_metadata(&self.resolved_path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.to_string()),
+            Ok(_) => std::fs::remove_file(&self.resolved_path).map_err(|e| e.to_string()),
+        };
+        match remove_res {
+            Err(e) => RollbackReport {
+                path: self.path.clone(),
+                change_recorded: true,
+                action_taken: "remove_created_file".to_string(),
+                verified: false,
+                journal_persisted: false,
+                detail: format!("remove failed: {e}"),
+            },
+            Ok(()) => {
+                let absent = matches!(
+                    std::fs::symlink_metadata(&self.resolved_path),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound
+                );
+                RollbackReport {
+                    path: self.path.clone(),
+                    change_recorded: true,
+                    action_taken: "remove_created_file".to_string(),
+                    verified: absent,
+                    journal_persisted: false,
+                    detail: if absent {
+                        "confirmed absent".to_string()
+                    } else {
+                        "path still exists after remove".to_string()
+                    },
+                }
+            }
+        }
+    }
+
+    fn write_snapshot_bytes_atomically(
+        &self,
+        bytes: &[u8],
+        #[cfg(unix)] mode: u32,
+    ) -> Result<(), String> {
+        use std::io::Write;
+
+        let parent = self
+            .resolved_path
+            .parent()
+            .ok_or_else(|| "snapshot target has no parent".to_string())?;
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+
+        match std::fs::symlink_metadata(&self.resolved_path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err("refusing restore: target became a symlink".to_string());
+            }
+            Ok(meta) if !meta.is_file() => {
+                return Err("refusing restore: target is no longer a regular file".to_string());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+            _ => {}
+        }
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let temp = parent.join(format!(
+            ".afx-rollback-{}-{}-{}.tmp",
+            std::process::id(),
+            &crate::journal::hash_bytes(format!("{:?}", std::thread::current().id()).as_bytes())
+                [..12],
+            nanos
+        ));
+
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .map_err(|e| e.to_string())?;
+
+        let result = (|| -> Result<(), String> {
+            f.write_all(bytes).map_err(|e| e.to_string())?;
+            f.flush().map_err(|e| e.to_string())?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                f.set_permissions(std::fs::Permissions::from_mode(mode))
+                    .map_err(|e| e.to_string())?;
+            }
+            f.sync_all().map_err(|e| e.to_string())?;
+            drop(f);
+            std::fs::rename(&temp, &self.resolved_path).map_err(|e| e.to_string())?;
+
+            #[cfg(unix)]
+            std::fs::File::open(parent)
+                .and_then(|d| d.sync_all())
+                .map_err(|e| e.to_string())?;
+
+            Ok(())
+        })();
+
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+        result
+    }
+
+    fn verify_restored_file(&self, sha256: &str, #[cfg(unix)] mode: u32) -> RollbackReport {
+        match std::fs::read(&self.resolved_path) {
+            Ok(read_back) => {
+                let actual = crate::journal::hash_bytes(&read_back);
+                let hash_ok = actual == *sha256;
+                #[cfg(unix)]
+                let (mode_ok, mode_detail) = {
+                    use std::os::unix::fs::PermissionsExt;
+                    match std::fs::symlink_metadata(&self.resolved_path) {
+                        Ok(meta) => {
+                            let actual_mode = meta.permissions().mode() & 0o7777;
+                            (
+                                actual_mode == mode,
+                                format!("mode {:o} (expected {:o})", actual_mode, mode),
+                            )
+                        }
+                        Err(e) => (false, format!("mode stat failed: {e}")),
+                    }
                 };
-                match remove_res {
-                    Err(e) => RollbackReport {
+                #[cfg(not(unix))]
+                let (mode_ok, mode_detail) = (true, "mode check n/a".to_string());
+                let verified = hash_ok && mode_ok;
+                RollbackReport {
+                    path: self.path.clone(),
+                    change_recorded: true,
+                    action_taken: "restore_snapshot_bytes".to_string(),
+                    verified,
+                    journal_persisted: false,
+                    detail: if verified {
+                        format!("sha256 verified ({}), {}", &actual[..12], mode_detail)
+                    } else {
+                        format!(
+                            "hash_ok={} (expected {}, got {}), {}",
+                            hash_ok, sha256, actual, mode_detail
+                        )
+                    },
+                }
+            }
+            Err(e) => RollbackReport {
+                path: self.path.clone(),
+                change_recorded: true,
+                action_taken: "restore_snapshot_bytes".to_string(),
+                verified: false,
+                journal_persisted: false,
+                detail: format!("read-back failed: {e}"),
+            },
+        }
+    }
+
+    fn restore_symlink_target(&self, target: &std::path::PathBuf) -> RollbackReport {
+        #[cfg(unix)]
+        {
+            let _ = std::fs::remove_file(&self.resolved_path);
+            match std::os::unix::fs::symlink(target, &self.resolved_path) {
+                Err(e) => RollbackReport {
+                    path: self.path.clone(),
+                    change_recorded: true,
+                    action_taken: "restore_symlink".to_string(),
+                    verified: false,
+                    journal_persisted: false,
+                    detail: format!("symlink restore failed: {e}"),
+                },
+                Ok(()) => {
+                    let verified =
+                        std::fs::read_link(&self.resolved_path).ok().as_ref() == Some(target);
+                    RollbackReport {
                         path: self.path.clone(),
                         change_recorded: true,
-                        action_taken: "remove_created_file".to_string(),
-                        verified: false,
+                        action_taken: "restore_symlink".to_string(),
+                        verified,
                         journal_persisted: false,
-                        detail: format!("remove failed: {e}"),
-                    },
-                    Ok(()) => {
-                        let absent = matches!(
-                            std::fs::symlink_metadata(&self.resolved_path),
-                            Err(e) if e.kind() == std::io::ErrorKind::NotFound
-                        );
-                        RollbackReport {
-                            path: self.path.clone(),
-                            change_recorded: true,
-                            action_taken: "remove_created_file".to_string(),
-                            verified: absent,
-                            journal_persisted: false,
-                            detail: if absent {
-                                "confirmed absent".to_string()
-                            } else {
-                                "path still exists after remove".to_string()
-                            },
-                        }
+                        detail: if verified {
+                            "symlink target verified".to_string()
+                        } else {
+                            "symlink target mismatch".to_string()
+                        },
                     }
                 }
             }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = target;
+            RollbackReport {
+                path: self.path.clone(),
+                change_recorded: true,
+                action_taken: "restore_symlink".to_string(),
+                verified: false,
+                journal_persisted: false,
+                detail: "symlink restore unsupported on non-Unix".to_string(),
+            }
+        }
+    }
+
+    pub fn restore_and_verify_no_journal(&self) -> RollbackReport {
+        match &self.state {
+            PreMutationState::Missing => self.restore_missing_target(),
             PreMutationState::File {
                 sha256,
                 bytes,
                 #[cfg(unix)]
                 mode,
             } => {
-                let write_res = (|| -> Result<(), String> {
-                    use std::io::Write;
-
-                    let parent = self
-                        .resolved_path
-                        .parent()
-                        .ok_or_else(|| "snapshot target has no parent".to_string())?;
-
-                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-
-                    // Refuse unexpected target types. In particular, never open
-                    // a target symlink for writing.
-                    match std::fs::symlink_metadata(&self.resolved_path) {
-                        Ok(meta) if meta.file_type().is_symlink() => {
-                            return Err("refusing restore: target became a symlink".to_string());
-                        }
-                        Ok(meta) if !meta.is_file() => {
-                            return Err(
-                                "refusing restore: target is no longer a regular file".to_string()
-                            );
-                        }
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(e) => return Err(e.to_string()),
-                        _ => {}
-                    }
-
-                    // Write a sibling temporary file, restore original mode, sync it,
-                    // then rename it over the target. Rename replaces the directory
-                    // entry itself and never follows a target symlink.
-                    // Note: parent-directory races still require dirfd-based ops.
-                    let nanos = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_nanos();
-                    let temp = parent.join(format!(
-                        ".afx-rollback-{}-{}-{}.tmp",
-                        std::process::id(),
-                        &crate::journal::hash_bytes(
-                            format!("{:?}", std::thread::current().id()).as_bytes()
-                        )[..12],
-                        nanos
-                    ));
-
-                    let mut f = std::fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(&temp)
-                        .map_err(|e| e.to_string())?;
-
-                    let result = (|| -> Result<(), String> {
-                        f.write_all(bytes).map_err(|e| e.to_string())?;
-                        f.flush().map_err(|e| e.to_string())?;
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::PermissionsExt;
-                            f.set_permissions(std::fs::Permissions::from_mode(*mode))
-                                .map_err(|e| e.to_string())?;
-                        }
-                        f.sync_all().map_err(|e| e.to_string())?;
-                        drop(f);
-                        std::fs::rename(&temp, &self.resolved_path).map_err(|e| e.to_string())?;
-
-                        #[cfg(unix)]
-                        std::fs::File::open(parent)
-                            .and_then(|d| d.sync_all())
-                            .map_err(|e| e.to_string())?;
-
-                        Ok(())
-                    })();
-
-                    if result.is_err() {
-                        let _ = std::fs::remove_file(&temp);
-                    }
-
-                    result
-                })();
+                #[cfg(unix)]
+                let write_res = self.write_snapshot_bytes_atomically(bytes, *mode);
+                #[cfg(not(unix))]
+                let write_res = self.write_snapshot_bytes_atomically(bytes);
                 match write_res {
                     Err(e) => RollbackReport {
                         path: self.path.clone(),
@@ -510,101 +604,19 @@ impl MutationSnapshot {
                         journal_persisted: false,
                         detail: format!("restore write failed: {e}"),
                     },
-                    Ok(()) => match std::fs::read(&self.resolved_path) {
-                        Ok(read_back) => {
-                            let actual = crate::journal::hash_bytes(&read_back);
-                            let hash_ok = actual == *sha256;
-                            #[cfg(unix)]
-                            let (mode_ok, mode_detail) = {
-                                use std::os::unix::fs::PermissionsExt;
-                                match std::fs::symlink_metadata(&self.resolved_path) {
-                                    Ok(meta) => {
-                                        let actual_mode = meta.permissions().mode() & 0o7777;
-                                        (
-                                            actual_mode == *mode,
-                                            format!(
-                                                "mode {:o} (expected {:o})",
-                                                actual_mode, *mode
-                                            ),
-                                        )
-                                    }
-                                    Err(e) => (false, format!("mode stat failed: {e}")),
-                                }
-                            };
-                            #[cfg(not(unix))]
-                            let (mode_ok, mode_detail) = (true, "mode check n/a".to_string());
-                            let verified = hash_ok && mode_ok;
-                            RollbackReport {
-                                path: self.path.clone(),
-                                change_recorded: true,
-                                action_taken: "restore_snapshot_bytes".to_string(),
-                                verified,
-                                journal_persisted: false,
-                                detail: if verified {
-                                    format!("sha256 verified ({}), {}", &actual[..12], mode_detail)
-                                } else {
-                                    format!(
-                                        "hash_ok={} (expected {}, got {}), {}",
-                                        hash_ok, sha256, actual, mode_detail
-                                    )
-                                },
-                            }
+                    Ok(()) => {
+                        #[cfg(unix)]
+                        {
+                            self.verify_restored_file(sha256, *mode)
                         }
-                        Err(e) => RollbackReport {
-                            path: self.path.clone(),
-                            change_recorded: true,
-                            action_taken: "restore_snapshot_bytes".to_string(),
-                            verified: false,
-                            journal_persisted: false,
-                            detail: format!("read-back failed: {e}"),
-                        },
-                    },
-                }
-            }
-            PreMutationState::Symlink { target } => {
-                #[cfg(unix)]
-                {
-                    let _ = std::fs::remove_file(&self.resolved_path);
-                    match std::os::unix::fs::symlink(target, &self.resolved_path) {
-                        Err(e) => RollbackReport {
-                            path: self.path.clone(),
-                            change_recorded: true,
-                            action_taken: "restore_symlink".to_string(),
-                            verified: false,
-                            journal_persisted: false,
-                            detail: format!("symlink restore failed: {e}"),
-                        },
-                        Ok(()) => {
-                            let verified = std::fs::read_link(&self.resolved_path).ok().as_ref()
-                                == Some(target);
-                            RollbackReport {
-                                path: self.path.clone(),
-                                change_recorded: true,
-                                action_taken: "restore_symlink".to_string(),
-                                verified,
-                                journal_persisted: false,
-                                detail: if verified {
-                                    "symlink target verified".to_string()
-                                } else {
-                                    "symlink target mismatch".to_string()
-                                },
-                            }
+                        #[cfg(not(unix))]
+                        {
+                            self.verify_restored_file(sha256)
                         }
                     }
                 }
-                #[cfg(not(unix))]
-                {
-                    let _ = target;
-                    RollbackReport {
-                        path: self.path.clone(),
-                        change_recorded: true,
-                        action_taken: "restore_symlink".to_string(),
-                        verified: false,
-                        journal_persisted: false,
-                        detail: "symlink restore unsupported on non-Unix".to_string(),
-                    }
-                }
             }
+            PreMutationState::Symlink { target } => self.restore_symlink_target(target),
         }
     }
 

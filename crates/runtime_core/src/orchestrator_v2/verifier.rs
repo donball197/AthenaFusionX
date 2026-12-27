@@ -130,162 +130,135 @@ impl Verifier {
         }
 
         let own_evidence = Self::current_node_evidence(evidence);
-
         for criterion in criteria {
             let criterion = criterion.trim();
-
-            // This legacy criterion is circular: task_manager emits
-            // [DAG NODE COMPLETE] after Cortex proposes completion. That
-            // wrapper cannot independently verify the node objective.
-            let satisfied = if criterion == "NODE_OBJECTIVE_EXECUTED_AND_VERIFIED" {
-                false
-            } else if let Some(path) = criterion.strip_prefix("READ_OK:") {
-                crate::evidence_paths::read_path_satisfied(evidence, path.trim())
-            } else if let Some(target) = criterion.strip_prefix("READ_FUNCTION_OK:") {
-                let mut parts = target.splitn(2, ':');
-                let path = parts.next().unwrap_or("").trim();
-                let func = parts.next().unwrap_or("").trim();
-                crate::evidence_markers::read_function_marker_satisfies(evidence, path, func)
-            } else if let Some(target) = criterion.strip_prefix("SEARCH_CODE_OK:") {
-                crate::evidence_markers::search_term_satisfied(evidence, target)
-            } else if let Some(target) = criterion.strip_prefix("SEARCH_CHECKED_OK:") {
-                crate::evidence_markers::search_checked_satisfied(evidence, target)
-            } else if criterion == "ANALYSIS_OK" {
-                own_evidence
-                    .lines()
-                    .any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::HALT))
-                    && crate::halt_gate::halt_range_gate(&own_evidence).is_none()
-            } else if criterion == "CMD_FAIL_OK" {
-                expected_failure_evidenced(&own_evidence)
-            } else if criterion == "SEARCH_MEMORY_OK" {
-                own_evidence.lines().any(|l| {
-                    l.trim_start().starts_with(crate::evidence_markers::tag::SEARCH_MEMORY_OK)
-                })
-            } else if let Some(path) = criterion.strip_prefix("WRITE_OK:") {
-                let target = path.trim();
-                crate::evidence_markers::write_path_satisfied(&own_evidence, target)
-            } else if let Some(cmd) =
-                criterion.strip_prefix("CMD_OK:").or_else(|| criterion.strip_prefix("COMMAND_OK:"))
-            {
-                Self::command_ok_for(evidence, cmd.trim())
-            } else if criterion == "CMD_OK" {
-                // A bare [CMD_OK] substring is not proof of success. The
-                // verifier must require the marker on its own line followed
-                // by a zero exit status, matching the emission shape of both
-                // the executor's ExecuteCommand branch:
-                //     [CMD_OK] Command: <cmd>
-                //     Status: exit status: 0
-                //
-                // Without this binding, literal text "[CMD_OK]" appearing in
-                // a file that was read into evidence (via [READ_OK]) would
-                // satisfy the criterion without any command having run.
-                //
-                // The original check required the Status line to be the
-                // LITERAL NEXT line after [CMD_OK], which assumes a
-                // single-line command. The executor's format string embeds
-                // command.trim() verbatim before the Status line, so a
-                // multi-line command (e.g. python3 -c with a multi-line
-                // script) pushes Status several lines further down.
-                // Confirmed root cause (2026-09-26): the ALL/ANY duality
-                // mission's verification Python script executed successfully
-                // (STDOUT confirmed all checks passed) but was rejected with
-                // "Mandatory success criterion not satisfied: CMD_OK" because
-                // the line immediately after [CMD_OK] was the script's own
-                // first line of source, not "Status: exit status: 0".
-                //
-                // Fix: scan forward from [CMD_OK] for the Status line,
-                // bounded by the next bracketed marker so a Status line
-                // belonging to a later, unrelated command block can't be
-                // matched instead.
-                let own = evidence
-                    .rfind("[DAG LINEAGE COMPLETE sha256:")
-                    .and_then(|i| evidence[i..].find('\n').map(|j| &evidence[i + j + 1..]))
-                    .unwrap_or(evidence);
-                let reject_after_ok = match (
-                    own.rfind("[HALT_REJECTED"),
-                    own.rfind(crate::evidence_markers::tag::CMD_OK),
-                ) {
-                    (Some(r), Some(o)) if r > o => true,
-                    (Some(_), None) => true,
-                    _ => false,
-                };
-                !reject_after_ok && crate::evidence_paths::cmd_ok_binds_command(own)
-            } else if criterion == "PATCH_FUNCTION_OK" {
-                own_evidence.lines().any(|l| {
-                    let t = l.trim_start();
-                    t.starts_with(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
-                        || t.starts_with(crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK)
-                })
-            } else if let Some(func) = criterion.strip_prefix("PATCH_FUNCTION_OK:") {
-                let mut parts = func.splitn(2, ':');
-                let path_or_name = parts.next().unwrap_or("").trim();
-                let maybe_name = parts.next().unwrap_or("").trim();
-                if path_or_name.is_empty() {
-                    false
-                } else if maybe_name.is_empty() {
-                    // Single-field form. Bind the function name to a real
-                    // [PATCH_FUNCTION_OK] or [PATCH_IDEMPOTENT_OK] record,
-                    // so the name appearing in unrelated read text does
-                    // not satisfy this criterion.
-                    evidence.lines().any(|l| {
-                        let t = l.trim_start();
-                        let rest =
-                            match t.strip_prefix(crate::evidence_markers::tag::PATCH_FUNCTION_OK) {
-                                Some(r) => r,
-                                None => match t
-                                    .strip_prefix(crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK)
-                                {
-                                    Some(r) => r,
-                                    None => return false,
-                                },
-                            };
-                        rest.contains(path_or_name)
-                    })
-                } else {
-                    // Two-field form (<path>:<fn>). Delegate to the shared
-                    // record-scoped matcher, which binds kind + path + fn.
-                    crate::evidence_markers::patch_path_satisfied(
-                        evidence,
-                        "PATCH_FUNCTION_OK",
-                        path_or_name,
-                        Some(maybe_name),
-                    )
+            match Self::evaluate_single_criterion(evidence, &own_evidence, criterion) {
+                Ok(true) => {}
+                Ok(false) => {
+                    return VerificationResult::Retry(format!(
+                        "Mandatory success criterion not satisfied: {}",
+                        criterion
+                    ));
                 }
-            } else if criterion == "DIFF_PATCH_OK" {
-                own_evidence.lines().any(|l| {
-                    l.trim_start().starts_with(crate::evidence_markers::tag::DIFF_PATCH_OK)
-                })
-            } else if let Some(path) = criterion.strip_prefix("DIFF_PATCH_OK:") {
-                crate::evidence_markers::patch_path_satisfied(evidence, "DIFF_PATCH_OK", path, None)
-            } else if criterion == "REPLACE_LINES_OK" {
-                own_evidence.lines().any(|l| {
-                    l.trim_start().starts_with(crate::evidence_markers::tag::REPLACE_LINES_OK)
-                })
-            } else if let Some(path) = criterion.strip_prefix("REPLACE_LINES_OK:") {
-                crate::evidence_markers::patch_path_satisfied(
-                    evidence,
-                    "REPLACE_LINES_OK",
-                    path,
-                    None,
-                )
-            } else if criterion == "DAG_LINEAGE_OK" {
-                crate::outcome_verifier::verify_lineage_provenance(evidence)
-            } else {
-                return VerificationResult::Escalate(format!(
-                    "Unknown success criterion: {}",
-                    criterion
-                ));
-            };
-
-            if !satisfied {
-                return VerificationResult::Retry(format!(
-                    "Mandatory success criterion not satisfied: {}",
-                    criterion
-                ));
+                Err(escalate) => return escalate,
             }
         }
-
         VerificationResult::Success
+    }
+
+    fn evaluate_single_criterion(
+        evidence: &str,
+        own_evidence: &str,
+        criterion: &str,
+    ) -> std::result::Result<bool, VerificationResult> {
+        let satisfied = if criterion == "NODE_OBJECTIVE_EXECUTED_AND_VERIFIED" {
+            false
+        } else if let Some(path) = criterion.strip_prefix("READ_OK:") {
+            crate::evidence_paths::read_path_satisfied(evidence, path.trim())
+        } else if let Some(target) = criterion.strip_prefix("READ_FUNCTION_OK:") {
+            let mut parts = target.splitn(2, ':');
+            let path = parts.next().unwrap_or("").trim();
+            let func = parts.next().unwrap_or("").trim();
+            crate::evidence_markers::read_function_marker_satisfies(evidence, path, func)
+        } else if let Some(target) = criterion.strip_prefix("SEARCH_CODE_OK:") {
+            crate::evidence_markers::search_term_satisfied(evidence, target)
+        } else if let Some(target) = criterion.strip_prefix("SEARCH_CHECKED_OK:") {
+            crate::evidence_markers::search_checked_satisfied(evidence, target)
+        } else if criterion == "ANALYSIS_OK" {
+            own_evidence
+                .lines()
+                .any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::HALT))
+                && crate::halt_gate::halt_range_gate(own_evidence).is_none()
+        } else if criterion == "CMD_FAIL_OK" {
+            expected_failure_evidenced(own_evidence)
+        } else if criterion == "SEARCH_MEMORY_OK" {
+            own_evidence.lines().any(|l| {
+                l.trim_start().starts_with(crate::evidence_markers::tag::SEARCH_MEMORY_OK)
+            })
+        } else if let Some(path) = criterion.strip_prefix("WRITE_OK:") {
+            crate::evidence_markers::write_path_satisfied(own_evidence, path.trim())
+        } else if let Some(cmd) =
+            criterion.strip_prefix("CMD_OK:").or_else(|| criterion.strip_prefix("COMMAND_OK:"))
+        {
+            Self::command_ok_for(evidence, cmd.trim())
+        } else if criterion == "CMD_OK" {
+            Self::cmd_ok_criterion_satisfied(evidence)
+        } else if criterion == "PATCH_FUNCTION_OK" {
+            own_evidence.lines().any(|l| {
+                let t = l.trim_start();
+                t.starts_with(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
+                    || t.starts_with(crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK)
+            })
+        } else if let Some(func) = criterion.strip_prefix("PATCH_FUNCTION_OK:") {
+            Self::patch_function_criterion_satisfied(evidence, func)
+        } else if criterion == "DIFF_PATCH_OK" {
+            own_evidence
+                .lines()
+                .any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::DIFF_PATCH_OK))
+        } else if let Some(path) = criterion.strip_prefix("DIFF_PATCH_OK:") {
+            crate::evidence_markers::patch_path_satisfied(evidence, "DIFF_PATCH_OK", path, None)
+        } else if criterion == "REPLACE_LINES_OK" {
+            own_evidence
+                .lines()
+                .any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::REPLACE_LINES_OK))
+        } else if let Some(path) = criterion.strip_prefix("REPLACE_LINES_OK:") {
+            crate::evidence_markers::patch_path_satisfied(
+                evidence,
+                "REPLACE_LINES_OK",
+                path,
+                None,
+            )
+        } else if criterion == "DAG_LINEAGE_OK" {
+            crate::outcome_verifier::verify_lineage_provenance(evidence)
+        } else {
+            return Err(VerificationResult::Escalate(format!(
+                "Unknown success criterion: {}",
+                criterion
+            )));
+        };
+        Ok(satisfied)
+    }
+
+    fn cmd_ok_criterion_satisfied(evidence: &str) -> bool {
+        let own = evidence
+            .rfind("[DAG LINEAGE COMPLETE sha256:")
+            .and_then(|i| evidence[i..].find('\n').map(|j| &evidence[i + j + 1..]))
+            .unwrap_or(evidence);
+        let reject_after_ok =
+            match (own.rfind("[HALT_REJECTED"), own.rfind(crate::evidence_markers::tag::CMD_OK)) {
+                (Some(r), Some(o)) if r > o => true,
+                (Some(_), None) => true,
+                _ => false,
+            };
+        !reject_after_ok && crate::evidence_paths::cmd_ok_binds_command(own)
+    }
+
+    fn patch_function_criterion_satisfied(evidence: &str, func: &str) -> bool {
+        let mut parts = func.splitn(2, ':');
+        let path_or_name = parts.next().unwrap_or("").trim();
+        let maybe_name = parts.next().unwrap_or("").trim();
+        if path_or_name.is_empty() {
+            return false;
+        }
+        if maybe_name.is_empty() {
+            return evidence.lines().any(|l| {
+                let t = l.trim_start();
+                let rest = match t.strip_prefix(crate::evidence_markers::tag::PATCH_FUNCTION_OK) {
+                    Some(r) => r,
+                    None => match t.strip_prefix(crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK) {
+                        Some(r) => r,
+                        None => return false,
+                    },
+                };
+                rest.contains(path_or_name)
+            });
+        }
+        crate::evidence_markers::patch_path_satisfied(
+            evidence,
+            "PATCH_FUNCTION_OK",
+            path_or_name,
+            Some(maybe_name),
+        )
     }
 }
 

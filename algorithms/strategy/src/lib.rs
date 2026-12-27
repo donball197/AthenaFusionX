@@ -46,78 +46,25 @@ impl DirectiveStrategyCompiler {
             return Some(vec![format!("search_memory:{}", problem.trim())]);
         }
 
-        // Compound directives that instruct reading named source/test files
+        // Compound directives instructing reads of named source/test files
         // without explicit READ_OK targets must NOT lock Turn 1 onto
-        // write_file: or execute_command:. Let the hypothesis generator plan
-        // reads first unless explicit READ_OK targets are present.
-        let compound_unread_prereqs = input.read_targets.is_empty()
-            && (Self::has_word(problem_lower, "read")
-                || Self::has_word(problem_lower, "inspect")
-                || Self::has_word(problem_lower, "examine"))
-            && (problem_lower.contains(".py")
-                || problem_lower.contains(".rs")
-                || problem_lower.contains(".ts")
-                || problem_lower.contains(".js"));
+        // write_file: or execute_command:.
+        let compound_unread_prereqs = Self::has_compound_unread_prereqs(input, problem_lower);
 
-        // Explicit write/create directive precedence (only when no READ_OK or
-        // unread source-read prerequisite precedes the write).
-        if input.read_targets.is_empty()
-            && !compound_unread_prereqs
-            && (problem_lower.contains("write_file")
-                || problem_lower.contains("use write_file")
-                || problem_lower.contains("create "))
-            && !problem_lower.contains("read-only")
-            && !problem_lower.contains("audit only")
+        if let Some(hyps) =
+            Self::compile_explicit_write(input, problem, problem_lower, compound_unread_prereqs)
         {
-            // An explicit `WRITE_OK:<path>` criterion names the artifact
-            // authoritatively. It outranks the heuristic scan below, which
-            // takes the first path-like token and can pick an input file
-            // mentioned in prose ("... discovered from secret.json").
-            if let Some(pos) = problem.find("WRITE_OK:") {
-                let first = problem[pos + "WRITE_OK:".len()..]
-                    .lines()
-                    .next()
-                    .unwrap_or("")
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or("");
-                let clean = first.trim_matches(|c: char| {
-                    !c.is_alphanumeric() && c != '/' && c != '.' && c != '_'
-                });
-                if !clean.is_empty() {
-                    return Some(vec![format!("write_file:{}", clean)]);
-                }
-            }
-
-            for token in problem.split_whitespace() {
-                let clean = token.trim_matches(|c: char| {
-                    !c.is_alphanumeric() && c != '/' && c != '.' && c != '_'
-                });
-
-                if clean.contains('.')
-                    && (clean.ends_with(".rs")
-                        || clean.ends_with(".md")
-                        || clean.ends_with(".json")
-                        || clean.ends_with(".txt"))
-                {
-                    return Some(vec![format!("write_file:{}", clean)]);
-                }
-            }
+            return Some(hyps);
         }
 
         // READ_FUNCTION_OK remains more specific than READ_OK.
-        if let Some(pos) = problem.find("READ_FUNCTION_OK:") {
-            let remainder = &problem[pos + "READ_FUNCTION_OK:".len()..];
-            let target =
-                remainder.lines().next().unwrap_or("").trim().trim_matches('`').trim_matches('"');
-
-            if !target.is_empty() && target.contains(':') {
+        if let Some(target) = Self::marker_value(problem, "READ_FUNCTION_OK:") {
+            if target.contains(':') {
                 return Some(vec![format!("read_function:{}", target)]);
             }
         }
 
-        // Structural analysis prefers bounded source discovery
-        // over blind file pagination.
+        // Structural analysis prefers bounded source discovery over pagination.
         if let Some(path) = input.structural_analysis_target.as_deref() {
             if !input.has_explicit_success_criterion
                 && input.read_targets.is_empty()
@@ -129,111 +76,23 @@ impl DirectiveStrategyCompiler {
 
         // Deterministic READ_OK planning.
         if !input.read_targets.is_empty() {
-            let mut hyps = Vec::new();
-
-            if let Some(mem_pos) = problem.find("SEARCH_MEMORY_OK:") {
-                let remainder = &problem[mem_pos + "SEARCH_MEMORY_OK:".len()..];
-                let term = remainder
-                    .lines()
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .trim_matches('`')
-                    .trim_matches('"');
-
-                if !term.is_empty() {
-                    hyps.push(format!("search_memory:{}", term));
-                }
-            }
-
-            if let Some(search_pos) = problem.find("SEARCH_CODE_OK:") {
-                let remainder = &problem[search_pos + "SEARCH_CODE_OK:".len()..];
-                let query = remainder
-                    .lines()
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .trim_matches('`')
-                    .trim_matches('"');
-
-                if !query.is_empty() {
-                    let search_path = std::path::Path::new(&input.read_targets[0])
-                        .parent()
-                        .map(|p| p.to_string_lossy().to_string())
-                        .filter(|p| !p.is_empty())
-                        .unwrap_or_else(|| ".".to_string());
-
-                    hyps.push(format!("search_code:{}:{}", search_path, query));
-                }
-            }
-
-            for target in &input.read_targets {
-                hyps.push(format!("read_file:{}", target));
-            }
-
-            return Some(hyps);
+            return Some(Self::compile_read_targets_plan(problem, &input.read_targets));
         }
 
         // Deterministic standalone SEARCH_CODE_OK.
-        if let Some(pos) = problem.find("SEARCH_CODE_OK:") {
-            let remainder = &problem[pos + "SEARCH_CODE_OK:".len()..];
-            let line =
-                remainder.lines().next().unwrap_or("").trim().trim_matches('`').trim_matches('"');
-
-            if !line.is_empty() {
-                // Absolute path: /path/to/dir:term
-                if let Some(stripped) = line.strip_prefix('/') {
-                    if let Some(colon) = stripped.find(':') {
-                        let search_path = format!("/{}", &stripped[..colon]);
-                        let term = stripped[colon + 1..].trim();
-
-                        if !term.is_empty() {
-                            return Some(vec![format!("search_code:{}:{}", search_path, term)]);
-                        }
-                    }
-                }
-
-                // Workspace-relative path: vendor/external_repo:Cargo.toml
-                if let Some(colon) = line.rfind(':') {
-                    let maybe_path = &line[..colon];
-                    let maybe_term = line[colon + 1..].trim();
-
-                    if maybe_path.contains('/') && !maybe_term.is_empty() {
-                        return Some(vec![format!("search_code:{}:{}", maybe_path, maybe_term)]);
-                    }
-                }
-
-                // Bare search term.
-                return Some(vec![format!("search_code:crates/runtime_core/src:{}", line)]);
-            }
+        if let Some(hyps) = Self::compile_standalone_search_code(problem) {
+            return Some(hyps);
         }
 
         // Deterministic standalone SEARCH_MEMORY_OK.
-        if let Some(pos) = problem.find("SEARCH_MEMORY_OK:") {
-            let remainder = &problem[pos + "SEARCH_MEMORY_OK:".len()..];
-            let term =
-                remainder.lines().next().unwrap_or("").trim().trim_matches('`').trim_matches('"');
-
-            if !term.is_empty() {
-                return Some(vec![format!("search_memory:{}", term)]);
-            }
+        if let Some(term) = Self::marker_value(problem, "SEARCH_MEMORY_OK:") {
+            return Some(vec![format!("search_memory:{}", term)]);
         }
 
         // Deterministic standalone WRITE_OK.
         if !compound_unread_prereqs {
-            if let Some(pos) = problem.find("WRITE_OK:") {
-                let remainder = &problem[pos + "WRITE_OK:".len()..];
-                let target = remainder
-                    .lines()
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .trim_matches('`')
-                    .trim_matches('"');
-
-                if !target.is_empty() {
-                    return Some(vec![format!("write_file:{}", target)]);
-                }
+            if let Some(target) = Self::marker_value(problem, "WRITE_OK:") {
+                return Some(vec![format!("write_file:{}", target)]);
             }
         }
 
@@ -242,8 +101,7 @@ impl DirectiveStrategyCompiler {
             return Some(Self::patch_strategies(&path, &function));
         }
 
-        // Explicit command remains deterministic (only when not coupled with
-        // unread source-read or uncreated deliverable prerequisites).
+        // Explicit command (only without unread/uncreated prerequisites).
         let compound_write_prereq = Self::has_word(problem_lower, "create")
             || Self::has_word(problem_lower, "write")
             || problem_lower.contains("WRITE_OK:")
@@ -254,99 +112,14 @@ impl DirectiveStrategyCompiler {
             }
         }
 
-        // PATCH_FUNCTION_OK.
-        if let Some(pos) = problem.find("PATCH_FUNCTION_OK:") {
-            let remainder = &problem[pos + "PATCH_FUNCTION_OK:".len()..];
-            let target =
-                remainder.lines().next().unwrap_or("").trim().trim_matches('`').trim_matches('"');
-
-            if !target.is_empty() {
-                if target.contains(':') {
-                    return Some(Self::patch_strategies_from_target(target));
-                }
-
-                let path = problem
-                    .split_whitespace()
-                    .map(|tok| {
-                        tok.trim_matches(|c: char| {
-                            !c.is_alphanumeric() && c != '/' && c != '.' && c != '_'
-                        })
-                    })
-                    .find(|tok| {
-                        tok.contains('/')
-                            && (tok.ends_with(".rs")
-                                || tok.ends_with(".py")
-                                || tok.ends_with(".js")
-                                || tok.ends_with(".ts")
-                                || tok.ends_with(".php"))
-                    })
-                    .unwrap_or("");
-
-                if !path.is_empty() {
-                    return Some(Self::patch_strategies(path, target));
-                }
-            }
-        }
-
-        // Legacy imperative patch_function fallback.
-        if problem_lower.contains("patch_function") {
-            let path = problem
-                .split_whitespace()
-                .map(|tok| {
-                    tok.trim_matches(|c: char| {
-                        !c.is_alphanumeric() && c != '/' && c != '.' && c != '_'
-                    })
-                })
-                .find(|tok| {
-                    tok.contains('/')
-                        && (tok.ends_with(".rs")
-                            || tok.ends_with(".py")
-                            || tok.ends_with(".js")
-                            || tok.ends_with(".ts")
-                            || tok.ends_with(".php"))
-                })
-                .unwrap_or("");
-
-            if !path.is_empty() {
-                let words: Vec<&str> = problem.split_whitespace().collect();
-
-                let mut func = "";
-
-                for (i, word) in words.iter().enumerate() {
-                    let wl = word.to_lowercase();
-
-                    if (wl == "update" || wl == "function" || wl == "patch") && i + 1 < words.len()
-                    {
-                        let candidate =
-                            words[i + 1].trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
-
-                        if !candidate.is_empty()
-                            && candidate != "so"
-                            && candidate != "to"
-                            && candidate != "the"
-                            && !candidate.contains('/')
-                        {
-                            func = candidate;
-                            break;
-                        }
-                    }
-                }
-
-                if !func.is_empty() {
-                    return Some(Self::patch_strategies(path, func));
-                }
-            }
+        // PATCH_FUNCTION_OK and legacy imperative patch_function fallback.
+        if let Some(hyps) = Self::compile_patch_ok_or_legacy(problem, problem_lower) {
+            return Some(hyps);
         }
 
         // DIFF_PATCH_OK.
-        if let Some(pos) = problem.find("DIFF_PATCH_OK:") {
-            let remainder = &problem[pos + "DIFF_PATCH_OK:".len()..];
-            let target =
-                remainder.lines().next().unwrap_or("").trim().trim_matches('`').trim_matches('"');
-
-            if !target.is_empty() {
-                return Some(vec![format!("diff_patch:{}", target)]);
-            }
+        if let Some(target) = Self::marker_value(problem, "DIFF_PATCH_OK:") {
+            return Some(vec![format!("diff_patch:{}", target)]);
         }
 
         // Lineage inheritance is a deterministic halt/report strategy.
@@ -361,6 +134,171 @@ impl DirectiveStrategyCompiler {
             return Some(vec!["execute_command:uptime; df -h /; free -m".to_string()]);
         }
 
+        None
+    }
+
+    fn marker_value<'a>(problem: &'a str, marker: &str) -> Option<&'a str> {
+        let pos = problem.find(marker)?;
+        let remainder = &problem[pos + marker.len()..];
+        let val = remainder.lines().next().unwrap_or("").trim().trim_matches('`').trim_matches('"');
+        (!val.is_empty()).then_some(val)
+    }
+
+    fn find_code_path(problem: &str) -> &str {
+        problem
+            .split_whitespace()
+            .map(|tok| {
+                tok.trim_matches(|c: char| !c.is_alphanumeric() && c != '/' && c != '.' && c != '_')
+            })
+            .find(|tok| {
+                tok.contains('/')
+                    && (tok.ends_with(".rs")
+                        || tok.ends_with(".py")
+                        || tok.ends_with(".js")
+                        || tok.ends_with(".ts")
+                        || tok.ends_with(".php"))
+            })
+            .unwrap_or("")
+    }
+
+    fn has_compound_unread_prereqs(input: &DirectiveInputs, problem_lower: &str) -> bool {
+        input.read_targets.is_empty()
+            && (Self::has_word(problem_lower, "read")
+                || Self::has_word(problem_lower, "inspect")
+                || Self::has_word(problem_lower, "examine"))
+            && (problem_lower.contains(".py")
+                || problem_lower.contains(".rs")
+                || problem_lower.contains(".ts")
+                || problem_lower.contains(".js"))
+    }
+
+    fn compile_explicit_write(
+        input: &DirectiveInputs,
+        problem: &str,
+        problem_lower: &str,
+        compound_unread_prereqs: bool,
+    ) -> Option<Vec<String>> {
+        if !input.read_targets.is_empty()
+            || compound_unread_prereqs
+            || !(problem_lower.contains("write_file")
+                || problem_lower.contains("use write_file")
+                || problem_lower.contains("create "))
+            || problem_lower.contains("read-only")
+            || problem_lower.contains("audit only")
+        {
+            return None;
+        }
+
+        if let Some(pos) = problem.find("WRITE_OK:") {
+            let first = problem[pos + "WRITE_OK:".len()..]
+                .lines()
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+                .next()
+                .unwrap_or("");
+            let clean = first
+                .trim_matches(|c: char| !c.is_alphanumeric() && c != '/' && c != '.' && c != '_');
+            if !clean.is_empty() {
+                return Some(vec![format!("write_file:{}", clean)]);
+            }
+        }
+
+        for token in problem.split_whitespace() {
+            let clean = token
+                .trim_matches(|c: char| !c.is_alphanumeric() && c != '/' && c != '.' && c != '_');
+            if clean.contains('.')
+                && (clean.ends_with(".rs")
+                    || clean.ends_with(".md")
+                    || clean.ends_with(".json")
+                    || clean.ends_with(".txt"))
+            {
+                return Some(vec![format!("write_file:{}", clean)]);
+            }
+        }
+        None
+    }
+
+    fn compile_read_targets_plan(problem: &str, read_targets: &[String]) -> Vec<String> {
+        let mut hyps = Vec::new();
+        if let Some(term) = Self::marker_value(problem, "SEARCH_MEMORY_OK:") {
+            hyps.push(format!("search_memory:{}", term));
+        }
+        if let Some(query) = Self::marker_value(problem, "SEARCH_CODE_OK:") {
+            let search_path = std::path::Path::new(&read_targets[0])
+                .parent()
+                .map(|p| p.to_string_lossy().to_string())
+                .filter(|p| !p.is_empty())
+                .unwrap_or_else(|| ".".to_string());
+            hyps.push(format!("search_code:{}:{}", search_path, query));
+        }
+        for target in read_targets {
+            hyps.push(format!("read_file:{}", target));
+        }
+        hyps
+    }
+
+    fn compile_standalone_search_code(problem: &str) -> Option<Vec<String>> {
+        let line = Self::marker_value(problem, "SEARCH_CODE_OK:")?;
+        // Absolute path: /path/to/dir:term
+        if let Some(stripped) = line.strip_prefix('/') {
+            if let Some(colon) = stripped.find(':') {
+                let search_path = format!("/{}", &stripped[..colon]);
+                let term = stripped[colon + 1..].trim();
+                if !term.is_empty() {
+                    return Some(vec![format!("search_code:{}:{}", search_path, term)]);
+                }
+            }
+        }
+        // Workspace-relative path: vendor/external_repo:Cargo.toml
+        if let Some(colon) = line.rfind(':') {
+            let maybe_path = &line[..colon];
+            let maybe_term = line[colon + 1..].trim();
+            if maybe_path.contains('/') && !maybe_term.is_empty() {
+                return Some(vec![format!("search_code:{}:{}", maybe_path, maybe_term)]);
+            }
+        }
+        Some(vec![format!("search_code:crates/runtime_core/src:{}", line)])
+    }
+
+    fn compile_patch_ok_or_legacy(problem: &str, problem_lower: &str) -> Option<Vec<String>> {
+        if let Some(target) = Self::marker_value(problem, "PATCH_FUNCTION_OK:") {
+            if target.contains(':') {
+                return Some(Self::patch_strategies_from_target(target));
+            }
+            let path = Self::find_code_path(problem);
+            if !path.is_empty() {
+                return Some(Self::patch_strategies(path, target));
+            }
+        }
+
+        if problem_lower.contains("patch_function") {
+            let path = Self::find_code_path(problem);
+            if !path.is_empty() {
+                let words: Vec<&str> = problem.split_whitespace().collect();
+                let mut func = "";
+                for (i, word) in words.iter().enumerate() {
+                    let wl = word.to_lowercase();
+                    if (wl == "update" || wl == "function" || wl == "patch") && i + 1 < words.len()
+                    {
+                        let candidate =
+                            words[i + 1].trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
+                        if !candidate.is_empty()
+                            && candidate != "so"
+                            && candidate != "to"
+                            && candidate != "the"
+                            && !candidate.contains('/')
+                        {
+                            func = candidate;
+                            break;
+                        }
+                    }
+                }
+                if !func.is_empty() {
+                    return Some(Self::patch_strategies(path, func));
+                }
+            }
+        }
         None
     }
 

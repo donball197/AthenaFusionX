@@ -243,11 +243,6 @@ impl CorticalLoop {
         if !self.enforce_execution_contract_guards(session, &action) {
             return Ok(());
         }
-        let intent = IntentContract::new(proposal, belief);
-        let capability = capability_for(&action);
-        let mutation_paths_checkpoint = batch.mutation_paths.len();
-        let rust_files_mutated_checkpoint = batch.rust_files_mutated;
-
         if let AgentAction::ExecuteCommand { _thought_process: None, command, .. } = &action {
             if command.trim() == "execute_command" {
                 session.local_evidence.push_str(
@@ -256,6 +251,11 @@ impl CorticalLoop {
                 return Ok(());
             }
         }
+
+        let intent = IntentContract::new(proposal, belief);
+        let capability = capability_for(&action);
+        let mutation_paths_checkpoint = batch.mutation_paths.len();
+        let rust_files_mutated_checkpoint = batch.rust_files_mutated;
         register_mutation_targets(&action, batch);
 
         let action_is_halt = matches!(&action, AgentAction::Halt { _thought_process: None, .. });
@@ -278,23 +278,7 @@ impl CorticalLoop {
             Err(error) => {
                 batch.mutation_paths.truncate(mutation_paths_checkpoint);
                 batch.rust_files_mutated = rust_files_mutated_checkpoint;
-                let evidence = format!("[ACTION_TRANSLATION_REJECTED] {}", error);
-                self.log(format!("\x1b[1;31m>> {}\x1b[0m", evidence));
-                self.record_exec_journal_event(
-                    session,
-                    &action_snapshot,
-                    "exec:translation_rejected",
-                    proposal,
-                    &evidence,
-                );
-                let typed_rec =
-                    crate::evidence_adapter::from_executed_action(&action_snapshot, &evidence);
-                session.typed_evidence.push(typed_rec.clone());
-                batch.turn_typed_evidence.push(typed_rec);
-                batch.latest_evidence.push_str(&evidence);
-                batch.latest_evidence.push('\n');
-                session.local_evidence.push_str(&evidence);
-                session.local_evidence.push('\n');
+                self.record_translation_rejection(session, &action_snapshot, proposal, &error, batch);
                 return Ok(());
             }
         };
@@ -311,25 +295,7 @@ impl CorticalLoop {
         {
             batch.mutation_paths.truncate(mutation_paths_checkpoint);
             batch.rust_files_mutated = rust_files_mutated_checkpoint;
-            self.log(format!("\x1b[1;31m>> [ACTION GATE REJECTED]: {}\x1b[0m", gate_err));
-            session.local_evidence.push_str(&format!("[ACTION_GATE_BLOCKED] {}\n", gate_err));
-            self.record_exec_journal_event(
-                session,
-                &action_snapshot,
-                "exec:action_gate_denied",
-                proposal,
-                &gate_err.to_string(),
-            );
-            if let Some(h_id) = session.best_hypothesis_id {
-                let obs_id = session.graph.add_node(
-                    NodeKind::Observation,
-                    &format!("[ACTION_GATE_BLOCKED] {}", gate_err),
-                    1.0,
-                    50,
-                );
-                session.graph.add_edge(obs_id, h_id, EdgeRelation::Contradicts, 0.50);
-                session.graph.propagate_beliefs();
-            }
+            self.record_action_gate_denial(session, &action_snapshot, proposal, &gate_err);
             return Ok(());
         }
 
@@ -345,11 +311,91 @@ impl CorticalLoop {
             "ActionGate approved; dispatching to RoboticExecutor",
         );
 
+        let (evidence, rollback_mutation) = self
+            .dispatch_motor_command(
+                executor,
+                session,
+                motor_cmd,
+                &action_snapshot,
+                proposal,
+                &attempted_path,
+                action_is_halt,
+                batch,
+            )
+            .await;
+        if rollback_mutation {
+            batch.mutation_paths.truncate(mutation_paths_checkpoint);
+            batch.rust_files_mutated = rust_files_mutated_checkpoint;
+        }
+        self.record_acquired_evidence(session, &action_snapshot, evidence, batch);
+        Ok(())
+    }
+
+    fn record_translation_rejection(
+        &self,
+        session: &mut EpistemicSession,
+        action_snapshot: &AgentAction,
+        proposal: &str,
+        error: &str,
+        batch: &mut ExecuteBatchState,
+    ) {
+        let evidence = format!("[ACTION_TRANSLATION_REJECTED] {}", error);
+        self.log(format!("\x1b[1;31m>> {}\x1b[0m", evidence));
+        self.record_exec_journal_event(
+            session,
+            action_snapshot,
+            "exec:translation_rejected",
+            proposal,
+            &evidence,
+        );
+        self.append_typed_and_raw_evidence(session, action_snapshot, &evidence, batch);
+    }
+
+    fn record_action_gate_denial(
+        &self,
+        session: &mut EpistemicSession,
+        action_snapshot: &AgentAction,
+        proposal: &str,
+        gate_err: &anyhow::Error,
+    ) {
+        self.log(format!("\x1b[1;31m>> [ACTION GATE REJECTED]: {}\x1b[0m", gate_err));
+        session.local_evidence.push_str(&format!("[ACTION_GATE_BLOCKED] {}\n", gate_err));
+        self.record_exec_journal_event(
+            session,
+            action_snapshot,
+            "exec:action_gate_denied",
+            proposal,
+            &gate_err.to_string(),
+        );
+        if let Some(h_id) = session.best_hypothesis_id {
+            let obs_id = session.graph.add_node(
+                NodeKind::Observation,
+                &format!("[ACTION_GATE_BLOCKED] {}", gate_err),
+                1.0,
+                50,
+            );
+            session.graph.add_edge(obs_id, h_id, EdgeRelation::Contradicts, 0.50);
+            session.graph.propagate_beliefs();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn dispatch_motor_command(
+        &self,
+        executor: &mut RoboticExecutor,
+        session: &mut EpistemicSession,
+        motor_cmd: crate::motor_cortex::MotorCommand,
+        action_snapshot: &AgentAction,
+        proposal: &str,
+        attempted_path: &Option<String>,
+        action_is_halt: bool,
+        batch: &mut ExecuteBatchState,
+    ) -> (String, bool) {
         self.log(
             "\x1b[35m>> [MOTOR CORTEX] Emitting authorized MotorCommand to RoboticExecutor...\x1b[0m"
                 .to_string(),
         );
-        let evidence = match executor
+        match executor
             .execute_motor_command(
                 motor_cmd,
                 self.memory.clone(),
@@ -363,51 +409,61 @@ impl CorticalLoop {
                 let rejected = ev_trim
                     .starts_with(crate::evidence_markers::tag::REPLACE_LINES_REJECTED)
                     || ev_trim.starts_with(crate::evidence_markers::tag::DIFF_PATCH_REJECTED);
-                if rejected {
-                    batch.mutation_paths.truncate(mutation_paths_checkpoint);
-                    batch.rust_files_mutated = rust_files_mutated_checkpoint;
-                }
                 let outcome_label =
                     if rejected { "exec:outcome_rejected" } else { "exec:outcome_ok" };
                 self.record_exec_journal_event(
                     session,
-                    &action_snapshot,
+                    action_snapshot,
                     outcome_label,
                     proposal,
                     ev_trim,
                 );
                 batch.last_is_halt = action_is_halt;
-                ev
+                (ev, rejected)
             }
             Err(e) => {
-                batch.mutation_paths.truncate(mutation_paths_checkpoint);
-                batch.rust_files_mutated = rust_files_mutated_checkpoint;
-                let msg = match &attempted_path {
+                let msg = match attempted_path {
                     Some(p) => format!("[ACTION FAILED] path={} OS rejected action: {}", p, e),
                     None => format!("[ACTION FAILED] OS rejected action: {}", e),
                 };
                 self.record_exec_journal_event(
                     session,
-                    &action_snapshot,
+                    action_snapshot,
                     "exec:outcome_failed",
                     proposal,
                     &msg,
                 );
-                msg
+                (msg, true)
             }
-        };
+        }
+    }
 
-        let typed_rec = crate::evidence_adapter::from_executed_action(&action_snapshot, &evidence);
+    fn append_typed_and_raw_evidence(
+        &self,
+        session: &mut EpistemicSession,
+        action_snapshot: &AgentAction,
+        evidence: &str,
+        batch: &mut ExecuteBatchState,
+    ) {
+        let typed_rec = crate::evidence_adapter::from_executed_action(action_snapshot, evidence);
         session.typed_evidence.push(typed_rec.clone());
         batch.turn_typed_evidence.push(typed_rec);
-        batch.latest_evidence.push_str(&evidence);
+        batch.latest_evidence.push_str(evidence);
         batch.latest_evidence.push('\n');
-        session.local_evidence.push_str(&evidence);
+        session.local_evidence.push_str(evidence);
         session.local_evidence.push('\n');
+    }
 
+    fn record_acquired_evidence(
+        &self,
+        session: &mut EpistemicSession,
+        action_snapshot: &AgentAction,
+        evidence: String,
+        batch: &mut ExecuteBatchState,
+    ) {
+        self.append_typed_and_raw_evidence(session, action_snapshot, &evidence, batch);
         let preview = evidence.lines().take(5).collect::<Vec<_>>().join("\n");
         self.log(format!("\x1b[32m>> [EVIDENCE ACQUIRED]\x1b[0m\n{}", preview));
-        Ok(())
     }
 
     pub(super) async fn handle_execute(

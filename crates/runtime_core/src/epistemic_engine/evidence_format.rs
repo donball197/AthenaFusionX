@@ -128,94 +128,89 @@ impl EpistemicEngine {
     ) -> String {
         let n_read_regions = evidence
             .lines()
-            .filter(|l| {
-                let t = l.trim_start();
-                t.starts_with(crate::evidence_markers::tag::READ_OK)
-                    || t.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
-            })
+            .filter(|l| Self::starts_read_region(l))
             .map(|l| l.trim())
             .collect::<std::collections::HashSet<_>>()
             .len()
             .max(1);
         let per_region_cap = (max_pinned_total / n_read_regions).clamp(3_000, max_region);
+        let segs = Self::segment_evidence_preserving_reads(evidence, per_region_cap);
+        Self::compress_middle_plain_segments(&segs, head, tail)
+    }
 
-        let starts_read_region = |line: &str| {
-            let t = line.trim_start();
-            t.starts_with(crate::evidence_markers::tag::READ_OK)
-                || t.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
-        };
+    fn starts_read_region(line: &str) -> bool {
+        let t = line.trim_start();
+        t.starts_with(crate::evidence_markers::tag::READ_OK)
+            || t.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
+    }
 
-        let starts_grep_cmd = |line: &str| {
-            line.trim_start().strip_prefix("[CMD_OK] Command: ").is_some_and(|cmd| {
-                cmd.split(['|', '&', ';']).any(|seg| {
-                    let mut toks = seg.split_whitespace();
-
-                    matches!(toks.next(), Some("grep") | Some("rg"))
-                        && toks.any(|f| {
-                            f == "--line-number"
-                                || (f.starts_with('-') && !f.starts_with("--") && f.contains('n'))
-                        })
-                })
+    fn starts_grep_cmd(line: &str) -> bool {
+        line.trim_start().strip_prefix("[CMD_OK] Command: ").is_some_and(|cmd| {
+            cmd.split(['|', '&', ';']).any(|seg| {
+                let mut toks = seg.split_whitespace();
+                matches!(toks.next(), Some("grep") | Some("rg"))
+                    && toks.any(|f| {
+                        f == "--line-number"
+                            || (f.starts_with('-') && !f.starts_with("--") && f.contains('n'))
+                    })
             })
-        };
+        })
+    }
 
-        let starts_pinned_region = |line: &str| {
-            starts_read_region(line)
-                || starts_grep_cmd(line)
-                || line.trim_start().starts_with("ARTIFACT CONTENT (")
-                || line.trim_start().starts_with("[CMD_ERR]")
-                || line.trim_start().starts_with("[EXPECTED_COMPILE_ERROR]")
-        };
+    fn starts_pinned_region(line: &str) -> bool {
+        let t = line.trim_start();
+        Self::starts_read_region(line)
+            || Self::starts_grep_cmd(line)
+            || t.starts_with("ARTIFACT CONTENT (")
+            || t.starts_with("[CMD_ERR]")
+            || t.starts_with("[EXPECTED_COMPILE_ERROR]")
+    }
 
-        let ends_region = |line: &str| {
-            const ENDERS: &[&str] = &[
-                crate::evidence_markers::tag::READ_OK,
-                crate::evidence_markers::tag::READ_CHUNK_OK,
-                crate::evidence_markers::tag::WRITE_OK,
-                crate::evidence_markers::tag::CMD_OK,
-                "[CMD_ERR]",
-                "[EXPECTED_COMPILE_ERROR]",
-                crate::evidence_markers::tag::SEARCH_CODE_OK,
-                crate::evidence_markers::tag::SEARCH_MEMORY_OK,
-                crate::evidence_markers::tag::PATCH_FUNCTION_OK,
-                crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK,
-                crate::evidence_markers::tag::DIFF_PATCH_OK,
-                crate::evidence_markers::tag::REPLACE_LINES_OK,
-                crate::evidence_markers::tag::RUN_TESTS_OK,
-                crate::evidence_markers::tag::COMPILE_OK,
-                "[PROPOSITION]",
-                "[HALT",
-                crate::evidence_markers::tag::CRITIC_VETO,
-                "[CRITIC_FACT_OVERRIDE]",
-                "[HALT_REJECTED]",
-                "[PHYSICAL SESSION EVIDENCE]",
-            ];
+    fn ends_evidence_region(line: &str) -> bool {
+        const ENDERS: &[&str] = &[
+            crate::evidence_markers::tag::READ_OK,
+            crate::evidence_markers::tag::READ_CHUNK_OK,
+            crate::evidence_markers::tag::WRITE_OK,
+            crate::evidence_markers::tag::CMD_OK,
+            "[CMD_ERR]",
+            "[EXPECTED_COMPILE_ERROR]",
+            crate::evidence_markers::tag::SEARCH_CODE_OK,
+            crate::evidence_markers::tag::SEARCH_MEMORY_OK,
+            crate::evidence_markers::tag::PATCH_FUNCTION_OK,
+            crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK,
+            crate::evidence_markers::tag::DIFF_PATCH_OK,
+            crate::evidence_markers::tag::REPLACE_LINES_OK,
+            crate::evidence_markers::tag::RUN_TESTS_OK,
+            crate::evidence_markers::tag::COMPILE_OK,
+            "[PROPOSITION]",
+            "[HALT",
+            crate::evidence_markers::tag::CRITIC_VETO,
+            "[CRITIC_FACT_OVERRIDE]",
+            "[HALT_REJECTED]",
+            "[PHYSICAL SESSION EVIDENCE]",
+        ];
+        let t = line.trim_start();
+        ENDERS.iter().any(|m| t.starts_with(m)) && !Self::starts_pinned_region(t)
+    }
 
-            let t = line.trim_start();
-
-            ENDERS.iter().any(|m| t.starts_with(m)) && !starts_pinned_region(t)
-        };
-
-        enum Seg {
-            Pinned(String),
-            Plain(String),
-        }
-
+    fn segment_evidence_preserving_reads(
+        evidence: &str,
+        per_region_cap: usize,
+    ) -> Vec<(bool, String)> {
         let lines: Vec<&str> = evidence.lines().collect();
-        let mut segs: Vec<Seg> = Vec::new();
+        let mut segs: Vec<(bool, String)> = Vec::new();
         let mut i = 0;
 
         while i < lines.len() {
-            if starts_pinned_region(lines[i]) {
+            if Self::starts_pinned_region(lines[i]) {
                 let mut region = String::new();
-
                 while i < lines.len() {
                     let cur = lines[i];
-
-                    if !region.is_empty() && (ends_region(cur) || starts_pinned_region(cur)) {
+                    if !region.is_empty()
+                        && (Self::ends_evidence_region(cur) || Self::starts_pinned_region(cur))
+                    {
                         break;
                     }
-
                     region.push_str(cur);
                     region.push('\n');
                     i += 1;
@@ -229,61 +224,56 @@ impl EpistemicEngine {
                 } else {
                     region.trim_end_matches('\n').to_string()
                 };
-                segs.push(Seg::Pinned(pinned));
+                segs.push((true, pinned));
             } else {
-                segs.push(Seg::Plain(lines[i].to_string()));
+                segs.push((false, lines[i].to_string()));
                 i += 1;
             }
         }
+        segs
+    }
 
-        let plain_total: usize = segs
-            .iter()
-            .map(|s| match s {
-                Seg::Plain(l) => l.len() + 1,
-                Seg::Pinned(_) => 0,
-            })
-            .sum();
-        let render = |s: &Seg| match s {
-            Seg::Plain(l) => l.clone(),
-            Seg::Pinned(r) => r.clone(),
-        };
+    fn compress_middle_plain_segments(
+        segs: &[(bool, String)],
+        head: usize,
+        tail: usize,
+    ) -> String {
+        let plain_total: usize =
+            segs.iter().map(|(pinned, s)| if *pinned { 0 } else { s.len() + 1 }).sum();
         if plain_total <= head + tail {
-            return segs.iter().map(render).collect::<Vec<_>>().join("\n");
+            return segs.iter().map(|(_, s)| s.as_str()).collect::<Vec<_>>().join("\n");
         }
 
         let n = segs.len();
         let mut head_end = 0usize;
         let mut used = 0usize;
         while head_end < n && used < head {
-            if let Seg::Plain(l) = &segs[head_end] {
-                used += l.len() + 1;
+            if !segs[head_end].0 {
+                used += segs[head_end].1.len() + 1;
             }
             head_end += 1;
         }
         let mut tail_start = n;
         used = 0;
         while tail_start > head_end && used < tail {
-            if let Seg::Plain(l) = &segs[tail_start - 1] {
-                used += l.len() + 1;
+            if !segs[tail_start - 1].0 {
+                used += segs[tail_start - 1].1.len() + 1;
             }
             tail_start -= 1;
         }
 
-        let mut out: Vec<String> = Vec::new();
-        for s in &segs[..head_end] {
-            out.push(render(s));
-        }
+        let mut out: Vec<String> = segs[..head_end].iter().map(|(_, s)| s.clone()).collect();
         let middle = &segs[head_end..tail_start];
-        if middle.iter().any(|s| matches!(s, Seg::Plain(_))) {
+        if middle.iter().any(|(pinned, _)| !*pinned) {
             out.push("[... MIDDLE EVIDENCE COMPRESSED ...]".to_string());
         }
-        for s in middle {
-            if matches!(s, Seg::Pinned(_)) {
-                out.push(render(s));
+        for (pinned, s) in middle {
+            if *pinned {
+                out.push(s.clone());
             }
         }
-        for s in &segs[tail_start..] {
-            out.push(render(s));
+        for (_, s) in &segs[tail_start..] {
+            out.push(s.clone());
         }
         out.join("\n")
     }

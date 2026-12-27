@@ -3,8 +3,42 @@
 use super::*;
 
 pub(super) fn build_critic_evidence(session: &EpistemicSession, actions: &[AgentAction]) -> String {
-    // NEXUS_FIX_LEDGER_NOTE: deterministic read ledger as authoritative fact for the critic
-    let mut condensed_evidence = condense_critic_evidence(&session.local_evidence);
+    let condensed = condense_critic_evidence(&session.local_evidence);
+    let condensed = elide_overwritten_read_drafts(condensed, actions);
+    let coverage_evidence = append_coverage_ledger(&condensed, session);
+    let facts = collect_path_and_diff_facts(session, actions);
+    let supersession = collect_supersession_notes(actions);
+    let typed_ledger = format_typed_evidence_ledger(session);
+
+    format!(
+        "{}{}{}{}{}{}",
+        coverage_evidence,
+        facts,
+        supersession,
+        CRITIC_CITATION_NOTE,
+        typed_ledger,
+        ""
+    )
+}
+
+const CRITIC_CITATION_NOTE: &str = concat!(
+    "\n[CRITIC ACTION IDENTITY] The PROPOSED ACTION is the JSON object below. Judge its `type` field. The `reasoning` field is narrative — it may describe a prior action, a next action, or current rationale; do NOT infer type from reasoning. A `read_file` whose reasoning starts \"Write the report…\" is a read_file, not a write_file.\n",
+    "\n[CRITIC CITATION DISCIPLINE] ",
+    "Assert line numbers or symbol spans ONLY when those exact numbers ",
+    "are visible in one of: (a) a READ_OK / READ_CHUNK_OK body in evidence; ",
+    "(b) a SEARCH_CODE_OK / SEARCH_CHECKED_OK match list naming the file and line; ",
+    "(c) a [CMD_OK] stdout block from a `grep -n` or `rg -n` command that names the file and line; or (d) a [CMD_ERR] stdout/stderr diagnostic block naming the file, line, column, or error code. ",
+    "READ_OK and READ_CHUNK_OK bodies carry a line-range header but do NOT number ",
+    "individual body lines, so a `grep -n` block in [CMD_OK] IS the authoritative ",
+    "source for source-file line numbers and its output IS valid pairing evidence. ",
+    "Do NOT reject a citation whose line/column appears in a [CMD_OK] `grep -n` or [CMD_ERR] diagnostic block; ",
+    "that is the only way to obtain a line number from an unnumbered READ_OK body. ",
+    "If a span is not visible in any of those sources, say unverified. Do NOT invent lines N-M ",
+    "and do NOT hand the strategist a full replacement report filled with ",
+    "guessed line ranges. Demand re-derivation from the traced source body.\n",
+);
+
+fn elide_overwritten_read_drafts(condensed_evidence: String, actions: &[AgentAction]) -> String {
     let overwrite_targets: Vec<&str> = actions
         .iter()
         .filter_map(|a| match a {
@@ -12,41 +46,41 @@ pub(super) fn build_critic_evidence(session: &EpistemicSession, actions: &[Agent
             _ => None,
         })
         .collect();
-    if !overwrite_targets.is_empty() {
-        let lines: Vec<&str> = condensed_evidence.lines().collect();
-        let mut filtered = Vec::with_capacity(lines.len());
-        let mut i = 0usize;
-        while i < lines.len() {
-            let line = lines[i];
-            if let Some(rest) = line
-                .strip_prefix(crate::evidence_markers::tag::READ_OK)
-                .and_then(|r| r.strip_prefix(' '))
-            {
-                let key = rest.trim();
-                if overwrite_targets.iter().any(|t| crate::evidence_paths::paths_equivalent(t, key))
-                {
-                    let mut j = i + 1;
-                    while j < lines.len() && !critic_marker_line(lines[j]) {
-                        j += 1;
-                    }
-                    filtered.push(format!(
-                        "[READ_OK] {} (prior on-disk draft elided: proposed write_file replaces this file)",
-                        key
-                    ));
-                    i = j;
-                    continue;
-                }
-            }
-            filtered.push(line.to_string());
-            i += 1;
-        }
-        condensed_evidence = filtered.join("\n");
+    if overwrite_targets.is_empty() {
+        return condensed_evidence;
     }
-    let critic_evidence = match session
-        .coverage
-        .largest_interior_gap()
-        .or_else(|| session.coverage.largest_gap())
-    {
+
+    let lines: Vec<&str> = condensed_evidence.lines().collect();
+    let mut filtered = Vec::with_capacity(lines.len());
+    let mut i = 0usize;
+    while i < lines.len() {
+        let line = lines[i];
+        if let Some(rest) = line
+            .strip_prefix(crate::evidence_markers::tag::READ_OK)
+            .and_then(|r| r.strip_prefix(' '))
+        {
+            let key = rest.trim();
+            if overwrite_targets.iter().any(|t| crate::evidence_paths::paths_equivalent(t, key)) {
+                let mut j = i + 1;
+                while j < lines.len() && !critic_marker_line(lines[j]) {
+                    j += 1;
+                }
+                filtered.push(format!(
+                    "[READ_OK] {} (prior on-disk draft elided: proposed write_file replaces this file)",
+                    key
+                ));
+                i = j;
+                continue;
+            }
+        }
+        filtered.push(line.to_string());
+        i += 1;
+    }
+    filtered.join("\n")
+}
+
+fn append_coverage_ledger(condensed_evidence: &str, session: &EpistemicSession) -> String {
+    match session.coverage.largest_interior_gap().or_else(|| session.coverage.largest_gap()) {
         Some((gap_s, gap_e)) => format!(
             "{}\n\n[COVERAGE LEDGER - AUTHORITATIVE] Deterministic read ledger: unread range {}-{} of {} (coverage {:.1}%). A read_file_chunk starting at line {} is the correct next step and MUST NOT be vetoed as skipping lines.",
             condensed_evidence,
@@ -61,10 +95,12 @@ pub(super) fn build_critic_evidence(session: &EpistemicSession, actions: &[Agent
                 "[COVERAGE LEDGER - AUTHORITATIVE] 100% of {} lines have been read; no unread range exists. Do NOT veto for unread lines.\n{}\n[COVERAGE LEDGER - AUTHORITATIVE] 100% of {} lines read.",
                 total, condensed_evidence, total
             ),
-            None => condensed_evidence.clone(),
+            None => condensed_evidence.to_string(),
         },
-    };
-    // NEXUS_FIX_PATH_FACTS: filesystem ground truth for read-path vetoes
+    }
+}
+
+fn collect_path_and_diff_facts(session: &EpistemicSession, actions: &[AgentAction]) -> String {
     let path_facts: String = actions
         .iter()
         .filter_map(|a| match a {
@@ -88,7 +124,7 @@ pub(super) fn build_critic_evidence(session: &EpistemicSession, actions: &[Agent
             _ => None,
         })
         .collect();
-    let critic_evidence = format!("{}{}", critic_evidence, path_facts);
+
     let conformance_fact = if super::strategize::unresolved_pytest_conformance_failure(
         &session.local_evidence,
     ) {
@@ -96,6 +132,7 @@ pub(super) fn build_critic_evidence(session: &EpistemicSession, actions: &[Agent
     } else {
         ""
     };
+
     let diff_fact: String = actions
         .iter()
         .filter_map(|a| match a {
@@ -125,21 +162,18 @@ pub(super) fn build_critic_evidence(session: &EpistemicSession, actions: &[Agent
             _ => None,
         })
         .collect();
-    let critic_evidence = format!(
+
+    format!(
         "{}{}{}{}",
-        critic_evidence,
+        path_facts,
         contract_facts(&session.contract.conditions, &session.local_evidence),
         conformance_fact,
         diff_fact
-    );
-    // For write_file proposals, the proposal supersedes any prior version
-    // of the same path still visible in local_evidence. Without this note,
-    // the LLM critic compares the new content against the stale content
-    // captured by an earlier [READ_OK] / earlier write and vetoes the
-    // correction as a mismatch. The note is emitted unconditionally for
-    // write_file actions; when no prior version exists the phrase "any
-    // previous content" is vacuously satisfied and the note is harmless.
-    let supersession_note: String = actions
+    )
+}
+
+fn collect_supersession_notes(actions: &[AgentAction]) -> String {
+    actions
         .iter()
         .filter_map(|a| {
             let (kind, path) = match a {
@@ -158,39 +192,22 @@ pub(super) fn build_critic_evidence(session: &EpistemicSession, actions: &[Agent
                 path, kind
             ))
         })
+        .collect()
+}
+
+fn format_typed_evidence_ledger(session: &EpistemicSession) -> String {
+    if session.typed_evidence.is_empty() {
+        return String::new();
+    }
+    let lines: Vec<String> = session
+        .typed_evidence
+        .iter()
+        .rev()
+        .take(12)
+        .rev()
+        .map(|r| r.render_ledger_line())
         .collect();
-    let critic_evidence = format!("{}{}", critic_evidence, supersession_note);
-    let citation_note = concat!(
-        "\n[CRITIC ACTION IDENTITY] The PROPOSED ACTION is the JSON object below. Judge its `type` field. The `reasoning` field is narrative — it may describe a prior action, a next action, or current rationale; do NOT infer type from reasoning. A `read_file` whose reasoning starts \"Write the report…\" is a read_file, not a write_file.\n",
-        "\n[CRITIC CITATION DISCIPLINE] ",
-        "Assert line numbers or symbol spans ONLY when those exact numbers ",
-        "are visible in one of: (a) a READ_OK / READ_CHUNK_OK body in evidence; ",
-        "(b) a SEARCH_CODE_OK / SEARCH_CHECKED_OK match list naming the file and line; ",
-        "(c) a [CMD_OK] stdout block from a `grep -n` or `rg -n` command that names the file and line; or (d) a [CMD_ERR] stdout/stderr diagnostic block naming the file, line, column, or error code. ",
-        "READ_OK and READ_CHUNK_OK bodies carry a line-range header but do NOT number ",
-        "individual body lines, so a `grep -n` block in [CMD_OK] IS the authoritative ",
-        "source for source-file line numbers and its output IS valid pairing evidence. ",
-        "Do NOT reject a citation whose line/column appears in a [CMD_OK] `grep -n` or [CMD_ERR] diagnostic block; ",
-        "that is the only way to obtain a line number from an unnumbered READ_OK body. ",
-        "If a span is not visible in any of those sources, say unverified. Do NOT invent lines N-M ",
-        "and do NOT hand the strategist a full replacement report filled with ",
-        "guessed line ranges. Demand re-derivation from the traced source body.\n",
-    );
-    let typed_ledger = if session.typed_evidence.is_empty() {
-        String::new()
-    } else {
-        let lines: Vec<String> = session
-            .typed_evidence
-            .iter()
-            .rev()
-            .take(12)
-            .rev()
-            .map(|r| r.render_ledger_line())
-            .collect();
-        format!("\n[TYPED EVIDENCE LEDGER]\n{}\n", lines.join("\n"))
-    };
-    let critic_evidence = format!("{}{}{}", critic_evidence, citation_note, typed_ledger);
-    critic_evidence
+    format!("\n[TYPED EVIDENCE LEDGER]\n{}\n", lines.join("\n"))
 }
 
 // (Removed local normalize_cmd — see crate::cmd_match::normalize_cmd,

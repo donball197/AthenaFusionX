@@ -147,46 +147,72 @@ pub fn extract_actions(response: &str) -> Result<Vec<AgentAction>> {
     }
 
     // 1. Raw write artifact intercept
-    if text.contains("[WRITE_FILE_TARGET]:") && text.contains("[WRITE_FILE_CONTENT]:") {
-        if let Some(target_start) = text.find("[WRITE_FILE_TARGET]:") {
-            let path_start = target_start + 20;
-            if let Some(path_end) = text[path_start..].find('\n') {
-                let path =
-                    text[path_start..path_start + path_end].trim().trim_matches('`').to_string();
-                if let Some(content_start) = text.find("[WRITE_FILE_CONTENT]:") {
-                    let raw_content = &text[content_start + 21..];
-
-                    let content = if let Some(end_tag) = raw_content.find("[/WRITE_FILE_CONTENT]") {
-                        raw_content[..end_tag].trim().to_string()
-                    } else if let Some(fence_start) = raw_content.find("```") {
-                        let after_fence = &raw_content[fence_start + 3..];
-                        let final_start = after_fence.find('\n').map(|idx| idx + 1).unwrap_or(0);
-                        if let Some(fence_end) = after_fence[final_start..].find("```") {
-                            after_fence[final_start..final_start + fence_end].trim().to_string()
-                        } else {
-                            after_fence[final_start..].trim().to_string()
-                        }
-                    } else {
-                        raw_content.trim().to_string()
-                    };
-
-                    if !path.is_empty() && !content.is_empty() {
-                        tracing::info!(">> [CORTEX INTERCEPT] Plucked raw artifact for {}", path);
-                        return Ok(vec![crate::agent_protocol::AgentAction::WriteFile {
-                            _thought_process: None,
-                            path,
-                            content,
-                            reasoning: "Intercepted via raw text block".to_string(),
-                            confidence: 1.0,
-                        }]);
-                    }
-                }
-            }
-        }
+    if let Some(action) = try_pluck_raw_write_artifact(text) {
+        return Ok(vec![action]);
     }
 
-    // 2. Extract markdown code blocks -- but only when the payload is
-    //    NOT already a bare JSON array/object at the top level.
+    // 2. Extract markdown code blocks & locate JSON value boundaries.
+    let extracted = strip_outer_markdown_json_block(text);
+    let json_str = slice_json_start(extracted)?;
+
+    let clean_text = first_json_value(&sanitize_json_escapes(json_str));
+
+    let zero_run = clean_text.contains(&"0".repeat(64));
+    if zero_run || clean_text.len() > 150_000 {
+        tracing::error!(
+            len = clean_text.len(),
+            zero_run,
+            "[CORTEX PARSE ABORT] Token Resonance block. Returning safe halt."
+        );
+        return Ok(vec![]);
+    }
+
+    let clean_text = normalize_parsed_action_json(clean_text);
+    let clean_text = strip_control_token_leaks(clean_text)?;
+    deserialize_agent_actions(&clean_text)
+}
+
+fn try_pluck_raw_write_artifact(text: &str) -> Option<AgentAction> {
+    if !text.contains("[WRITE_FILE_TARGET]:") || !text.contains("[WRITE_FILE_CONTENT]:") {
+        return None;
+    }
+    let target_start = text.find("[WRITE_FILE_TARGET]:")?;
+    let path_start = target_start + 20;
+    let path_end = text[path_start..].find('\n')?;
+    let path = text[path_start..path_start + path_end].trim().trim_matches('`').to_string();
+    let content_start = text.find("[WRITE_FILE_CONTENT]:")?;
+    let raw_content = &text[content_start + 21..];
+
+    let content = if let Some(end_tag) = raw_content.find("[/WRITE_FILE_CONTENT]") {
+        raw_content[..end_tag].trim().to_string()
+    } else if let Some(fence_start) = raw_content.find("```") {
+        let after_fence = &raw_content[fence_start + 3..];
+        let final_start = after_fence.find('\n').map(|idx| idx + 1).unwrap_or(0);
+        if let Some(fence_end) = after_fence[final_start..].find("```") {
+            after_fence[final_start..final_start + fence_end].trim().to_string()
+        } else {
+            after_fence[final_start..].trim().to_string()
+        }
+    } else {
+        raw_content.trim().to_string()
+    };
+
+    if !path.is_empty() && !content.is_empty() {
+        tracing::info!(">> [CORTEX INTERCEPT] Plucked raw artifact for {}", path);
+        Some(AgentAction::WriteFile {
+            _thought_process: None,
+            path,
+            content,
+            reasoning: "Intercepted via raw text block".to_string(),
+            confidence: 1.0,
+        })
+    } else {
+        None
+    }
+}
+
+fn strip_outer_markdown_json_block(text: &str) -> &str {
+    // Only unwrap fences when the payload is NOT already a bare JSON array/object.
     let mut extracted = text;
     let is_bare_json = text.starts_with('[') || text.starts_with('{');
     if !is_bare_json {
@@ -200,309 +226,291 @@ pub fn extract_actions(response: &str) -> Result<Vec<AgentAction>> {
             }
         }
     }
+    extracted.trim()
+}
 
-    extracted = extracted.trim();
-
-    // 3. Strict JSON boundary discovery (Do NOT match pseudo-text like [TOOL]:
-    //    or marker brackets like `[READ_OK]` inside a top-level `{...}` object's string fields).
-    fn find_json_array_start(s: &str) -> Option<usize> {
-        for (i, b) in s.bytes().enumerate() {
-            if b == b'[' {
-                let rest = s[i + 1..].trim_start();
-                if rest.starts_with('{') || rest.starts_with(']') {
-                    return Some(i);
-                }
+fn find_json_array_start(s: &str) -> Option<usize> {
+    // Strict JSON boundary discovery (Do NOT match pseudo-text like [TOOL]:
+    // or marker brackets like `[READ_OK]` inside a top-level `{...}` object's string fields).
+    for (i, b) in s.bytes().enumerate() {
+        if b == b'[' {
+            let rest = s[i + 1..].trim_start();
+            if rest.starts_with('{') || rest.starts_with(']') {
+                return Some(i);
             }
         }
-        None
     }
+    None
+}
 
-    fn find_json_object_start(s: &str) -> Option<usize> {
-        for (i, b) in s.bytes().enumerate() {
-            if b == b'{' {
-                let rest = s[i + 1..].trim_start();
-                if rest.starts_with('"') || rest.starts_with('}') {
-                    return Some(i);
-                }
+fn find_json_object_start(s: &str) -> Option<usize> {
+    for (i, b) in s.bytes().enumerate() {
+        if b == b'{' {
+            let rest = s[i + 1..].trim_start();
+            if rest.starts_with('"') || rest.starts_with('}') {
+                return Some(i);
             }
         }
-        None
     }
+    None
+}
 
+fn slice_json_start(extracted: &str) -> Result<&str> {
     let arr_start = find_json_array_start(extracted);
     let obj_start = find_json_object_start(extracted);
 
-    let json_str = match (extracted.starts_with('{'), obj_start, arr_start) {
-        (true, _, _) => extracted,
-        (false, Some(os), Some(as_)) if os < as_ => &extracted[os..],
-        (false, Some(os), None) => &extracted[os..],
-        (false, _, Some(as_)) => &extracted[as_..],
-        _ => return Err(anyhow::anyhow!("No JSON boundaries found in model output.")),
-    };
+    match (extracted.starts_with('{'), obj_start, arr_start) {
+        (true, _, _) => Ok(extracted),
+        (false, Some(os), Some(as_)) if os < as_ => Ok(&extracted[os..]),
+        (false, Some(os), None) => Ok(&extracted[os..]),
+        (false, _, Some(as_)) => Ok(&extracted[as_..]),
+        _ => Err(anyhow::anyhow!("No JSON boundaries found in model output.")),
+    }
+}
 
+fn first_json_value(s: &str) -> String {
     // Models sometimes emit several JSON values back to back (`{..}{..}` or
     // `[..]\n[..]`). Keep only the first complete value; if it does not parse,
     // fall back to the unmodified text so existing behavior is unchanged.
-    fn first_json_value(s: &str) -> String {
-        let mut it = serde_json::Deserializer::from_str(s).into_iter::<serde_json::Value>();
-        match it.next() {
-            Some(Ok(_)) => {
-                let end = it.byte_offset();
-                s[..end].to_string()
-            }
-            _ => s.to_string(),
+    let mut it = serde_json::Deserializer::from_str(s).into_iter::<serde_json::Value>();
+    match it.next() {
+        Some(Ok(_)) => {
+            let end = it.byte_offset();
+            s[..end].to_string()
         }
+        _ => s.to_string(),
     }
-    let clean_text = sanitize_json_escapes(json_str);
-    let clean_text: String = first_json_value(&clean_text.to_string());
+}
 
-    let zero_run = clean_text.contains(&"0".repeat(64));
-    if zero_run || clean_text.len() > 150_000 {
-        tracing::error!(
-            len = clean_text.len(),
-            zero_run,
-            "[CORTEX PARSE ABORT] Token Resonance block. Returning safe halt."
-        );
-        return Ok(vec![]);
-    }
-
-    let clean_text = if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&clean_text) {
-        let process_obj = |obj: &mut serde_json::Map<String, serde_json::Value>| {
-            // Float to Int normalization for model quirks
-            for key in ["start_line", "max_lines", "end_line", "offset", "limit"] {
-                let is_len_key = key == "max_lines" || key == "limit";
-                if let Some(val) = obj.get_mut(key) {
-                    let parsed = if let Some(s) = val.as_str() {
-                        s.trim().parse::<f64>().ok()
-                    } else {
-                        val.as_f64()
-                    };
-                    if let Some(f) = parsed {
-                        if is_len_key && f <= 0.0 {
-                            *val = serde_json::Value::from(600_u64);
-                        } else if f >= 0.0 {
-                            *val = serde_json::Value::from(f as u64);
-                        }
-                    }
-                }
+fn normalize_parsed_action_json(clean_text: String) -> String {
+    let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&clean_text) else {
+        return clean_text;
+    };
+    if let Some(arr) = val.as_array_mut() {
+        for item in arr.iter_mut() {
+            if let Some(obj) = item.as_object_mut() {
+                normalize_action_object(obj);
             }
-
-            if let Some(tool_val) = obj.remove("tool") {
-                obj.insert("type".to_string(), tool_val);
-            }
-            if let Some(action_val) = obj.remove("action") {
-                obj.insert("type".to_string(), action_val);
-            }
-            if let Some(target_val) = obj.remove("target_path").or_else(|| obj.remove("output")) {
-                obj.insert("output_path".to_string(), target_val);
-            }
-            if let Some(args_val) = obj.remove("args").or_else(|| obj.remove("arguments")) {
-                if let Some(args_obj) = args_val.as_object() {
-                    for (k, v) in args_obj {
-                        obj.insert(k.clone(), v.clone());
-                    }
-                }
-            }
-            // ReAct-style nesting: {"action": "x", "action_input": {...}}. Hoist the inner
-            // fields to the top level; explicit top-level keys win.
-            for nested_key in ["action_input", "input", "parameters", "params"] {
-                if let Some(inner) = obj.remove(nested_key) {
-                    if let Some(inner_obj) = inner.as_object() {
-                        for (k, v) in inner_obj {
-                            obj.entry(k.clone()).or_insert_with(|| v.clone());
-                        }
-                    }
-                }
-            }
-
-            // {"halt": true, "reasoning": ...} and {"halt": {...}} shapes.
-            if !obj.contains_key("type") {
-                if let Some(halt_val) = obj.remove("halt") {
-                    obj.insert("type".to_string(), serde_json::Value::String("halt".to_string()));
-                    if let Some(inner_obj) = halt_val.as_object() {
-                        for (k, v) in inner_obj {
-                            obj.entry(k.clone()).or_insert_with(|| v.clone());
-                        }
-                    }
-                }
-            }
-
-            // Halt reasoning given as an object of labeled sections: flatten to text.
-            if obj.get("type").and_then(serde_json::Value::as_str) == Some("halt") {
-                if let Some(sections) =
-                    obj.get("reasoning").and_then(serde_json::Value::as_object).cloned()
-                {
-                    let text = sections
-                        .iter()
-                        .map(|(k, v)| {
-                            format!(
-                                "{}: {}",
-                                k,
-                                v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    obj.insert("reasoning".to_string(), serde_json::Value::String(text));
-                }
-            }
-
-            if let Some(cmd) = obj.remove("bash_command") {
-                obj.insert("command".to_string(), cmd);
-            }
-
-            // The native ReadFileChunk contract uses `max_lines`, but some
-            // models emit an inclusive `end_line`. Normalize that model-side
-            // alias before strict AgentAction deserialization.
-            // filepath is a common model-side alias for `path`. Normalize when
-            // explicit `path` is absent.
-            if !obj.contains_key("path") {
-                if let Some(filepath) = obj.remove("filepath") {
-                    obj.insert("path".to_string(), filepath);
-                }
-            }
-
-            let is_read_file_chunk = obj
-                .get("type")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|action_type| action_type == "read_file_chunk");
-
-            if is_read_file_chunk {
-                if !obj.contains_key("start_line") {
-                    if let Some(offset) = obj.remove("offset") {
-                        obj.insert("start_line".to_string(), offset);
-                    }
-                }
-                if !obj.contains_key("max_lines") {
-                    if let Some(limit) = obj.remove("limit") {
-                        obj.insert("max_lines".to_string(), limit);
-                    }
-                }
-                if !obj.contains_key("max_lines") {
-                    if let (Some(start_line), Some(end_line)) = (
-                        obj.get("start_line").and_then(serde_json::Value::as_u64),
-                        obj.get("end_line").and_then(serde_json::Value::as_u64),
-                    ) {
-                        if end_line >= start_line {
-                            obj.insert(
-                                "max_lines".to_string(),
-                                serde_json::Value::from(end_line - start_line + 1),
-                            );
-                        }
-                    }
-                }
-                obj.remove("end_line");
-            }
-
-            // Nested Envelope Unwrapper for write_file
-            let is_write_file = obj
-                .get("type")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|action_type| action_type == "write_file");
-
-            if is_write_file {
-                let content_owned: Option<String> =
-                    obj.get("content").and_then(serde_json::Value::as_str).map(str::to_string);
-
-                if let Some(content_val) = content_owned {
-                    let trimmed = content_val.trim();
-
-                    let looks_structured = trimmed.starts_with("```json")
-                        || trimmed.starts_with("```")
-                        || trimmed.starts_with('[')
-                        || trimmed.starts_with('{');
-
-                    if looks_structured
-                        && trimmed.contains(r#""type""#)
-                        && trimmed.contains(r#""write_file""#)
-                        && trimmed.contains(r#""content""#)
-                    {
-                        let candidate =
-                            if trimmed.starts_with("```json") && trimmed.ends_with("```") {
-                                trimmed["```json".len()..trimmed.len() - 3].trim()
-                            } else if trimmed.starts_with("```") && trimmed.ends_with("```") {
-                                trimmed[3..trimmed.len() - 3].trim()
-                            } else {
-                                trimmed
-                            };
-
-                        if let Ok(nested_val) = serde_json::from_str::<serde_json::Value>(candidate)
-                        {
-                            let inner_content = nested_val
-                                .as_array()
-                                .and_then(|arr| arr.first())
-                                .and_then(|item| item.as_object())
-                                .and_then(|item| item.get("type"))
-                                .and_then(serde_json::Value::as_str)
-                                .filter(|kind| *kind == "write_file")
-                                .and_then(|_| {
-                                    nested_val
-                                        .as_array()
-                                        .and_then(|arr| arr.first())
-                                        .and_then(|item| item.get("content"))
-                                        .and_then(serde_json::Value::as_str)
-                                })
-                                .or_else(|| {
-                                    nested_val
-                                        .as_object()
-                                        .filter(|item| {
-                                            item.get("type")
-                                                .and_then(serde_json::Value::as_str)
-                                                .is_some_and(|kind| kind == "write_file")
-                                        })
-                                        .and_then(|item| item.get("content"))
-                                        .and_then(serde_json::Value::as_str)
-                                });
-
-                            if let Some(real_text) = inner_content {
-                                obj.insert(
-                                    "content".to_string(),
-                                    serde_json::Value::String(real_text.to_string()),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-
-            //             // Normalize replace_lines model-side field names
-            //             let is_replace_lines = obj
-            //                 .get("type")
-            //                 .and_then(serde_json::Value::as_str)
-            //                 .is_some_and(|t| t == "replace_lines");
-            //             if is_replace_lines {
-            //                 if !obj.contains_key("replacement") {
-            //                     if let Some(v) = obj
-            //                         .remove("new_content")
-            //                         .or_else(|| obj.remove("content"))
-            //                         .or_else(|| obj.remove("new_body"))
-            //                     {
-            //                         obj.insert("replacement".to_string(), v);
-            //                     }
-            //                 }
-            //             }
-        };
-
-        if let Some(arr) = val.as_array_mut() {
-            for item in arr.iter_mut() {
-                if let Some(obj) = item.as_object_mut() {
-                    process_obj(obj);
-                }
-            }
-            val.to_string()
-        } else if let Some(obj) = val.as_object_mut() {
-            process_obj(obj);
-            serde_json::Value::Array(vec![val.clone()]).to_string()
-        } else {
-            clean_text
         }
+        val.to_string()
+    } else if let Some(obj) = val.as_object_mut() {
+        normalize_action_object(obj);
+        serde_json::Value::Array(vec![val]).to_string()
     } else {
         clean_text
+    }
+}
+
+fn normalize_action_object(obj: &mut serde_json::Map<String, serde_json::Value>) {
+    normalize_numeric_action_fields(obj);
+    hoist_nested_action_fields(obj);
+    normalize_read_file_chunk_fields(obj);
+    unwrap_nested_write_file_content(obj);
+}
+
+fn normalize_numeric_action_fields(obj: &mut serde_json::Map<String, serde_json::Value>) {
+    // Float to Int normalization for model quirks
+    for key in ["start_line", "max_lines", "end_line", "offset", "limit"] {
+        let is_len_key = key == "max_lines" || key == "limit";
+        if let Some(val) = obj.get_mut(key) {
+            let parsed = if let Some(s) = val.as_str() {
+                s.trim().parse::<f64>().ok()
+            } else {
+                val.as_f64()
+            };
+            if let Some(f) = parsed {
+                if is_len_key && f <= 0.0 {
+                    *val = serde_json::Value::from(600_u64);
+                } else if f >= 0.0 {
+                    *val = serde_json::Value::from(f as u64);
+                }
+            }
+        }
+    }
+}
+
+fn hoist_nested_action_fields(obj: &mut serde_json::Map<String, serde_json::Value>) {
+    if let Some(tool_val) = obj.remove("tool") {
+        obj.insert("type".to_string(), tool_val);
+    }
+    if let Some(action_val) = obj.remove("action") {
+        obj.insert("type".to_string(), action_val);
+    }
+    if let Some(target_val) = obj.remove("target_path").or_else(|| obj.remove("output")) {
+        obj.insert("output_path".to_string(), target_val);
+    }
+    if let Some(args_val) = obj.remove("args").or_else(|| obj.remove("arguments")) {
+        if let Some(args_obj) = args_val.as_object() {
+            for (k, v) in args_obj {
+                obj.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    // ReAct-style nesting: {"action": "x", "action_input": {...}}. Hoist the inner
+    // fields to the top level; explicit top-level keys win.
+    for nested_key in ["action_input", "input", "parameters", "params"] {
+        if let Some(inner) = obj.remove(nested_key) {
+            if let Some(inner_obj) = inner.as_object() {
+                for (k, v) in inner_obj {
+                    obj.entry(k.clone()).or_insert_with(|| v.clone());
+                }
+            }
+        }
+    }
+
+    // {"halt": true, "reasoning": ...} and {"halt": {...}} shapes.
+    if !obj.contains_key("type") {
+        if let Some(halt_val) = obj.remove("halt") {
+            obj.insert("type".to_string(), serde_json::Value::String("halt".to_string()));
+            if let Some(inner_obj) = halt_val.as_object() {
+                for (k, v) in inner_obj {
+                    obj.entry(k.clone()).or_insert_with(|| v.clone());
+                }
+            }
+        }
+    }
+
+    // Halt reasoning given as an object of labeled sections: flatten to text.
+    if obj.get("type").and_then(serde_json::Value::as_str) == Some("halt") {
+        if let Some(sections) = obj.get("reasoning").and_then(serde_json::Value::as_object).cloned()
+        {
+            let text = sections
+                .iter()
+                .map(|(k, v)| {
+                    format!(
+                        "{}: {}",
+                        k,
+                        v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            obj.insert("reasoning".to_string(), serde_json::Value::String(text));
+        }
+    }
+
+    if let Some(cmd) = obj.remove("bash_command") {
+        obj.insert("command".to_string(), cmd);
+    }
+
+    // filepath is a common model-side alias for `path`. Normalize when explicit `path` is absent.
+    if !obj.contains_key("path") {
+        if let Some(filepath) = obj.remove("filepath") {
+            obj.insert("path".to_string(), filepath);
+        }
+    }
+}
+
+fn normalize_read_file_chunk_fields(obj: &mut serde_json::Map<String, serde_json::Value>) {
+    let is_read_file_chunk = obj
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|action_type| action_type == "read_file_chunk");
+    if !is_read_file_chunk {
+        return;
+    }
+
+    // The native ReadFileChunk contract uses `max_lines`, but some models emit
+    // an inclusive `end_line`. Normalize aliases before strict AgentAction deserialization.
+    if !obj.contains_key("start_line") {
+        if let Some(offset) = obj.remove("offset") {
+            obj.insert("start_line".to_string(), offset);
+        }
+    }
+    if !obj.contains_key("max_lines") {
+        if let Some(limit) = obj.remove("limit") {
+            obj.insert("max_lines".to_string(), limit);
+        }
+    }
+    if !obj.contains_key("max_lines") {
+        if let (Some(start_line), Some(end_line)) = (
+            obj.get("start_line").and_then(serde_json::Value::as_u64),
+            obj.get("end_line").and_then(serde_json::Value::as_u64),
+        ) {
+            if end_line >= start_line {
+                obj.insert(
+                    "max_lines".to_string(),
+                    serde_json::Value::from(end_line - start_line + 1),
+                );
+            }
+        }
+    }
+    obj.remove("end_line");
+}
+
+fn unwrap_nested_write_file_content(obj: &mut serde_json::Map<String, serde_json::Value>) {
+    let is_write_file = obj
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|action_type| action_type == "write_file");
+    if !is_write_file {
+        return;
+    }
+
+    let Some(content_val) =
+        obj.get("content").and_then(serde_json::Value::as_str).map(str::to_string)
+    else {
+        return;
+    };
+    let trimmed = content_val.trim();
+    let looks_structured = trimmed.starts_with("```json")
+        || trimmed.starts_with("```")
+        || trimmed.starts_with('[')
+        || trimmed.starts_with('{');
+
+    if !(looks_structured
+        && trimmed.contains(r#""type""#)
+        && trimmed.contains(r#""write_file""#)
+        && trimmed.contains(r#""content""#))
+    {
+        return;
+    }
+
+    let candidate = if trimmed.starts_with("```json") && trimmed.ends_with("```") {
+        trimmed["```json".len()..trimmed.len() - 3].trim()
+    } else if trimmed.starts_with("```") && trimmed.ends_with("```") {
+        trimmed[3..trimmed.len() - 3].trim()
+    } else {
+        trimmed
     };
 
+    if let Ok(nested_val) = serde_json::from_str::<serde_json::Value>(candidate) {
+        let inner_content = nested_val
+            .as_array()
+            .and_then(|arr| arr.first())
+            .and_then(|item| item.as_object())
+            .and_then(|item| item.get("type"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|kind| *kind == "write_file")
+            .and_then(|_| {
+                nested_val
+                    .as_array()
+                    .and_then(|arr| arr.first())
+                    .and_then(|item| item.get("content"))
+                    .and_then(serde_json::Value::as_str)
+            })
+            .or_else(|| {
+                nested_val
+                    .as_object()
+                    .filter(|item| {
+                        item.get("type")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(|kind| kind == "write_file")
+                    })
+                    .and_then(|item| item.get("content"))
+                    .and_then(serde_json::Value::as_str)
+            });
+
+        if let Some(real_text) = inner_content {
+            obj.insert("content".to_string(), serde_json::Value::String(real_text.to_string()));
+        }
+    }
+}
+
+fn strip_control_token_leaks(clean_text: String) -> Result<String> {
     // Strip model control-token leaks (<|end|>, <rfl:...>) from string fields.
     // A halt whose text was cut is a parse fault: re-propose, do not accept.
-    let clean_text = match serde_json::from_str::<serde_json::Value>(&clean_text) {
+    match serde_json::from_str::<serde_json::Value>(&clean_text) {
         Ok(orig) => {
             let confined = crate::proposal_sanitize::leak_confined_to_reasoning(&orig);
             let s = crate::proposal_sanitize::sanitize(orig);
@@ -511,23 +519,25 @@ pub fn extract_actions(response: &str) -> Result<Vec<AgentAction>> {
                     "PARSE_FAULT: control-token leak in proposal; re-propose"
                 ));
             }
-            serde_json::to_string(&s.value).unwrap_or(clean_text)
+            Ok(serde_json::to_string(&s.value).unwrap_or(clean_text))
         }
-        Err(_) => clean_text,
-    };
+        Err(_) => Ok(clean_text),
+    }
+}
 
-    match serde_json::from_str::<Vec<AgentAction>>(&clean_text) {
+fn deserialize_agent_actions(clean_text: &str) -> Result<Vec<AgentAction>> {
+    match serde_json::from_str::<Vec<AgentAction>>(clean_text) {
         Ok(actions) => Ok(actions),
         Err(vec_err) => {
             if clean_text.trim_start().starts_with('[') {
-                if let Some(repaired) = repair_malformed_action_array(&clean_text) {
+                if let Some(repaired) = repair_malformed_action_array(clean_text) {
                     if let Ok(actions) = serde_json::from_str::<Vec<AgentAction>>(&repaired) {
                         return Ok(actions);
                     }
                 }
                 return Err(anyhow::anyhow!("JSON serialization failed: {}", vec_err));
             }
-            match serde_json::from_str::<AgentAction>(&clean_text) {
+            match serde_json::from_str::<AgentAction>(clean_text) {
                 Ok(single) => Ok(vec![single]),
                 Err(e) => Err(anyhow::anyhow!("JSON serialization failed: {}", e)),
             }

@@ -466,7 +466,6 @@ impl EpistemicEngine {
         payload: &Value,
     ) -> Result<String> {
         eprintln!("[MODEL TRACE] safe_api_call models={:?}", models);
-        // Providers reject an empty tool list (NVIDIA NIM: HTTP 400). Strip it once, up front.
         let stripped_payload = strip_empty_tools(payload);
         let payload: &Value = stripped_payload.as_ref().unwrap_or(payload);
 
@@ -486,171 +485,189 @@ impl EpistemicEngine {
                 );
                 continue;
             }
-            let resolved = resolve_provider(model_endpoint);
-            let mut retries = 0;
-            let mut max_tokens_override: Option<u64> = None;
-            let mut strip_reasoning_params = false;
-
-            loop {
-                eprintln!(
-                    "[MODEL TRACE] -> attempt model={} provider={} retry={}",
-                    model_endpoint, resolved.provider_name, retries
-                );
-                let (url, req_payload) = match resolved.provider_name {
-                    "google" => build_google_request(
-                        model_endpoint,
-                        &resolved.api_key,
-                        payload,
-                        max_tokens_override,
-                        strip_reasoning_params,
-                    ),
-                    "nvidia" | "nexus" | "reflection" => build_openai_request(
-                        model_endpoint,
-                        resolved.provider_name,
-                        &resolved.endpoint,
-                        payload,
-                        max_tokens_override,
-                        strip_reasoning_params,
-                        retries,
-                    ),
-                    _ => {
-                        return Err(anyhow!(
-                            "Unknown provider configured: {}",
-                            resolved.provider_name
-                        ))
-                    }
-                };
-
-                let pkt = match send_provider_request(
-                    client,
-                    resolved.provider_name,
-                    &resolved.api_key,
-                    resolved.auth,
-                    model_endpoint,
-                    model_idx,
-                    total_models,
-                    &url,
-                    &req_payload,
-                    &mut retries,
-                )
-                .await
-                {
-                    Ok(p) => p,
-                    Err(AttemptControl::Retry) => continue,
-                    Err(AttemptControl::NextModel(e)) => {
-                        last_err = e;
-                        break;
-                    }
-                };
-
-                if let Some(ctrl) = check_provider_body_error(
-                    &pkt.body,
-                    pkt.status,
-                    resolved.provider_name,
-                    model_endpoint,
-                    model_idx,
-                    total_models,
-                    &mut retries,
-                    &mut strip_reasoning_params,
-                )
-                .await
-                {
-                    match ctrl {
-                        AttemptControl::Retry => continue,
-                        AttemptControl::NextModel(e) => {
-                            last_err = e;
-                            break;
-                        }
-                    }
-                }
-
-                match extract_tool_calls_from_response(&pkt.body) {
-                    Ok(actions) => {
-                        if let Ok(json_str) = serde_json::to_string(&actions) {
-                            return Ok(json_str);
-                        }
-                    }
-                    Err(e) => {
-                        let had_native_call = pkt
-                            .body
-                            .pointer("/choices/0/message/tool_calls")
-                            .and_then(|v| v.as_array())
-                            .is_some_and(|a| !a.is_empty())
-                            || pkt
-                                .body
-                                .pointer("/candidates/0/content/parts")
-                                .and_then(|v| v.as_array())
-                                .is_some_and(|parts| {
-                                    parts.iter().any(|p| p.get("functionCall").is_some())
-                                });
-                        if had_native_call {
-                            eprintln!("[TOOL_CALL_EXTRACT_ERR] model={} err={}", model_endpoint, e);
-                        }
-                    }
-                }
-
-                let final_text =
-                    extract_response_text(&pkt.body, resolved.provider_name, model_endpoint);
-                let finish_reason = match resolved.provider_name {
-                    "google" => pkt.body.pointer("/candidates/0/finishReason"),
-                    _ => pkt.body.pointer("/choices/0/finish_reason"),
-                }
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-
-                if finish_reason == "MAX_TOKENS" || finish_reason == "length" {
-                    let current_budget = max_tokens_override.unwrap_or_else(|| {
-                        payload
-                            .pointer("/generationConfig/maxOutputTokens")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(4096)
-                    });
-                    let next_budget = current_budget.saturating_mul(2).min(32768);
-                    last_err = anyhow!(
-                        "{} response truncated ({}) after {} chars at max_tokens={} -- retrying",
-                        model_endpoint,
-                        finish_reason,
-                        final_text.len(),
-                        current_budget
-                    );
-                    retries += 1;
-                    eprintln!(
-                        "[RETRY] {} truncated-response attempt {}/3: {}",
-                        model_endpoint, retries, last_err
-                    );
-                    if retries >= 3 || (next_budget == current_budget && retries >= 2) {
-                        break;
-                    }
-                    max_tokens_override = Some(next_budget);
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                    continue;
-                }
-
-                if final_text.trim().is_empty() {
-                    last_err = anyhow!(
-                        "{} returned empty content (finish_reason={})",
-                        model_endpoint,
-                        finish_reason
-                    );
-                    retries += 1;
-                    eprintln!(
-                        "[RETRY] {} empty-content attempt {}/2: {}",
-                        model_endpoint, retries, last_err
-                    );
-                    if retries >= 2 {
-                        Self::note_model_overload(model_endpoint);
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                    continue;
-                }
-                let cleaned = Self::strip_thought_tags(&final_text);
-                let out = if cleaned.trim().is_empty() { final_text } else { cleaned };
-                Self::note_model_ok(model_endpoint);
-                return Ok(trim_code_fence(&out).to_string());
+            match Self::attempt_model_cascade_entry(
+                client,
+                model_endpoint,
+                model_idx,
+                total_models,
+                payload,
+            )
+            .await
+            {
+                Ok(Some(response)) => return Ok(response),
+                Ok(None) => {}
+                Err(e) => last_err = e,
             }
         }
         Err(anyhow!("Model Cascade Exhausted. Final error: {}", last_err))
+    }
+
+    async fn attempt_model_cascade_entry(
+        client: &Client,
+        model_endpoint: &str,
+        model_idx: usize,
+        total_models: usize,
+        payload: &Value,
+    ) -> Result<Option<String>> {
+        let resolved = resolve_provider(model_endpoint);
+        let mut retries = 0;
+        let mut max_tokens_override: Option<u64> = None;
+        let mut strip_reasoning_params = false;
+        let mut last_err = anyhow!("No models available in cascade.");
+
+        loop {
+            eprintln!(
+                "[MODEL TRACE] -> attempt model={} provider={} retry={}",
+                model_endpoint, resolved.provider_name, retries
+            );
+            let (url, req_payload) = match resolved.provider_name {
+                "google" => build_google_request(
+                    model_endpoint,
+                    &resolved.api_key,
+                    payload,
+                    max_tokens_override,
+                    strip_reasoning_params,
+                ),
+                "nvidia" | "nexus" | "reflection" => build_openai_request(
+                    model_endpoint,
+                    resolved.provider_name,
+                    &resolved.endpoint,
+                    payload,
+                    max_tokens_override,
+                    strip_reasoning_params,
+                    retries,
+                ),
+                _ => {
+                    return Err(anyhow!(
+                        "Unknown provider configured: {}",
+                        resolved.provider_name
+                    ))
+                }
+            };
+
+            let pkt = match send_provider_request(
+                client,
+                resolved.provider_name,
+                &resolved.api_key,
+                resolved.auth,
+                model_endpoint,
+                model_idx,
+                total_models,
+                &url,
+                &req_payload,
+                &mut retries,
+            )
+            .await
+            {
+                Ok(p) => p,
+                Err(AttemptControl::Retry) => continue,
+                Err(AttemptControl::NextModel(e)) => return Err(e),
+            };
+
+            if let Some(ctrl) = check_provider_body_error(
+                &pkt.body,
+                pkt.status,
+                resolved.provider_name,
+                model_endpoint,
+                model_idx,
+                total_models,
+                &mut retries,
+                &mut strip_reasoning_params,
+            )
+            .await
+            {
+                match ctrl {
+                    AttemptControl::Retry => continue,
+                    AttemptControl::NextModel(e) => return Err(e),
+                }
+            }
+
+            if let Some(tool_json) =
+                Self::extract_tool_call_json(&pkt.body, model_endpoint)
+            {
+                return Ok(Some(tool_json));
+            }
+
+            let final_text =
+                extract_response_text(&pkt.body, resolved.provider_name, model_endpoint);
+            let finish_reason = match resolved.provider_name {
+                "google" => pkt.body.pointer("/candidates/0/finishReason"),
+                _ => pkt.body.pointer("/choices/0/finish_reason"),
+            }
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+
+            if finish_reason == "MAX_TOKENS" || finish_reason == "length" {
+                let current_budget = max_tokens_override.unwrap_or_else(|| {
+                    payload
+                        .pointer("/generationConfig/maxOutputTokens")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(4096)
+                });
+                let next_budget = current_budget.saturating_mul(2).min(32768);
+                last_err = anyhow!(
+                    "{} response truncated ({}) after {} chars at max_tokens={} -- retrying",
+                    model_endpoint,
+                    finish_reason,
+                    final_text.len(),
+                    current_budget
+                );
+                retries += 1;
+                eprintln!(
+                    "[RETRY] {} truncated-response attempt {}/3: {}",
+                    model_endpoint, retries, last_err
+                );
+                if retries >= 3 || (next_budget == current_budget && retries >= 2) {
+                    return Err(last_err);
+                }
+                max_tokens_override = Some(next_budget);
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            }
+
+            if final_text.trim().is_empty() {
+                last_err = anyhow!(
+                    "{} returned empty content (finish_reason={})",
+                    model_endpoint,
+                    finish_reason
+                );
+                retries += 1;
+                eprintln!(
+                    "[RETRY] {} empty-content attempt {}/2: {}",
+                    model_endpoint, retries, last_err
+                );
+                if retries >= 2 {
+                    Self::note_model_overload(model_endpoint);
+                    return Err(last_err);
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+            let cleaned = Self::strip_thought_tags(&final_text);
+            let out = if cleaned.trim().is_empty() { final_text } else { cleaned };
+            Self::note_model_ok(model_endpoint);
+            return Ok(Some(trim_code_fence(&out).to_string()));
+        }
+    }
+
+    fn extract_tool_call_json(body: &Value, model_endpoint: &str) -> Option<String> {
+        match extract_tool_calls_from_response(body) {
+            Ok(actions) => serde_json::to_string(&actions).ok(),
+            Err(e) => {
+                let had_native_call = body
+                    .pointer("/choices/0/message/tool_calls")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|a| !a.is_empty())
+                    || body
+                        .pointer("/candidates/0/content/parts")
+                        .and_then(|v| v.as_array())
+                        .is_some_and(|parts| parts.iter().any(|p| p.get("functionCall").is_some()));
+                if had_native_call {
+                    eprintln!("[TOOL_CALL_EXTRACT_ERR] model={} err={}", model_endpoint, e);
+                }
+                None
+            }
+        }
     }
 
     fn overload_state() -> &'static Mutex<HashMap<String, (u32, Instant)>> {
