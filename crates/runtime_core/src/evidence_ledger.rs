@@ -327,6 +327,177 @@ impl EvidenceEvent {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EvidenceRecord {
+    pub event: EvidenceEvent,
+    pub header: String,
+    pub body: Vec<String>,
+}
+
+impl EvidenceRecord {
+    pub fn tag(&self) -> Option<&str> {
+        let t = self.header.trim_start();
+        t.strip_prefix('[').and_then(|s| s.split_once(']').map(|(tag, _)| tag))
+    }
+
+    pub fn rest(&self) -> &str {
+        let t = self.header.trim_start();
+        t.strip_prefix('[')
+            .and_then(|s| s.split_once(']').map(|(_, after)| after.trim()))
+            .unwrap_or("")
+    }
+
+    pub fn render(&self, out: &mut String) {
+        if !self.header.is_empty() {
+            out.push_str(&self.header);
+            out.push('\n');
+        }
+        for line in &self.body {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+
+    pub fn to_text(&self) -> String {
+        let mut out = String::new();
+        self.render(&mut out);
+        out
+    }
+
+    pub fn is_lineage_keep(&self) -> bool {
+        matches!(
+            &self.event,
+            EvidenceEvent::ReadOk { .. }
+                | EvidenceEvent::ReadChunkOk { .. }
+                | EvidenceEvent::SearchCodeOk { .. }
+                | EvidenceEvent::CmdOk { .. }
+                | EvidenceEvent::WriteOk { .. }
+                | EvidenceEvent::WriteNoop { .. }
+                | EvidenceEvent::PatchOk {
+                    kind: PatchKind::PatchFunction
+                        | PatchKind::PatchIdempotent
+                        | PatchKind::DiffPatch
+                        | PatchKind::ReplaceLines,
+                    ..
+                }
+        )
+    }
+}
+
+pub fn render_records(records: &[EvidenceRecord]) -> String {
+    let mut out = String::new();
+    for rec in records {
+        rec.render(&mut out);
+    }
+    out
+}
+
+pub fn is_bracket_marker(trimmed_start: &str) -> bool {
+    let Some(inner) =
+        trimmed_start.strip_prefix('[').and_then(|s| s.split_once(']').map(|(tag, _)| tag))
+    else {
+        return false;
+    };
+    inner.len() >= 3
+        && inner.bytes().any(|b| b.is_ascii_uppercase())
+        && inner.bytes().all(|b| {
+            b.is_ascii_uppercase() || b.is_ascii_digit() || matches!(b, b'_' | b' ' | b'-' | b':')
+        })
+}
+
+fn is_attached_submarker(parent: &EvidenceRecord, ev: &EvidenceEvent) -> bool {
+    match (&parent.event, ev) {
+        (
+            EvidenceEvent::CmdOk { .. } | EvidenceEvent::CmdFailed { .. },
+            EvidenceEvent::Signal {
+                signal: ControlSignal::CmdHash | ControlSignal::ActionFailed,
+                ..
+            },
+        ) => true,
+        (
+            _,
+            EvidenceEvent::Signal {
+                signal:
+                    ControlSignal::InheritedEvidenceBodyCapped
+                    | ControlSignal::InheritedEvidenceBodyOmitted,
+                ..
+            },
+        ) if parent.is_lineage_keep() => true,
+        _ => false,
+    }
+}
+
+pub fn parse_records(evidence: &str) -> Vec<EvidenceRecord> {
+    let mut records: Vec<EvidenceRecord> = Vec::new();
+    let mut cur: Option<EvidenceRecord> = None;
+    let mut in_conformance_slice = false;
+
+    for line in evidence.lines() {
+        let t = line.trim_start();
+        if in_conformance_slice {
+            if let Some(c) = cur.as_mut() {
+                c.body.push(line.to_string());
+            }
+            if line.trim() == crate::evidence_markers::tag::END_CONFORMANCE_FILE_SLICE {
+                if let Some(c) = cur.take() {
+                    records.push(c);
+                }
+                in_conformance_slice = false;
+            }
+            continue;
+        }
+
+        let ev = parse_line(t);
+        if matches!(
+            ev,
+            EvidenceEvent::Signal { signal: ControlSignal::ConformanceFileSlice, .. }
+        ) {
+            if let Some(c) = cur.take() {
+                records.push(c);
+            }
+            cur = Some(EvidenceRecord {
+                event: ev,
+                header: line.to_string(),
+                body: Vec::new(),
+            });
+            in_conformance_slice = true;
+            continue;
+        }
+
+        let attached = cur.as_ref().is_some_and(|parent| is_attached_submarker(parent, &ev));
+        if !attached && (!matches!(ev, EvidenceEvent::Other) || is_bracket_marker(t)) {
+            if let Some(c) = cur.take() {
+                records.push(c);
+            }
+            cur = Some(EvidenceRecord {
+                event: ev,
+                header: line.to_string(),
+                body: Vec::new(),
+            });
+        } else if let Some(c) = cur.as_mut() {
+            c.body.push(line.to_string());
+        } else {
+            cur = Some(EvidenceRecord {
+                event: EvidenceEvent::Other,
+                header: String::new(),
+                body: vec![line.to_string()],
+            });
+        }
+    }
+
+    if let Some(c) = cur.take() {
+        records.push(c);
+    }
+    records
+}
+
+pub fn parse_records_scoped(evidence: &str, scope: ParseScope) -> Vec<EvidenceRecord> {
+    match scope {
+        ParseScope::All => parse_records(evidence),
+        ParseScope::OwnOnly => parse_records(&crate::evidence_markers::own_evidence(evidence)),
+    }
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Facts {
     pub has_any_read: bool,
@@ -1489,5 +1660,91 @@ mod coder_recovery_swap_tests {
         let new = EvidenceLedger::from_evidence(ev).facts(None).coder_recovery_count;
         assert_eq!(old, 2);
         assert_eq!(old, new);
+    }
+}
+
+#[cfg(test)]
+mod parse_records_tests {
+    use super::*;
+
+    #[test]
+    fn roundtrips_multiline_records_with_submarkers_and_toml_headers() {
+        let ev = concat!(
+            "[READ_OK] Cargo.toml\n",
+            "FULL FILE CONTENT:\n",
+            "[dependencies]\n",
+            "serde = \"1.0\"\n",
+            "[INHERITED_EVIDENCE_BODY_CAPPED]\n",
+            "Body exceeded the per-file inheritance cap.\n",
+            "[CMD_OK] Command: cargo test\n",
+            "Status: exit status: 0\n",
+            "[CMD_HASH] deadbeef\n",
+            "STDOUT:\n",
+            "test result: ok. 5 passed; 0 failed\n",
+            "[CMD_ERR] Command: rustc bad.rs\n",
+            "Status: exit status: 1\n",
+            "[ACTION FAILED] Command failed\n",
+            "STDERR:\n",
+            "error[E0308]: mismatched types\n",
+            "[HALT] Summary complete.\n",
+            "Second line of halt.\n",
+        );
+
+        let recs = parse_records(ev);
+        assert_eq!(recs.len(), 4);
+        assert!(matches!(recs[0].event, EvidenceEvent::ReadOk { ref path } if path == "Cargo.toml"));
+        assert!(recs[0].is_lineage_keep());
+        assert_eq!(recs[0].body.len(), 5);
+
+        assert!(matches!(recs[1].event, EvidenceEvent::CmdOk { ref command } if command == "cargo test"));
+        assert!(recs[1].is_lineage_keep());
+        assert_eq!(recs[1].body.len(), 4);
+
+        assert!(matches!(recs[2].event, EvidenceEvent::CmdFailed { .. }));
+        assert!(!recs[2].is_lineage_keep());
+        assert_eq!(recs[2].body.len(), 4);
+
+        assert!(matches!(recs[3].event, EvidenceEvent::Halt { .. }));
+        assert_eq!(recs[3].rest(), "Summary complete.");
+        assert_eq!(recs[3].body, vec!["Second line of halt.".to_string()]);
+
+        assert_eq!(render_records(&recs), ev);
+    }
+
+    #[test]
+    fn groups_conformance_file_slice_including_inner_markers() {
+        let ev = concat!(
+            "[WRITE_CONFORMANCE_FAILED] test failed\n",
+            "details line\n",
+            "[CONFORMANCE_FILE_SLICE] foo.rs\n",
+            "[SOME_INNER_TAG] should stay in slice\n",
+            "[END_CONFORMANCE_FILE_SLICE]\n",
+            "[READ_OK] bar.rs\n",
+        );
+
+        let recs = parse_records(ev);
+        assert_eq!(recs.len(), 3);
+        assert!(matches!(recs[0].event, EvidenceEvent::WriteConformanceFailed { .. }));
+        assert_eq!(recs[0].body, vec!["details line".to_string()]);
+        assert!(matches!(
+            recs[1].event,
+            EvidenceEvent::Signal { signal: ControlSignal::ConformanceFileSlice, .. }
+        ));
+        assert_eq!(recs[1].body.len(), 2);
+        assert!(matches!(recs[2].event, EvidenceEvent::ReadOk { ref path } if path == "bar.rs"));
+        assert_eq!(render_records(&recs), ev);
+    }
+
+    #[test]
+    fn own_only_scope_excludes_inherited_lineage_records() {
+        let ev = concat!(
+            "[DAG LINEAGE INHERITED EVIDENCE sha256:abc]\n",
+            "[READ_OK] old.rs\n",
+            "[DAG LINEAGE COMPLETE sha256:abc]\n",
+            "[WRITE_OK] new.md\n",
+        );
+        let recs = parse_records_scoped(ev, ParseScope::OwnOnly);
+        assert_eq!(recs.len(), 1);
+        assert!(matches!(recs[0].event, EvidenceEvent::WriteOk { ref path } if path == "new.md"));
     }
 }
