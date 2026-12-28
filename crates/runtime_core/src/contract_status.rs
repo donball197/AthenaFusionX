@@ -199,8 +199,9 @@ fn action_would_satisfy(
         // vetoes the very action that would satisfy the condition (Mission 03
         // deadlock: node contract was WritePathAcquired-only; even after
         // adding CommandExecutionVerified, the gate had no arm for it).
-        (A::ExecuteCommand { .. }, C::CommandExecutionVerified { command: want }) => {
+        (A::ExecuteCommand { command, .. }, C::CommandExecutionVerified { command: want }) => {
             want != UNBINDABLE_EFFECTFUL_COMMAND
+                && (command.trim() == want.trim() || !is_noop_command(command))
         }
         (A::ExecuteCommand { .. }, C::MathematicalExecutionVerified { .. }) => true,
 
@@ -584,5 +585,27 @@ mod probe_tests {
     fn probes_do_not_count_but_real_runs_do() {
         assert!(is_noop_command("which python3 && python3 --version"));
         assert!(!is_noop_command("cd a && python3 count.py"));
+    }
+}
+
+#[cfg(test)]
+mod noop_advance_tests {
+    use super::action_would_satisfy;
+    use crate::completion_engine::CompletionCondition;
+
+    fn advances(command: &str, want: &str) -> bool {
+        let action = serde_json::from_value(serde_json::json!({
+            "type": "execute_command", "command": command, "reasoning": "t"
+        }))
+        .unwrap();
+        let cond = CompletionCondition::CommandExecutionVerified { command: want.into() };
+        action_would_satisfy(&action, &cond)
+    }
+
+    #[test]
+    fn noop_does_not_advance_a_required_command() {
+        assert!(!advances("echo \"All tests passed.\"", "python -m pytest -q"));
+        assert!(advances("python -m pytest -q", "python -m pytest -q"));
+        assert!(advances("echo hi", "echo hi"));
     }
 }
