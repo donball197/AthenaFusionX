@@ -382,6 +382,35 @@ impl EvidenceRecord {
                 }
         )
     }
+
+    pub fn command_status_and_output(&self) -> (Option<String>, Vec<String>) {
+        let mut status = None;
+        let mut out = Vec::new();
+        let mut in_stream = false;
+        for raw in &self.body {
+            let t = raw.trim();
+            if matches!(
+                parse_line(t),
+                EvidenceEvent::Signal {
+                    signal: ControlSignal::CmdHash | ControlSignal::ActionFailed,
+                    ..
+                }
+            ) {
+                continue;
+            }
+            if let Some(s) = t.strip_prefix("Status:") {
+                let st = s.trim();
+                if !st.is_empty() {
+                    status = Some(st.to_string());
+                }
+            } else if t == "STDOUT:" || t == "STDERR:" {
+                in_stream = true;
+            } else if in_stream && !t.is_empty() {
+                out.push(t.to_string());
+            }
+        }
+        (status, out)
+    }
 }
 
 pub fn render_records(records: &[EvidenceRecord]) -> String {
@@ -1606,8 +1635,9 @@ mod tests {
 
     #[test]
     fn migrated_files_contain_no_consumer_marker_literals() {
-        let migrated_clean: [&str; 26] = [
+        let migrated_clean: [&str; 27] = [
             "src/cortical_loop.rs",
+            "src/task_manager.rs",
             "src/cortical_loop/recovery_gates.rs",
             "src/cortical/source_ref.rs",
             "src/cortical_loop/strategize.rs",

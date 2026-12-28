@@ -1404,6 +1404,7 @@ pub mod tag {
     pub const PATCH_MUTATION_VERIFIED: &str = "[PATCH_MUTATION_VERIFIED]";
     pub const PATCH_OK: &str = "[PATCH_OK]";
     pub const PATH_DOES_NOT_EXIST: &str = "[PATH_DOES_NOT_EXIST]";
+    pub const PHYSICAL_SESSION_EVIDENCE: &str = "[PHYSICAL SESSION EVIDENCE]";
     pub const PRIOR_CONFORMANCE_FAILED: &str = "[PRIOR_CONFORMANCE_FAILED]";
     pub const PRIOR_PARSE_FAULT: &str = "[PRIOR_PARSE_FAULT]";
     pub const PROPOSITION: &str = "[PROPOSITION]";

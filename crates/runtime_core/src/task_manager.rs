@@ -435,7 +435,7 @@ fn build_node_mission(
 }
 
 fn clean_reflection_evidence(evidence: &str) -> String {
-    let (head, phys) = match evidence.find("[PHYSICAL SESSION EVIDENCE]") {
+    let (head, phys) = match evidence.find(crate::evidence_markers::tag::PHYSICAL_SESSION_EVIDENCE) {
         Some(idx) => (&evidence[..idx], &evidence[idx..]),
         None => (evidence, ""),
     };
@@ -983,27 +983,6 @@ async fn finalize_mission(
     }
 }
 
-fn strip_inherited_lineage(ev: &str) -> String {
-    let mut out = String::with_capacity(ev.len());
-    let mut in_lineage = false;
-    for line in ev.lines() {
-        let t = line.trim_start();
-        if t.starts_with("[DAG LINEAGE INHERITED EVIDENCE") {
-            in_lineage = true;
-            continue;
-        }
-        if t.starts_with("[DAG LINEAGE COMPLETE") {
-            in_lineage = false;
-            continue;
-        }
-        if !in_lineage {
-            out.push_str(line);
-            out.push('\n');
-        }
-    }
-    out
-}
-
 fn truncate_chars(s: &str, max_chars: usize) -> String {
     let count = s.chars().count();
     if count <= max_chars {
@@ -1014,15 +993,66 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     out
 }
 
-fn is_marker_line(trimmed: &str) -> bool {
-    let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.split(']').next()) else {
-        return false;
-    };
-    !inner.is_empty()
-        && inner.bytes().any(|b| b.is_ascii_uppercase())
-        && inner
-            .bytes()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_' || b == b' ')
+fn is_criteria_preamble(low: &str) -> bool {
+    (low.contains("mandatory") && (low.contains("criteria") || low.contains("criterion")))
+        || low.contains("physically evidenced")
+}
+
+fn is_criteria_checklist_line(line: &str) -> bool {
+    let t = line.trim_start();
+    if t.starts_with("- [") || t.starts_with("* [") {
+        return true;
+    }
+    let mut s = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")).unwrap_or(t).trim_start();
+    let digits_end = s.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digits_end > 0 {
+        if let Some(after_dot) =
+            s[digits_end..].strip_prefix('.').or_else(|| s[digits_end..].strip_prefix(')'))
+        {
+            s = after_dot.trim_start();
+        }
+    }
+    let s = s.trim_start_matches(|c: char| c == '*' || c == '`');
+    [
+        "READ_OK:",
+        "READ_OK]",
+        "READ_CHUNK_OK",
+        "READ_FUNCTION_OK:",
+        "SEARCH_CODE_OK:",
+        "SEARCH_CHECKED_OK:",
+        "SEARCH_MEMORY_OK",
+        "WRITE_OK:",
+        "WRITE_OK]",
+        "CMD_OK",
+        "COMMAND_OK:",
+        "PATCH_FUNCTION_OK",
+        "DIFF_PATCH_OK",
+        "REPLACE_LINES_OK",
+        "ANALYSIS_OK",
+        "CMD_FAIL_OK",
+        "DAG_LINEAGE_OK",
+    ]
+    .iter()
+    .any(|prefix| s.starts_with(prefix))
+}
+
+fn is_skippable_halt_line(l: &str) -> bool {
+    let t = l.trim();
+    let low = t.to_ascii_lowercase();
+    let is_table_divider = t.starts_with('|')
+        && t.contains('-')
+        && t.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '));
+    t.starts_with('#')
+        || t.starts_with("```")
+        || is_table_divider
+        || t == "ANALYSIS_OK"
+        || t == "END OF REPORT"
+        || is_criteria_checklist_line(t)
+        || is_criteria_preamble(&low)
+        || low.starts_with("**objective**")
+        || low.starts_with("objective:")
+        || low.starts_with("**evidence**")
+        || low.starts_with("evidence:")
 }
 
 fn pick_halt_answer(halt_lines: &[String]) -> Option<String> {
@@ -1038,12 +1068,16 @@ fn pick_halt_answer(halt_lines: &[String]) -> Option<String> {
         let low = line.to_ascii_lowercase();
         if matches!(
             low.as_str(),
-            "## result" | "### result" | "## conclusion" | "### conclusion" | "## summary" | "### summary"
+            "## result"
+                | "### result"
+                | "## conclusion"
+                | "### conclusion"
+                | "## summary"
+                | "### summary"
+                | "## difference report"
+                | "### difference report"
         ) {
-            if let Some(next) = halt_lines
-                .iter()
-                .skip(idx + 1)
-                .find(|l| !l.starts_with('#') && !l.starts_with("```"))
+            if let Some(next) = halt_lines.iter().skip(idx + 1).find(|l| !is_skippable_halt_line(l))
             {
                 return Some(next.clone());
             }
@@ -1057,12 +1091,15 @@ fn pick_halt_answer(halt_lines: &[String]) -> Option<String> {
             "**result:**",
             "conclusion:",
             "**conclusion**:",
+            "**conclusion:**",
             "verdict:",
             "**verdict**:",
+            "**verdict:**",
             "summary:",
             "**summary**:",
+            "**summary:**",
         ][..],
-        &["fix:", "**fix**:"][..],
+        &["fix:", "**fix**:", "**fix:**"][..],
     ] {
         if let Some(hit) = halt_lines.iter().find(|l| {
             let low = l.to_ascii_lowercase();
@@ -1074,20 +1111,7 @@ fn pick_halt_answer(halt_lines: &[String]) -> Option<String> {
 
     halt_lines
         .iter()
-        .find(|l| {
-            let low = l.to_ascii_lowercase();
-            !l.starts_with('#')
-                && !l.starts_with("```")
-                && l.as_str() != "ANALYSIS_OK"
-                && l.as_str() != "END OF REPORT"
-                && !l.starts_with("- [")
-                && !low.starts_with("all mandatory criteria")
-                && !low.starts_with("**objective**")
-                && !low.starts_with("objective:")
-                && !low.starts_with("**evidence**")
-                && !low.starts_with("evidence:")
-                && !low.starts_with("**mandatory criterion")
-        })
+        .find(|l| !is_skippable_halt_line(l))
         .cloned()
         .or_else(|| {
             halt_lines
@@ -1098,184 +1122,52 @@ fn pick_halt_answer(halt_lines: &[String]) -> Option<String> {
 }
 
 fn extract_node_answer(ev: &str) -> Option<String> {
-    let own = strip_inherited_lineage(ev);
+    use crate::evidence_ledger::{parse_records_scoped, EvidenceEvent, ParseScope};
 
-    let mut in_cmd = false;
-    let mut in_stream = false;
-    let mut cur_cmd_status: Option<String> = None;
-    let mut cur_cmd_out: Vec<String> = Vec::new();
+    let records = parse_records_scoped(ev, ParseScope::OwnOnly);
     let mut last_cmd: Option<(Option<String>, Vec<String>)> = None;
-
-    let mut in_read = false;
-    let mut cur_read_path: Option<String> = None;
-    let mut cur_read_body: Vec<String> = Vec::new();
     let mut last_read: Option<(String, Vec<String>)> = None;
-
-    let mut in_halt = false;
-    let mut cur_halt_lines: Vec<String> = Vec::new();
     let mut last_halt: Vec<String> = Vec::new();
 
-    let flush_cmd = |in_cmd: &mut bool,
-                     in_stream: &mut bool,
-                     cur_status: &mut Option<String>,
-                     cur_out: &mut Vec<String>,
-                     last_cmd: &mut Option<(Option<String>, Vec<String>)>| {
-        if *in_cmd && (cur_status.is_some() || !cur_out.is_empty()) {
-            *last_cmd = Some((cur_status.take(), std::mem::take(cur_out)));
-        } else {
-            *cur_status = None;
-            cur_out.clear();
-        }
-        *in_cmd = false;
-        *in_stream = false;
-    };
-
-    let flush_read = |in_read: &mut bool,
-                      cur_path: &mut Option<String>,
-                      cur_body: &mut Vec<String>,
-                      last_read: &mut Option<(String, Vec<String>)>| {
-        if *in_read {
-            if let Some(rp) = cur_path.take() {
-                if !cur_body.is_empty() {
-                    *last_read = Some((rp, std::mem::take(cur_body)));
+    for rec in &records {
+        match &rec.event {
+            EvidenceEvent::CmdOk { .. } | EvidenceEvent::CmdFailed { .. } => {
+                let (status, out) = rec.command_status_and_output();
+                if status.is_some() || !out.is_empty() {
+                    last_cmd = Some((status, out));
                 }
             }
-        }
-        *cur_path = None;
-        cur_body.clear();
-        *in_read = false;
-    };
-
-    let flush_halt = |in_halt: &mut bool,
-                      cur_lines: &mut Vec<String>,
-                      last_halt: &mut Vec<String>| {
-        if *in_halt && !cur_lines.is_empty() {
-            *last_halt = std::mem::take(cur_lines);
-        } else {
-            cur_lines.clear();
-        }
-        *in_halt = false;
-    };
-
-    for raw in own.lines() {
-        let t = raw.trim();
-        if t.starts_with("[CMD_OK]") || t.starts_with("[CMD_ERR]") {
-            flush_cmd(
-                &mut in_cmd,
-                &mut in_stream,
-                &mut cur_cmd_status,
-                &mut cur_cmd_out,
-                &mut last_cmd,
-            );
-            flush_read(
-                &mut in_read,
-                &mut cur_read_path,
-                &mut cur_read_body,
-                &mut last_read,
-            );
-            flush_halt(&mut in_halt, &mut cur_halt_lines, &mut last_halt);
-            in_cmd = true;
-            continue;
-        }
-        if let Some(rest) = t.strip_prefix("[READ_OK]") {
-            flush_cmd(
-                &mut in_cmd,
-                &mut in_stream,
-                &mut cur_cmd_status,
-                &mut cur_cmd_out,
-                &mut last_cmd,
-            );
-            flush_read(
-                &mut in_read,
-                &mut cur_read_path,
-                &mut cur_read_body,
-                &mut last_read,
-            );
-            flush_halt(&mut in_halt, &mut cur_halt_lines, &mut last_halt);
-            in_read = true;
-            cur_read_path = Some(rest.trim().to_string());
-            continue;
-        }
-        if let Some(rest) = t.strip_prefix("[HALT]") {
-            flush_cmd(
-                &mut in_cmd,
-                &mut in_stream,
-                &mut cur_cmd_status,
-                &mut cur_cmd_out,
-                &mut last_cmd,
-            );
-            flush_read(
-                &mut in_read,
-                &mut cur_read_path,
-                &mut cur_read_body,
-                &mut last_read,
-            );
-            flush_halt(&mut in_halt, &mut cur_halt_lines, &mut last_halt);
-            in_halt = true;
-            let first = rest.trim();
-            if !first.is_empty() {
-                cur_halt_lines.push(first.to_string());
-            }
-            continue;
-        }
-        if in_cmd && (t.starts_with("[CMD_HASH]") || t.starts_with("[ACTION FAILED]")) {
-            continue;
-        }
-        if is_marker_line(t) {
-            flush_cmd(
-                &mut in_cmd,
-                &mut in_stream,
-                &mut cur_cmd_status,
-                &mut cur_cmd_out,
-                &mut last_cmd,
-            );
-            flush_read(
-                &mut in_read,
-                &mut cur_read_path,
-                &mut cur_read_body,
-                &mut last_read,
-            );
-            flush_halt(&mut in_halt, &mut cur_halt_lines, &mut last_halt);
-            continue;
-        }
-
-        if in_cmd {
-            if let Some(s) = t.strip_prefix("Status:") {
-                let st = s.trim();
-                if !st.is_empty() {
-                    cur_cmd_status = Some(st.to_string());
+            EvidenceEvent::ReadOk { path } => {
+                let body: Vec<String> = rec
+                    .body
+                    .iter()
+                    .map(|l| l.trim())
+                    .filter(|t| !t.is_empty() && *t != "FULL FILE CONTENT:")
+                    .map(str::to_string)
+                    .collect();
+                if !body.is_empty() {
+                    last_read = Some((path.clone(), body));
                 }
-            } else if t == "STDOUT:" || t == "STDERR:" {
-                in_stream = true;
-            } else if in_stream && !t.is_empty() {
-                cur_cmd_out.push(t.to_string());
             }
-        } else if in_read {
-            if t == "FULL FILE CONTENT:" {
-                continue;
+            EvidenceEvent::Halt { .. } => {
+                let mut lines = Vec::new();
+                let first = rec.rest();
+                if !first.is_empty() {
+                    lines.push(first.to_string());
+                }
+                for raw in &rec.body {
+                    let t = raw.trim();
+                    if !t.is_empty() {
+                        lines.push(t.to_string());
+                    }
+                }
+                if !lines.is_empty() {
+                    last_halt = lines;
+                }
             }
-            if !t.is_empty() {
-                cur_read_body.push(t.to_string());
-            }
-        } else if in_halt && !t.is_empty() {
-            cur_halt_lines.push(t.to_string());
+            _ => {}
         }
     }
-
-    flush_cmd(
-        &mut in_cmd,
-        &mut in_stream,
-        &mut cur_cmd_status,
-        &mut cur_cmd_out,
-        &mut last_cmd,
-    );
-    flush_read(
-        &mut in_read,
-        &mut cur_read_path,
-        &mut cur_read_body,
-        &mut last_read,
-    );
-    flush_halt(&mut in_halt, &mut cur_halt_lines, &mut last_halt);
 
     let mut parts: Vec<String> = Vec::new();
     if let Some((status_opt, cmd_out)) = last_cmd {
@@ -1549,6 +1441,41 @@ error[E0308]: mismatched types
         assert_eq!(
             summarize_mission_answer(&g).as_deref(),
             Some("RESULT: There is NO difference in output for the name \"Ada\".")
+        );
+    }
+
+    #[test]
+    fn skips_mandatory_criteria_preambles_and_bold_criteria_bullets() {
+        let mut g = TaskGraph { nodes: HashMap::new() };
+        g.nodes.insert(
+            "task_1".into(),
+            node(
+                "task_1",
+                &[],
+                Some(
+                    "[HALT] ANALYSIS_OK\n\nAll three mandatory criteria have been physically evidenced:\n\n- **READ_OK:crates/nexus_dag_orchestrator/src/graph.rs** ✅ — Full file read.\n- **WRITE_OK:tmp/review/b2.md** ✅ — Written.\n\n**Defect:** Node cycle check is unreachable when dependencies are empty.\n",
+                ),
+            ),
+        );
+        assert_eq!(
+            summarize_mission_answer(&g).as_deref(),
+            Some("**Defect:** Node cycle check is unreachable when dependencies are empty.")
+        );
+
+        let mut g2 = TaskGraph { nodes: HashMap::new() };
+        g2.nodes.insert(
+            "task_1".into(),
+            node(
+                "task_1",
+                &[],
+                Some(
+                    "[HALT] ANALYSIS_OK\n\nAll mandatory node success criteria have been physically evidenced:\n\nBoth mandatory node success criteria have been physically evidenced:\n\n1. **READ_OK:add.rs** — read\n\n**Verdict:** All three implementations match.\n",
+                ),
+            ),
+        );
+        assert_eq!(
+            summarize_mission_answer(&g2).as_deref(),
+            Some("**Verdict:** All three implementations match.")
         );
     }
 }
