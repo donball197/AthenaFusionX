@@ -1,4 +1,5 @@
 use crate::evidence::BeliefVector;
+use crate::evidence_markers::{tag, READ_TAGS};
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -133,10 +134,12 @@ impl Evidence {
             );
         }
 
+        let has_any = |tags: &[&str]| tags.iter().any(|t| lower.contains(&t.to_ascii_lowercase()));
+
         if lower.contains("pattern_not_found")
             || lower.contains("function_not_found")
             || lower.contains("action_failed")
-            || lower.contains("[action failed]")
+            || has_any(&[tag::ACTION_FAILED])
         {
             return (
                 EvidenceKind::CommandFailure,
@@ -147,13 +150,14 @@ impl Evidence {
             );
         }
 
-        if lower.contains("[write_ok]")
-            || lower.contains("[write_noop]")
-            || lower.contains("[patch_function_ok]")
-            || lower.contains("[patch_idempotent_ok]")
-            || lower.contains("[diff_patch_ok]")
-            || lower.contains("[replace_lines_ok]")
-        {
+        if has_any(&[
+            tag::WRITE_OK,
+            tag::WRITE_NOOP,
+            tag::PATCH_FUNCTION_OK,
+            tag::PATCH_IDEMPOTENT_OK,
+            tag::DIFF_PATCH_OK,
+            tag::REPLACE_LINES_OK,
+        ]) {
             return if success {
                 (EvidenceKind::FileWrite, None)
             } else {
@@ -161,10 +165,7 @@ impl Evidence {
             };
         }
 
-        if lower.contains("[read_ok]")
-            || lower.contains("[read_chunk_ok]")
-            || lower.contains("[read_function_ok]")
-        {
+        if has_any(&READ_TAGS) {
             return if success {
                 (EvidenceKind::FileRead, None)
             } else {
@@ -172,10 +173,7 @@ impl Evidence {
             };
         }
 
-        if lower.contains("[search_code_ok]")
-            || lower.contains("[search_checked_ok]")
-            || lower.contains("[search_memory_ok]")
-        {
+        if has_any(&[tag::SEARCH_CODE_OK, tag::SEARCH_CHECKED_OK, tag::SEARCH_MEMORY_OK]) {
             return if success {
                 (EvidenceKind::PatternMatch, None)
             } else {
@@ -183,7 +181,7 @@ impl Evidence {
             };
         }
 
-        if lower.contains("[cmd_ok]") {
+        if has_any(&[tag::CMD_OK]) {
             return if success {
                 (EvidenceKind::CommandSuccess, None)
             } else {
