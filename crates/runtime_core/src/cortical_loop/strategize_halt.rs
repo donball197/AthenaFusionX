@@ -21,23 +21,9 @@ impl CorticalLoop {
                 // by the ~8KB substrate ceiling always fails the pre-gate.
                 let trimmed = reasoning.trim_end();
                 let looks_truncated = halt_looks_truncated(trimmed);
-                let clean_ev = strip_read_bodies_for_markers(&session.local_evidence);
-                let conformance_passed_clean =
-                    clean_ev.rfind("[CONFORMANCE_PASSED]").is_some_and(|p| {
-                        clean_ev
-                            .rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
-                            .is_none_or(|f| p > f)
-                            && [
-                                crate::evidence_markers::tag::WRITE_OK,
-                                crate::evidence_markers::tag::PATCH_FUNCTION_OK,
-                                crate::evidence_markers::tag::DIFF_PATCH_OK,
-                                crate::evidence_markers::tag::REPLACE_LINES_OK,
-                            ]
-                            .iter()
-                            .filter_map(|m| clean_ev.rfind(m))
-                            .max()
-                            .is_none_or(|w| p > w)
-                    });
+                let ledger =
+                    crate::evidence_ledger::EvidenceLedger::from_evidence(&session.local_evidence);
+                let conformance_passed_clean = ledger.conformance_passed_clean();
                 let claims_stale_failure = conformance_passed_clean
                     && (trimmed.contains("is failing")
                         || trimmed.contains("incorrect assertion")
@@ -46,8 +32,7 @@ impl CorticalLoop {
                             .contains(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED));
                 if conformance_passed_clean && (looks_truncated || claims_stale_failure) {
                     let digest = auto_halt_report_gate_pass(&session.local_evidence);
-                    let ran_pytest = clean_ev.contains("[PYTEST_PASSED]")
-                        || clean_ev.contains("[PYTHON_TEST_PASSED]");
+                    let ran_pytest = ledger.ran_pytest();
                     let check_kind = if ran_pytest {
                         "pytest conformance checks"
                     } else {
@@ -84,16 +69,9 @@ impl CorticalLoop {
         // that already passes halt_defects, and never replace with a digest that
         // introduces more defects than the Strategist's draft.
         {
-            let clean = strip_read_bodies_for_markers(&session.local_evidence);
-            let rejections = clean
-                .lines()
-                .filter(|l| {
-                    let t = l.trim_start();
-                    t.starts_with("[HALT_REJECTED_REPORT]")
-                        || t.starts_with("[HALT_REJECTED_SYMBOLS]")
-                        || t.starts_with("[HALT_REJECTED]")
-                })
-                .count();
+            let rejections =
+                crate::evidence_ledger::EvidenceLedger::from_evidence(&session.local_evidence)
+                    .halt_pre_gate_rejections();
             let has_required_artifacts = !session.contract.required_artifact_paths.is_empty();
             let eligible = rejections >= 2
                 && !has_required_artifacts

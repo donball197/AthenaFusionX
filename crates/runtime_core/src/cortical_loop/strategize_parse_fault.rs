@@ -61,33 +61,27 @@ impl CorticalLoop {
         }
         {
             let mut pruned = String::with_capacity(session.local_evidence.len());
-            let mut in_pf = false;
-            for line in session.local_evidence.lines() {
-                if line.starts_with("[PARSE_FAULT]") {
-                    in_pf = true;
-                    let hash_tag = line
-                        .find("[PARSE_FAULT_HASH:")
-                        .and_then(|i| line[i..].find(']').map(|j| &line[i..i + j + 1]))
-                        .unwrap_or("[PARSE_FAULT_HASH:none]");
-                    pruned.push_str(&format!("[PRIOR_PARSE_FAULT] {}\n", hash_tag));
-                    continue;
-                }
-                if line.starts_with("[PARSE_FAULT_ACTION]")
-                    || line.starts_with("[PARSE_FAULT_ITEM]")
-                    || line.starts_with("[PARSE_FAULT_SCHEMA]")
-                {
-                    in_pf = false;
-                    continue;
-                }
-                if in_pf {
-                    if line.starts_with('[') {
-                        in_pf = false;
-                    } else {
-                        continue;
+            for rec in crate::evidence_ledger::parse_records(&session.local_evidence) {
+                match &rec.event {
+                    crate::evidence_ledger::EvidenceEvent::ParseFault { tag, .. }
+                        if tag == "PARSE_FAULT" =>
+                    {
+                        let hash_tag = rec
+                            .header
+                            .find(crate::evidence_markers::tag::PARSE_FAULT_HASH_PREFIX)
+                            .and_then(|i| {
+                                rec.header[i..].find(']').map(|j| &rec.header[i..i + j + 1])
+                            })
+                            .unwrap_or("[PARSE_FAULT_HASH:none]");
+                        pruned.push_str(&format!("[PRIOR_PARSE_FAULT] {}\n", hash_tag));
                     }
+                    crate::evidence_ledger::EvidenceEvent::ParseFault { tag, .. }
+                        if matches!(
+                            tag.as_str(),
+                            "PARSE_FAULT_ACTION" | "PARSE_FAULT_ITEM" | "PARSE_FAULT_SCHEMA"
+                        ) => {}
+                    _ => rec.render(&mut pruned),
                 }
-                pruned.push_str(line);
-                pruned.push('\n');
             }
             session.local_evidence = pruned;
         }

@@ -105,6 +105,8 @@ pub enum ControlSignal {
     Command,
     TestOk,
     RunTestsOk,
+    PytestPassed,
+    PythonTestPassed,
     TestFailed,
     TestRejected,
     SearchMemoryEmpty,
@@ -653,6 +655,57 @@ impl EvidenceLedger {
 
     pub fn facts(&self, target: Option<&str>) -> Facts {
         derive_facts(&self.events, target)
+    }
+
+    pub fn conformance_passed_clean(&self) -> bool {
+        let Some(pass_idx) = self
+            .events
+            .iter()
+            .rposition(|ev| matches!(ev, EvidenceEvent::ConformancePassed { .. }))
+        else {
+            return false;
+        };
+        let fail_after = self
+            .events
+            .iter()
+            .rposition(|ev| matches!(ev, EvidenceEvent::WriteConformanceFailed { .. }))
+            .is_some_and(|f| f > pass_idx);
+        let mutation_after = self
+            .events
+            .iter()
+            .rposition(|ev| ev.is_standard_mutation())
+            .is_some_and(|m| m > pass_idx);
+        !fail_after && !mutation_after
+    }
+
+    pub fn ran_pytest(&self) -> bool {
+        self.events.iter().any(|ev| {
+            matches!(
+                ev,
+                EvidenceEvent::Signal {
+                    signal: ControlSignal::PytestPassed | ControlSignal::PythonTestPassed,
+                    ..
+                }
+            )
+        })
+    }
+
+    pub fn halt_pre_gate_rejections(&self) -> usize {
+        self.events
+            .iter()
+            .filter(|ev| {
+                matches!(
+                    ev,
+                    EvidenceEvent::HaltRejected {
+                        kind: HaltRejectKind::Report
+                            | HaltRejectKind::Symbols
+                            | HaltRejectKind::Mission
+                            | HaltRejectKind::Other,
+                        ..
+                    }
+                )
+            })
+            .count()
     }
 }
 
@@ -1231,6 +1284,8 @@ fn parse_runtime_control_signal(tag: &str) -> Option<ControlSignal> {
         "EXECUTE_COMMAND" => ControlSignal::ExecuteCommand,
         "EXAMPLE" => ControlSignal::Example,
         "EVENT" => ControlSignal::Event,
+        "PYTEST_PASSED" => ControlSignal::PytestPassed,
+        "PYTHON_TEST_PASSED" => ControlSignal::PythonTestPassed,
         "EVALUATION" => ControlSignal::Evaluation,
         "EMPTY_CONTENT" => ControlSignal::EmptyContent,
         "CODE_SHIFT_ALERT" => ControlSignal::CodeShiftAlert,
@@ -1654,9 +1709,13 @@ mod tests {
 
     #[test]
     fn migrated_files_contain_no_consumer_marker_literals() {
-        let migrated_clean: [&str; 27] = [
+        let migrated_clean: [&str; 31] = [
             "src/cortical_loop.rs",
             "src/task_manager.rs",
+            "src/cortical_loop/phase_transition.rs",
+            "src/cortical_loop/strategize_halt.rs",
+            "src/cortical_loop/strategize_halt_fast.rs",
+            "src/cortical_loop/strategize_parse_fault.rs",
             "src/cortical_loop/recovery_gates.rs",
             "src/cortical/source_ref.rs",
             "src/cortical_loop/strategize.rs",

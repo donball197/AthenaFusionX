@@ -9,32 +9,15 @@ impl CorticalLoop {
         active_strategy: &str,
         unwritten_targets: &[String],
     ) -> Option<String> {
-        let clean_ev_for_halt = strip_read_bodies_for_markers(&session.local_evidence);
-        let conformance_passed_for_halt =
-            clean_ev_for_halt.rfind("[CONFORMANCE_PASSED]").is_some_and(|p| {
-                clean_ev_for_halt
-                    .rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
-                    .is_none_or(|f| p > f)
-                    && [
-                        crate::evidence_markers::tag::WRITE_OK,
-                        crate::evidence_markers::tag::PATCH_FUNCTION_OK,
-                        crate::evidence_markers::tag::DIFF_PATCH_OK,
-                        crate::evidence_markers::tag::REPLACE_LINES_OK,
-                    ]
-                    .iter()
-                    .filter_map(|m| clean_ev_for_halt.rfind(m))
-                    .max()
-                    .is_none_or(|w| p > w)
-            });
+        let ledger = crate::evidence_ledger::EvidenceLedger::from_evidence(&session.local_evidence);
         if proposal_strategy == "halt"
             && !session.contract.read_only
             && unwritten_targets.is_empty()
-            && conformance_passed_for_halt
+            && ledger.conformance_passed_clean()
             && !halt_rejected_since_last_write(&session.local_evidence)
         {
             let digest = auto_halt_report_gate_pass(&session.local_evidence);
-            let ran_pytest = clean_ev_for_halt.contains("[PYTEST_PASSED]")
-                || clean_ev_for_halt.contains("[PYTHON_TEST_PASSED]");
+            let ran_pytest = ledger.ran_pytest();
             let check_kind = if ran_pytest {
                 "pytest conformance checks"
             } else {

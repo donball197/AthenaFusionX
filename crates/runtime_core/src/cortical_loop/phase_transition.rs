@@ -395,44 +395,60 @@ fn try_artifact_veto_rewrite(ctx: &PhaseContext<'_>) -> Option<PhaseDecision> {
     {
         return None;
     }
+    use crate::evidence_ledger::{ControlSignal, EvidenceEvent};
+
     let cleaned = strip_read_bodies_for_markers(ctx.evidence);
-    let (reject_kind, reject_text) = cleaned
-        .lines()
+    let records = crate::evidence_ledger::parse_records(&cleaned);
+    let (reject_kind, reject_text) = records
+        .iter()
         .rev()
-        .map(str::trim_start)
-        .find(|l| {
-            l.starts_with(crate::evidence_markers::tag::CRITIC_VETO)
-                || l.starts_with("[HALT_REJECTED")
+        .find(|rec| {
+            matches!(
+                rec.event,
+                EvidenceEvent::CriticVeto { .. } | EvidenceEvent::HaltRejected { .. }
+            )
         })
-        .map(|l| {
-            let kind = if l.starts_with(crate::evidence_markers::tag::CRITIC_VETO) {
-                "rejected by the Adversarial Critic"
-            } else {
-                "not accepted by deterministic completion verification"
+        .map(|rec| {
+            let kind = match rec.event {
+                EvidenceEvent::CriticVeto { .. } => "rejected by the Adversarial Critic",
+                _ => "not accepted by deterministic completion verification",
             };
-            (kind, l.chars().take(6000).collect::<String>())
+            (kind, rec.header.trim_start().chars().take(6000).collect::<String>())
         })
         .unwrap_or(("rejected", String::new()));
-    let last_ok = [
-        crate::evidence_markers::tag::WRITE_OK,
-        crate::evidence_markers::tag::READ_OK,
-        crate::evidence_markers::tag::READ_CHUNK_OK,
-        crate::evidence_markers::tag::CMD_OK,
-        crate::evidence_markers::tag::SEARCH_CODE_OK,
-    ]
-    .iter()
-    .filter_map(|m| cleaned.rfind(m))
-    .max()
-    .unwrap_or(0);
-    let tail_since_ok = &cleaned[last_ok..];
+    let last_ok = records
+        .iter()
+        .rposition(|rec| {
+            matches!(
+                rec.event,
+                EvidenceEvent::WriteOk { .. }
+                    | EvidenceEvent::ReadOk { .. }
+                    | EvidenceEvent::ReadChunkOk { .. }
+                    | EvidenceEvent::CmdOk { .. }
+                    | EvidenceEvent::SearchCodeOk { .. }
+            )
+        })
+        .unwrap_or(0);
+    let tail_since_ok = &records[last_ok..];
     let mut evidence_notes = Vec::new();
-    if !tail_since_ok.contains("[NODE PHASE] The artifact") {
+    let has_artifact_note = tail_since_ok.iter().any(|rec| {
+        matches!(
+            &rec.event,
+            EvidenceEvent::NodePhase { message } if message.starts_with("The artifact")
+        )
+    });
+    if !has_artifact_note {
         evidence_notes.push(format!(
             "\n[NODE PHASE] The artifact `{}` was {}. Reason: {}\nWrite a substantially revised, complete report in `{}` using the newly gathered evidence (do NOT re-emit the previous draft); re-read after rewriting and do NOT propose halt until it is accepted.\n",
             target, reject_kind, reject_text, target
         ));
-    } else if tail_since_ok.contains("[LOOP_VETO]")
-        && !tail_since_ok.contains("[WRITE_REWRITE_REQUIRED]")
+    } else if tail_since_ok.iter().any(|rec| matches!(rec.event, EvidenceEvent::LoopVeto { .. }))
+        && !tail_since_ok.iter().any(|rec| {
+            matches!(
+                rec.event,
+                EvidenceEvent::Signal { signal: ControlSignal::WriteRewriteRequired, .. }
+            )
+        })
     {
         evidence_notes.push(format!(
             "\n[WRITE_REWRITE_REQUIRED] Your previous `write_file` content for `{}` was identical to an earlier draft and blocked by anti-loop. Synthesize a completely new, detailed report from the [READ_CHUNK_OK]/[READ_OK]/[CMD_OK] evidence now.\n",
@@ -637,7 +653,17 @@ fn try_expected_failure(ctx: &PhaseContext<'_>) -> Option<PhaseDecision> {
         None => "\n[NODE PHASE] ExpectedFailureEvidenced is unmet. Execute the failing command directly via `execute_command` with NO pipes, NO `||`, NO `;`, NO `2>&1`, and NO `>` redirections so non-zero exit status and STDERR are captured physically.\n".to_string(),
     };
     let mut evidence_notes = Vec::new();
-    if !ctx.evidence.contains("[NODE PHASE] ExpectedFailureEvidenced is unmet.") {
+    let has_expected_fail_note = crate::evidence_ledger::EvidenceLedger::from_evidence(ctx.evidence)
+        .events()
+        .iter()
+        .any(|ev| {
+            matches!(
+                ev,
+                crate::evidence_ledger::EvidenceEvent::NodePhase { message }
+                    if message.starts_with("ExpectedFailureEvidenced is unmet.")
+            )
+        });
+    if !has_expected_fail_note {
         evidence_notes.push(note);
     }
     let strat = match suggested_cmd {
