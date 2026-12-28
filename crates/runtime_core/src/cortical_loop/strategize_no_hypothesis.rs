@@ -94,6 +94,8 @@ impl CorticalLoop {
                     }
                     session.graph.promote_hypothesis(eid, 0.51);
                     session.best_hypothesis_id = Some(eid);
+                    session.last_critic_rejected_actions = None;
+                    session.last_critic_rejected_at_evidence_len = None;
                     session.local_evidence.push_str(&format!(
                                 "\n[HYPOTHESIS_FLOOR_RESTORED] Restored `{}` to 0.51 for self-correction.\n",
                                 h

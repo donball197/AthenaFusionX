@@ -241,6 +241,46 @@ pub fn read_path_satisfied(evidence: &str, expected: &str) -> bool {
     })
 }
 
+pub fn confirmed_absent_paths(evidence: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in evidence.lines() {
+        if let Some(p) = (!line.starts_with(char::is_whitespace))
+            .then(|| crate::evidence_markers::parse_read_path(line))
+            .flatten()
+            .or_else(|| mutation_marker_path(line))
+        {
+            out.retain(|e| !paths_equivalent(e, p));
+            continue;
+        }
+        if let Some(rest) = line
+            .strip_prefix(crate::evidence_markers::tag::ACTION_FAILED)
+            .and_then(|r| r.strip_prefix(" path="))
+        {
+            let pp = rest.split(" OS rejected action").next().unwrap_or("").trim();
+            if !pp.is_empty() && is_confirmed_absence(rest)
+                && !out.iter().any(|e| paths_equivalent(e, pp))
+            {
+                out.push(pp.to_string());
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod confirmed_absent_tests {
+    use super::confirmed_absent_paths;
+    #[test]
+    fn tracks_missing_and_clears_after_write_or_read() {
+        let ev = concat!(
+            "[ACTION FAILED] path=tmp/stress/a1/add.rs OS rejected action: PATH_NOT_FOUND: missing\n",
+            "[ACTION FAILED] path=tmp/stress/a1/add.py OS rejected action: PATH_NOT_FOUND: missing\n",
+            "[WRITE_OK] tmp/stress/a1/add.py\n",
+        );
+        assert_eq!(confirmed_absent_paths(ev), vec!["tmp/stress/a1/add.rs"]);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -158,9 +158,18 @@ pub fn build_enhanced_mission(
             } else {
                 format!(" Already written (DO NOT overwrite): {}.", done.join(", "))
             };
+            let absent = crate::evidence_paths::confirmed_absent_paths(&session.local_evidence);
+            let absent_note = if absent.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " CONFIRMED ABSENT ON DISK (PATH_NOT_FOUND): {}. Ignore any recalled prior memory about these path(s) — they DO NOT exist on disk. Report each confirmed-absent path as MISSING / absent; NEVER fabricate signatures, code, or Verified verdicts for them.",
+                    absent.join(", ")
+                )
+            };
             format!(
-                "{}\n\n[PHASE MANDATE: RECONNAISSANCE VERIFIED]\nThe deterministic reconnaissance contract has been satisfied.{} The NEXT required deliverable MUST now be produced at '{}' using the native `write_file` action.",
-                mission, note, target
+                "{}\n\n[PHASE MANDATE: RECONNAISSANCE VERIFIED]\nThe deterministic reconnaissance contract has been satisfied.{}{} The NEXT required deliverable MUST now be produced at '{}' using the native `write_file` action.",
+                mission, note, absent_note, target
             )
         }
     } else if let Some((gap_s, gap_e)) = coverage_gap {
