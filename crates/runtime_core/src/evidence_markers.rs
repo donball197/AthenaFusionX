@@ -1348,6 +1348,7 @@ mod absence_proof_tests {
 
 pub mod tag {
     pub const ACTION_FAILED: &str = "[ACTION FAILED]";
+    pub const ACTION_PREFIX: &str = "[ACTION_";
     pub const ACTION_GATE_SECURITY_VIOLATION: &str = "[ACTION_GATE_SECURITY_VIOLATION]";
     pub const ANTI_LOOP: &str = "[ANTI-LOOP]";
     pub const AST_TARGET_STALLED: &str = "[AST_TARGET_STALLED]";
@@ -1372,15 +1373,19 @@ pub mod tag {
     pub const CONFORMANCE_FILE_SLICE: &str = "[CONFORMANCE_FILE_SLICE]";
     pub const CONFORMANCE_PASSED: &str = "[CONFORMANCE_PASSED]";
     pub const CONFORMANCE_PROGRESS: &str = "[CONFORMANCE_PROGRESS]";
+    pub const CONFORMANCE_PREFIX: &str = "[CONFORMANCE_";
     pub const CONFORMANCE_PROGRESS_STEP: &str = "[CONFORMANCE_PROGRESS_STEP]";
     pub const CONTENT_TRUNCATED_PREFIX: &str = "[CONTENT TRUNCATED";
     pub const CONTENT_TRUNCATED_SAVE_TOKENS: &str = "[CONTENT TRUNCATED TO SAVE TOKENS.";
     pub const CONTRACT_FIRST_FORCED: &str = "[CONTRACT_FIRST_FORCED]";
     pub const COVERAGE_PREFIX: &str = "[COVERAGE";
     pub const CRITIC_EMPTY: &str = "[CRITIC_EMPTY]";
+    pub const CRITIC_PREFIX: &str = "[CRITIC_";
     pub const CRITIC_REPEAT_VETO: &str = "[CRITIC_REPEAT_VETO]";
     pub const CRITIC_UNAVAILABLE: &str = "[CRITIC_UNAVAILABLE]";
     pub const CRITIC_VETO: &str = "[CRITIC_VETO]";
+    pub const CRITIC_VETO_PREFIX: &str = "[CRITIC_VETO";
+    pub const CURRENT_FILE_STATE: &str = "[CURRENT_FILE_STATE]";
     pub const DAG_LINEAGE_COMPLETE_EXACT: &str = "[DAG LINEAGE COMPLETE]";
     pub const DAG_LINEAGE_COMPLETE_PREFIX: &str = "[DAG LINEAGE COMPLETE";
     pub const DAG_LINEAGE_INHERITED_EXACT: &str = "[DAG LINEAGE INHERITED EVIDENCE]";
@@ -1389,6 +1394,7 @@ pub mod tag {
     pub const DEPENDENCY_LINEAGE_PREFIX: &str = "[DEPENDENCY LINEAGE FROM";
     pub const DIFF_PATCH_OK: &str = "[DIFF_PATCH_OK]";
     pub const DIFF_PATCH_REJECTED: &str = "[DIFF_PATCH_REJECTED]";
+    pub const DIFF_PREFIX: &str = "[DIFF_";
     pub const DIRECTIVE: &str = "[DIRECTIVE]";
     pub const END_CONFORMANCE_FILE_SLICE: &str = "[END_CONFORMANCE_FILE_SLICE]";
     pub const EXPECTED_COMPILE_ERROR: &str = "[EXPECTED_COMPILE_ERROR]";
@@ -1403,6 +1409,7 @@ pub mod tag {
     pub const HALT_REJECTED_VERIFY_READ: &str = "[HALT_REJECTED_VERIFY_READ]";
     pub const INHERITED_EVIDENCE_BODY_PREFIX: &str = "[INHERITED_EVIDENCE_BODY_";
     pub const LEGACY_CMD_PREFIX: &str = "[CMD:";
+    pub const LOOP_PREFIX: &str = "[LOOP_";
     pub const LOOP_VETO: &str = "[LOOP_VETO]";
     pub const MIRROR_DELEGATION_REQUESTED: &str = "[MIRROR_DELEGATION_REQUESTED]";
     pub const MUTATION_REVERTED: &str = "[MUTATION_REVERTED]";
@@ -1413,6 +1420,7 @@ pub mod tag {
     pub const PARSE_FAULT_HASH_PREFIX: &str = "[PARSE_FAULT_HASH:";
     pub const PARSE_FAULT_ITEM: &str = "[PARSE_FAULT_ITEM]";
     pub const PARSE_FAULT_SCHEMA: &str = "[PARSE_FAULT_SCHEMA]";
+    pub const PARSE_PREFIX: &str = "[PARSE_";
     pub const PATCH_FUNCTION_OK: &str = "[PATCH_FUNCTION_OK]";
     pub const PATCH_IDEMPOTENT_OK: &str = "[PATCH_IDEMPOTENT_OK]";
     pub const PATCH_MUTATION_VERIFIED: &str = "[PATCH_MUTATION_VERIFIED]";
@@ -1421,14 +1429,17 @@ pub mod tag {
     pub const PHYSICAL_SESSION_EVIDENCE: &str = "[PHYSICAL SESSION EVIDENCE]";
     pub const PRIOR_CONFORMANCE_FAILED: &str = "[PRIOR_CONFORMANCE_FAILED]";
     pub const PRIOR_PARSE_FAULT: &str = "[PRIOR_PARSE_FAULT]";
+    pub const PRIOR_PREFIX: &str = "[PRIOR_";
     pub const PROPOSITION: &str = "[PROPOSITION]";
     pub const READ_CHUNK_OK: &str = "[READ_CHUNK_OK]";
     pub const READ_FUNCTION_OK: &str = "[READ_FUNCTION_OK]";
     pub const READ_OK: &str = "[READ_OK]";
     pub const READ_ONLY_VIOLATION: &str = "[READ_ONLY_VIOLATION]";
+    pub const READ_PREFIX: &str = "[READ_";
     pub const REFUSAL_HALT_EMITTED: &str = "[REFUSAL_HALT_EMITTED]";
     pub const REPLACE_LINES_OK: &str = "[REPLACE_LINES_OK]";
     pub const REPLACE_LINES_REJECTED: &str = "[REPLACE_LINES_REJECTED]";
+    pub const REPLACE_PREFIX: &str = "[REPLACE_";
     pub const RUN_TESTS_OK: &str = "[RUN_TESTS_OK]";
     pub const SEARCH_CHECKED_OK: &str = "[SEARCH_CHECKED_OK]";
     pub const SEARCH_CODE_ERROR: &str = "[SEARCH_CODE_ERROR]";
@@ -1437,6 +1448,7 @@ pub mod tag {
     pub const SEARCH_MEMORY_OK: &str = "[SEARCH_MEMORY_OK]";
     pub const SEARCH_OK: &str = "[SEARCH_OK]";
     pub const SEARCH_PREFIX: &str = "[SEARCH_";
+    pub const STRATEGY_PREFIX: &str = "[STRATEGY_";
     pub const STRATEGY_VIOLATION: &str = "[STRATEGY_VIOLATION]";
     pub const STUCK_FORCED_REREAD: &str = "[STUCK_FORCED_REREAD]";
     pub const STUCK_HALT_INJECTED: &str = "[STUCK_HALT_INJECTED]";
@@ -1452,6 +1464,7 @@ pub mod tag {
     pub const WRITE_NOOP: &str = "[WRITE_NOOP]";
     pub const WRITE_OK: &str = "[WRITE_OK]";
     pub const WRITE_REWRITE_REQUIRED: &str = "[WRITE_REWRITE_REQUIRED]";
+    pub const WRITE_PREFIX: &str = "[WRITE_";
     pub const WRITE_TRUNCATION: &str = "[WRITE_TRUNCATION]";
 }
 

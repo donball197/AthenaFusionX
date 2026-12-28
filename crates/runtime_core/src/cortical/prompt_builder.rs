@@ -2,6 +2,7 @@
 
 use crate::cognition::epistemic_session::EpistemicSession;
 use crate::contract_status::ContractStatus;
+use crate::evidence_markers::tag;
 
 /// Synthesizes the enhanced mission prompt: enforces phase mandates (write deliverable,
 /// coverage reading, or halt synthesis), injects function outlines for read audits,
@@ -14,7 +15,7 @@ fn build_surgical_repair_mandate(
     let ev = crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
         .to_string();
     let mut snippets = String::new();
-    if let Some(pos) = ev.rfind("[CONFORMANCE_PROGRESS]") {
+    if let Some(pos) = ev.rfind(tag::CONFORMANCE_PROGRESS) {
         let src = std::fs::read_to_string(target).unwrap_or_default();
         let lines: Vec<&str> = src.lines().collect();
         for l in ev[pos..].lines().skip(1).take_while(|l| l.starts_with("- test_")) {
@@ -108,12 +109,12 @@ fn append_outline_and_vetoes(enhanced: String, session: &EpistemicSession) -> St
         .rev()
         .take(30)
         .filter(|l| {
-            l.contains("[LOOP_VETO]")
-                || l.contains("[PARSE_FAULT]")
-                || l.contains("[CRITIC_VETO")
-                || l.contains("[CRITIC_REPEAT_VETO]")
-                || l.contains("[STRATEGY_VIOLATION]")
-                || l.contains("[HALT_REJECTED")
+            l.contains(tag::LOOP_VETO)
+                || l.contains(tag::PARSE_FAULT)
+                || l.contains(tag::CRITIC_VETO_PREFIX)
+                || l.contains(tag::CRITIC_REPEAT_VETO)
+                || l.contains(tag::STRATEGY_VIOLATION)
+                || l.contains(tag::HALT_REJECTED_PREFIX)
         })
         .collect();
     if recent_vetoes.is_empty() {
@@ -218,7 +219,7 @@ fn extract_observed_actual_constraints(failures: &[String]) -> Vec<String> {
     for block in failures {
         for line in block.lines() {
             let t = line.trim();
-            if t.starts_with("[CONFORMANCE_FILE_SLICE]") || t.starts_with("Fix failing tests") {
+            if t.starts_with(tag::CONFORMANCE_FILE_SLICE) || t.starts_with("Fix failing tests") {
                 break;
             }
             if let Some(rest) = t.strip_prefix("E   ") {
@@ -302,7 +303,7 @@ fn extract_observed_actual_constraints(failures: &[String]) -> Vec<String> {
 }
 
 fn extract_conformance_progress(lines: &[&str]) -> Option<String> {
-    let p_start = lines.iter().rposition(|l| l.starts_with("[CONFORMANCE_PROGRESS]"))?;
+    let p_start = lines.iter().rposition(|l| l.starts_with(tag::CONFORMANCE_PROGRESS))?;
     let mut plines = vec![lines[p_start].to_string()];
     for &l in &lines[p_start + 1..] {
         if l.starts_with("- ") && plines.len() < 32 {
@@ -328,22 +329,22 @@ fn extract_latest_conformance_failure(lines: &[&str]) -> Option<String> {
     }
     for &l in &lines[f_start + 1..] {
         let is_next_marker = [
-            "[CONFORMANCE_",
-            "[PRIOR_",
-            "[WRITE_",
-            "[READ_",
-            "[DIFF_",
-            "[REPLACE_",
-            "[SEARCH_",
-            "[CMD_",
-            "[PARSE_",
-            "[LOOP_",
-            "[ACTION_",
-            "[CRITIC_",
-            "[STRATEGY_",
-            "[HALT_",
-            "[CONF_STATE_HASH:",
-            "[END_CONFORMANCE_FILE_SLICE]",
+            tag::CONFORMANCE_PREFIX,
+            tag::PRIOR_PREFIX,
+            tag::WRITE_PREFIX,
+            tag::READ_PREFIX,
+            tag::DIFF_PREFIX,
+            tag::REPLACE_PREFIX,
+            tag::SEARCH_PREFIX,
+            tag::CMD_PREFIX,
+            tag::PARSE_PREFIX,
+            tag::LOOP_PREFIX,
+            tag::ACTION_PREFIX,
+            tag::CRITIC_PREFIX,
+            tag::STRATEGY_PREFIX,
+            tag::HALT_PREFIX,
+            tag::CONF_STATE_HASH_PREFIX,
+            tag::END_CONFORMANCE_FILE_SLICE,
         ]
         .iter()
         .any(|p| l.starts_with(p));
@@ -400,7 +401,7 @@ fn append_grounded_critic_vetoes(lines: &[&str], failures: &mut Vec<String>) {
 fn append_post_write_cmd_err(lines: &[&str], ok_i: usize, failures: &mut Vec<String>) {
     let Some(ce) = lines[ok_i + 1..]
         .iter()
-        .rposition(|l| l.starts_with("[CMD_ERR]") || l.starts_with("[ACTION FAILED]"))
+        .rposition(|l| l.starts_with(tag::CMD_ERR) || l.starts_with(tag::ACTION_FAILED))
     else {
         return;
     };
@@ -449,7 +450,7 @@ fn format_conformance_feedback_banner(
         || failures.iter().any(|f| {
             f.contains("pytest check failed:")
                 || f.contains("do NOT rewrite the whole file")
-                || f.contains("[CONFORMANCE_FILE_SLICE]")
+                || f.contains(tag::CONFORMANCE_FILE_SLICE)
         });
     let observed = extract_observed_actual_constraints(failures);
     if surgical_mode {
@@ -464,10 +465,14 @@ fn format_conformance_feedback_banner(
     } else {
         out.push_str("\nFIX REQUIREMENTS:\n- Write the COMPLETE file in ONE write_file call\n- Address EVERY defect listed above\n");
     }
-    if let Some(start) = clean.rfind("[CONFORMANCE_FILE_SLICE] ") {
-        if let Some(end_rel) = clean[start..].find("[END_CONFORMANCE_FILE_SLICE]") {
+    if let Some(start) = clean
+        .rmatch_indices(tag::CONFORMANCE_FILE_SLICE)
+        .find(|&(i, _)| clean[i + tag::CONFORMANCE_FILE_SLICE.len()..].starts_with(' '))
+        .map(|(i, _)| i)
+    {
+        if let Some(end_rel) = clean[start..].find(tag::END_CONFORMANCE_FILE_SLICE) {
             let slice_block =
-                &clean[start..start + end_rel + "[END_CONFORMANCE_FILE_SLICE]".len()];
+                &clean[start..start + end_rel + tag::END_CONFORMANCE_FILE_SLICE.len()];
             out.push('\n');
             out.push_str(slice_block);
             out.push('\n');
@@ -504,7 +509,7 @@ pub fn conformance_feedback(evidence: &str) -> String {
     let replace_rejected = lines
         .iter()
         .rposition(|l| {
-            l.starts_with("[REPLACE_LINES_REJECTED]") || l.starts_with("[DIFF_PATCH_REJECTED]")
+            l.starts_with(tag::REPLACE_LINES_REJECTED) || l.starts_with(tag::DIFF_PATCH_REJECTED)
         })
         .filter(|&i| last_ok.is_none_or(|o| i > o))
         .map(|start| {
@@ -512,10 +517,10 @@ pub fn conformance_feedback(evidence: &str) -> String {
                 .iter()
                 .take(28)
                 .take_while(|l| {
-                    l.starts_with("[REPLACE_LINES_REJECTED]")
-                        || l.starts_with("[DIFF_PATCH_REJECTED]")
+                    l.starts_with(tag::REPLACE_LINES_REJECTED)
+                        || l.starts_with(tag::DIFF_PATCH_REJECTED)
                         || l.starts_with("Current file lines ")
-                        || l.starts_with("[CURRENT_FILE_STATE]")
+                        || l.starts_with(tag::CURRENT_FILE_STATE)
                         || l.starts_with("Search block ")
                         || l.is_empty()
                         || l.contains("| ")
