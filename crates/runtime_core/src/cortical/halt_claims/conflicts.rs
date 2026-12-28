@@ -40,12 +40,12 @@ fn claim_extract_tests(evidence: &str) -> Vec<(String, String)> {
                     {
                         let t = lines[k].trim_start();
                         if k > j
-                            && (t.starts_with("[READ_OK]")
-                                || t.starts_with("[WRITE_OK]")
-                                || t.starts_with("[CMD_OK]")
-                                || t.starts_with("[SEARCH_")
-                                || t.starts_with("[PROPOSITION]")
-                                || t.starts_with("[HALT")
+                            && (t.starts_with(crate::evidence_markers::tag::READ_OK)
+                                || t.starts_with(crate::evidence_markers::tag::WRITE_OK)
+                                || t.starts_with(crate::evidence_markers::tag::CMD_OK)
+                                || t.starts_with(crate::evidence_markers::tag::SEARCH_PREFIX)
+                                || t.starts_with(crate::evidence_markers::tag::PROPOSITION)
+                                || t.starts_with(crate::evidence_markers::tag::HALT_PREFIX)
                                 || t.starts_with("FULL FILE CONTENT:")
                                 || t.starts_with("ARTIFACT CONTENT ("))
                         {
@@ -266,12 +266,16 @@ pub fn quoted_signature_conflicts(report: &str, evidence: &str) -> Vec<String> {
     if norm_read.is_empty() {
         return Vec::new();
     }
+    let rustc_err_split =
+        format!("{} Command: rustc ", crate::evidence_markers::tag::CMD_ERR);
     let norm_err = evidence
-        .split("[CMD_ERR] Command: rustc ")
+        .split(&rustc_err_split)
         .skip(1)
         .filter(|b| !b.lines().next().unwrap_or("").contains(['>', '|', ';', '&']))
         .flat_map(|b| {
-            b.lines().take_while(|l| !l.starts_with('[') || l.starts_with("[ACTION FAILED]"))
+            b.lines().take_while(|l| {
+                !l.starts_with('[') || l.starts_with(crate::evidence_markers::tag::ACTION_FAILED)
+            })
         })
         .flat_map(str::split_whitespace)
         .collect::<Vec<_>>()
@@ -723,10 +727,10 @@ pub fn pass_count_conflicts(report: &str, evidence: &str) -> Vec<String> {
     let mut in_cmd = false;
     for line in evidence.lines() {
         let t = line.trim_start();
-        if t.starts_with('[') && !t.starts_with("[CMD_HASH]") {
-            in_cmd = t.starts_with("[CMD_OK]")
-                || t.starts_with("[CMD_FAILED]")
-                || t.starts_with("[CMD_ERR]");
+        if t.starts_with('[') && !t.starts_with(crate::evidence_markers::tag::CMD_HASH) {
+            in_cmd = t.starts_with(crate::evidence_markers::tag::CMD_OK)
+                || t.starts_with(crate::evidence_markers::tag::CMD_FAILED)
+                || t.starts_with(crate::evidence_markers::tag::CMD_ERR);
         }
         if in_cmd
             && t.starts_with("test ")
@@ -741,7 +745,7 @@ pub fn pass_count_conflicts(report: &str, evidence: &str) -> Vec<String> {
         }
     }
     if real.is_empty() {
-        if !evidence.contains("[CMD_") {
+        if !evidence.contains(crate::evidence_markers::tag::CMD_PREFIX) {
             return Vec::new();
         }
         return passed_counts(report)

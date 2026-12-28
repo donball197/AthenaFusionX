@@ -40,8 +40,8 @@ pub fn is_report_artifact(path: &str) -> bool {
 /// `[PROPOSITION] ... Defined symbols: pub struct X` lines).
 pub(super) fn strip_lineage(text: &str) -> &str {
     let cut = [
-        text.find("[DEPENDENCY LINEAGE FROM"),
-        text.find("[DAG LINEAGE"),
+        text.find(crate::evidence_markers::tag::DEPENDENCY_LINEAGE_PREFIX),
+        text.find(crate::evidence_markers::tag::DAG_LINEAGE_PREFIX),
         text.find("LINEAGE CONTEXT:"),
     ]
     .into_iter()

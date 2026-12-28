@@ -1709,7 +1709,7 @@ mod tests {
 
     #[test]
     fn migrated_files_contain_no_consumer_marker_literals() {
-        let migrated_clean: [&str; 43] = [
+        let migrated_clean: [&str; 48] = [
             "src/cortical/recovery.rs",
             "src/bayesian_calibration.rs",
             "src/outcome_verifier.rs",
@@ -1753,6 +1753,11 @@ mod tests {
             "src/coverage.rs",
             "src/cmd_match.rs",
             "src/logic_engine.rs",
+            "src/evidence_adapter.rs",
+            "src/cortical/path_grounding.rs",
+            "src/cortical/halt_claims/mod.rs",
+            "src/cortical/halt_claims/conflicts.rs",
+            "src/cortical/halt_claims/symbols.rs",
         ];
         let patterns =
             ["starts_with(\"[", "strip_prefix(\"[", "contains(\"[", "find(\"[", "rfind(\"["];

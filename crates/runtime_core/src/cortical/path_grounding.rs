@@ -104,12 +104,12 @@ pub fn extract_observed_evidence_corpus(ev: &str) -> String {
         {
             in_obs = true;
         } else if t.starts_with(crate::evidence_markers::tag::CRITIC_VETO)
-            || t.starts_with("[CRITIC_REPEAT_VETO]")
+            || t.starts_with(crate::evidence_markers::tag::CRITIC_REPEAT_VETO)
             || t.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
-            || t.starts_with("[ACTION FAILED]")
-            || t.starts_with("[NODE PHASE]")
-            || t.starts_with("[DIRECTIVE]")
-            || t.starts_with("[OBJECTIVE]")
+            || t.starts_with(crate::evidence_markers::tag::ACTION_FAILED)
+            || t.starts_with(crate::evidence_markers::tag::NODE_PHASE)
+            || t.starts_with(crate::evidence_markers::tag::DIRECTIVE)
+            || t.starts_with(crate::evidence_markers::tag::OBJECTIVE)
         {
             in_obs = false;
         }

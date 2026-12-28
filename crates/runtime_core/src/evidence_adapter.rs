@@ -65,7 +65,9 @@ pub fn recompute_reliability(raw: &str) -> f32 {
     if trimmed.is_empty() {
         return 0.0;
     }
-    if trimmed.contains("[ACTION FAILED]") || trimmed.contains("PATH_TRAVERSAL_DENIED") {
+    if trimmed.contains(crate::evidence_markers::tag::ACTION_FAILED)
+        || trimmed.contains("PATH_TRAVERSAL_DENIED")
+    {
         if crate::evidence_paths::is_confirmed_absence(trimmed) {
             return 0.70;
         }
@@ -209,7 +211,10 @@ pub fn parse_read_evidence_records(evidence: &str) -> Vec<TypedEvidence> {
                     Some(line.to_string()),
                 ));
             }
-        } else if let Some(rest) = t.strip_prefix("[READ_CHUNK_OK] File:") {
+        } else if let Some(rest) = t
+            .strip_prefix(crate::evidence_markers::tag::READ_CHUNK_OK)
+            .and_then(|r| r.strip_prefix(" File:"))
+        {
             if let Some(path_raw) = rest.split(" | ").next() {
                 let path = canonical_target(path_raw.trim());
                 if !path.is_empty() && fresh(&path) {
@@ -222,7 +227,10 @@ pub fn parse_read_evidence_records(evidence: &str) -> Vec<TypedEvidence> {
                     ));
                 }
             }
-        } else if let Some(rest) = t.strip_prefix("[SEARCH_CODE_OK] Path:") {
+        } else if let Some(rest) = t
+            .strip_prefix(crate::evidence_markers::tag::SEARCH_CODE_OK)
+            .and_then(|r| r.strip_prefix(" Path:"))
+        {
             if let Some(path_raw) = rest.split(" | ").next() {
                 let path = canonical_target(path_raw.trim());
                 if !path.is_empty() && fresh(&path) {
@@ -235,7 +243,10 @@ pub fn parse_read_evidence_records(evidence: &str) -> Vec<TypedEvidence> {
                     ));
                 }
             }
-        } else if let Some(rest) = t.strip_prefix("[ACTION FAILED] path=") {
+        } else if let Some(rest) = t
+            .strip_prefix(crate::evidence_markers::tag::ACTION_FAILED)
+            .and_then(|r| r.strip_prefix(" path="))
+        {
             if let Some(path_raw) = rest.split(" OS rejected action").next() {
                 let path = canonical_target(path_raw.trim());
                 let confirmed = crate::evidence_paths::is_confirmed_absence(rest);

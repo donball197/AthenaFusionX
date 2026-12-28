@@ -1358,8 +1358,10 @@ pub mod tag {
     pub const AUTO_VERIFY_READ: &str = "[AUTO_VERIFY_READ]";
     pub const CACHE_HIT: &str = "[CACHE_HIT]";
     pub const CMD_ERR: &str = "[CMD_ERR]";
+    pub const CMD_FAILED: &str = "[CMD_FAILED]";
     pub const CMD_HASH: &str = "[CMD_HASH]";
     pub const CMD_OK: &str = "[CMD_OK]";
+    pub const CMD_PREFIX: &str = "[CMD_";
     pub const CODER_RECOVERY: &str = "[CODER_RECOVERY]";
     pub const COMPILE_FAIL: &str = "[COMPILE_FAIL]";
     pub const COMPILE_OK: &str = "[COMPILE_OK]";
@@ -1384,12 +1386,15 @@ pub mod tag {
     pub const DAG_LINEAGE_INHERITED_EXACT: &str = "[DAG LINEAGE INHERITED EVIDENCE]";
     pub const DAG_LINEAGE_INHERITED_PREFIX: &str = "[DAG LINEAGE INHERITED EVIDENCE";
     pub const DAG_LINEAGE_PREFIX: &str = "[DAG LINEAGE";
+    pub const DEPENDENCY_LINEAGE_PREFIX: &str = "[DEPENDENCY LINEAGE FROM";
     pub const DIFF_PATCH_OK: &str = "[DIFF_PATCH_OK]";
     pub const DIFF_PATCH_REJECTED: &str = "[DIFF_PATCH_REJECTED]";
+    pub const DIRECTIVE: &str = "[DIRECTIVE]";
     pub const END_CONFORMANCE_FILE_SLICE: &str = "[END_CONFORMANCE_FILE_SLICE]";
     pub const EXPECTED_COMPILE_ERROR: &str = "[EXPECTED_COMPILE_ERROR]";
     pub const HALT: &str = "[HALT]";
     pub const HALT_DETERMINISTIC_OK: &str = "[HALT] Deterministic contract is satisfied.";
+    pub const HALT_PREFIX: &str = "[HALT";
     pub const HALT_REJECTED: &str = "[HALT_REJECTED]";
     pub const HALT_REJECTED_PREFIX: &str = "[HALT_REJECTED";
     pub const HALT_REJECTED_REPORT: &str = "[HALT_REJECTED_REPORT]";
@@ -1402,6 +1407,7 @@ pub mod tag {
     pub const MIRROR_DELEGATION_REQUESTED: &str = "[MIRROR_DELEGATION_REQUESTED]";
     pub const MUTATION_REVERTED: &str = "[MUTATION_REVERTED]";
     pub const NODE_PHASE: &str = "[NODE PHASE]";
+    pub const OBJECTIVE: &str = "[OBJECTIVE]";
     pub const PARSE_FAULT: &str = "[PARSE_FAULT]";
     pub const PARSE_FAULT_ACTION: &str = "[PARSE_FAULT_ACTION]";
     pub const PARSE_FAULT_HASH_PREFIX: &str = "[PARSE_FAULT_HASH:";
@@ -1430,6 +1436,7 @@ pub mod tag {
     pub const SEARCH_MEMORY_EMPTY: &str = "[SEARCH_MEMORY_EMPTY]";
     pub const SEARCH_MEMORY_OK: &str = "[SEARCH_MEMORY_OK]";
     pub const SEARCH_OK: &str = "[SEARCH_OK]";
+    pub const SEARCH_PREFIX: &str = "[SEARCH_";
     pub const STRATEGY_VIOLATION: &str = "[STRATEGY_VIOLATION]";
     pub const STUCK_FORCED_REREAD: &str = "[STUCK_FORCED_REREAD]";
     pub const STUCK_HALT_INJECTED: &str = "[STUCK_HALT_INJECTED]";
@@ -1437,6 +1444,7 @@ pub mod tag {
     pub const TEST_OK: &str = "[TEST_OK]";
     pub const TIMEOUT: &str = "[TIMEOUT]";
     pub const VERIFY_OK: &str = "[VERIFY_OK]";
+    pub const VERIFY_PREFIX: &str = "[VERIFY_";
     pub const VERIFY_READ_PENDING: &str = "[VERIFY_READ_PENDING]";
     pub const WRITE_ACCEPTED: &str = "[WRITE_ACCEPTED]";
     pub const WRITE_CONFORMANCE_FAILED: &str = "[WRITE_CONFORMANCE_FAILED]";
