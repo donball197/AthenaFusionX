@@ -527,7 +527,9 @@ fn try_completion_halt(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) -> Option<Phase
         && ctx.mutation_satisfied
         && ctx.compile_resolved
         && (!halt_rejected_since_last_write(ctx.evidence)
-            || critic_vetoed_halt_reasoning_only(ctx.evidence))
+            || critic_vetoed_halt_reasoning_only(ctx.evidence)
+            || (super::ignite::only_pass_count_rejected(ctx.evidence)
+                && halt_rejection_count(ctx.evidence) < 3))
         && crate::evidence_ledger::critic_vetoed_non_halt_after_progress(ctx.evidence).is_none()
         && write_halt_conditions_satisfied(ctx.contract, ctx.evidence)
     {

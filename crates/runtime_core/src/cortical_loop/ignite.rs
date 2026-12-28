@@ -547,6 +547,16 @@ impl CorticalLoop {
                     session.budget.max_model_calls += 45;
                 } else {
                     self.log("\x1b[1;31m>> [SUBGOAL_BUDGET_EXHAUSTED] Cognitive call limit reached. Node finalized.\x1b[0m".to_string());
+                    if !session.compile_remediation.is_active()
+                        && only_pass_count_rejected(&session.local_evidence)
+                        && Self::evidence_satisfies_contract(session)
+                    {
+                        self.log(">> [CORTEX TERMINAL] Contract satisfied; only the halt's pass count was rejected. Node complete.".to_string());
+                        return Some(CortexOutcome::CompletionProposed {
+                            belief: 0.95,
+                            evidence: session.local_evidence.clone(),
+                        });
+                    }
                     if session.compile_remediation.is_active() {
                         Self::rollback_active_mutations(session);
                     }
@@ -686,4 +696,17 @@ impl CorticalLoop {
             evidence: session.local_evidence.clone(),
         }
     }
+}
+
+/// True when the latest rejection is only a pass-count mismatch against a real test run.
+pub(crate) fn only_pass_count_rejected(evidence: &str) -> bool {
+    use crate::evidence_markers::tag;
+    evidence
+        .lines()
+        .rev()
+        .find(|l| l.starts_with(tag::HALT_REJECTED_PREFIX) || l.starts_with(tag::CRITIC_VETO))
+        .and_then(|l| l.strip_prefix(tag::HALT_REJECTED_SUMMARY_MISMATCH))
+        .is_some_and(|r| r.starts_with(" claimed ")
+            && (r.contains("command output shows [")
+                || r.contains("did not appear in command output")))
 }

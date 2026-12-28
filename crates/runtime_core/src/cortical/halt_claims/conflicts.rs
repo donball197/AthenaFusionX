@@ -735,15 +735,18 @@ pub fn get_ready_tasks() {}
 
 fn passed_counts(text: &str) -> Vec<u64> {
     let lower = text.to_ascii_lowercase();
-    let w: Vec<&str> = lower
-        .split_whitespace()
+    let raw: Vec<&str> = lower.split_whitespace().collect();
+    let w: Vec<&str> = raw
+        .iter()
         .map(|t| t.trim_matches(|c: char| !c.is_ascii_alphanumeric()))
         .collect();
     let mut out = Vec::new();
     for i in 1..w.len() {
         if w[i] == "passed" || w[i] == "passing" {
             let j = if i >= 2 && matches!(w[i - 1], "test" | "tests") { i - 2 } else { i - 1 };
-            out.extend(w[j].parse::<u64>().ok());
+            if !raw[j..i].iter().any(|t| t.ends_with([',', ';', ':', '.'])) {
+                out.extend(w[j].parse::<u64>().ok());
+            }
         }
         if i >= 2 && w[i - 2] == "pass" && w[i - 1] == "count" {
             out.extend(w[i].parse::<u64>().ok());
@@ -792,18 +795,17 @@ pub fn pass_count_conflicts(report: &str, evidence: &str) -> Vec<String> {
         .map(|n| format!("claimed {n} passed, command output shows {real:?}"))
         .collect();
     if !real_tests.is_empty() {
-        for line in report.lines() {
-            let t = line.trim();
-            if t.starts_with("test ") && (t.ends_with(" ... ok") || t.ends_with(" ... FAILED")) {
-                if let Some(name) =
-                    t.strip_prefix("test ").and_then(|r| r.split_whitespace().next())
-                {
-                    if !real_tests.contains(name) {
-                        conflicts.push(format!(
-                            "claimed test `{name}` did not appear in command output ({real_tests:?})"
-                        ));
-                    }
-                }
+        let words: Vec<&str> = report.split_whitespace().collect();
+        for w in words.windows(4) {
+            if w[0].trim_matches(['"', '\'', '`']) == "test"
+                && w[2] == "..."
+                && (w[3].starts_with("ok") || w[3].starts_with("FAILED"))
+                && !real_tests.contains(w[1])
+            {
+                conflicts.push(format!(
+                    "claimed test `{}` did not appear in command output ({real_tests:?})",
+                    w[1]
+                ));
             }
         }
     }
@@ -813,6 +815,20 @@ pub fn pass_count_conflicts(report: &str, evidence: &str) -> Vec<String> {
 #[cfg(test)]
 mod pass_count_tests {
     use super::pass_count_conflicts;
+
+    #[test]
+    fn exit_status_is_not_a_pass_count() {
+        let ev = "[CMD_OK] Command: x\ntest result: ok. 3 passed; 0 failed";
+        assert!(pass_count_conflicts("exit status 0, passing all 3 unit tests", ev).is_empty());
+    }
+
+    #[test]
+    fn inline_invented_test_name_is_rejected() {
+        let ev = "[CMD_OK] Command: x\ntest tests::real ... ok\ntest result: ok. 1 passed; 0 failed";
+        let bad = "Output: \"running 1 test test tests::fake ... ok\"";
+        assert!(!pass_count_conflicts(bad, ev).is_empty());
+        assert!(pass_count_conflicts("test tests::real ... ok", ev).is_empty());
+    }
 
     #[test]
     fn unrun_test_claim_is_rejected() {
