@@ -1375,7 +1375,9 @@ pub mod tag {
     pub const CRITIC_REPEAT_VETO: &str = "[CRITIC_REPEAT_VETO]";
     pub const CRITIC_UNAVAILABLE: &str = "[CRITIC_UNAVAILABLE]";
     pub const CRITIC_VETO: &str = "[CRITIC_VETO]";
+    pub const DAG_LINEAGE_COMPLETE_EXACT: &str = "[DAG LINEAGE COMPLETE]";
     pub const DAG_LINEAGE_COMPLETE_PREFIX: &str = "[DAG LINEAGE COMPLETE";
+    pub const DAG_LINEAGE_INHERITED_EXACT: &str = "[DAG LINEAGE INHERITED EVIDENCE]";
     pub const DAG_LINEAGE_INHERITED_PREFIX: &str = "[DAG LINEAGE INHERITED EVIDENCE";
     pub const DAG_LINEAGE_PREFIX: &str = "[DAG LINEAGE";
     pub const DIFF_PATCH_OK: &str = "[DIFF_PATCH_OK]";

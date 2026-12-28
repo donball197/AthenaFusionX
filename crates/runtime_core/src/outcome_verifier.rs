@@ -37,7 +37,7 @@ fn write_path_contract_met(local_evidence: &str, path: &str) -> bool {
             || line.starts_with(crate::evidence_markers::tag::DIFF_PATCH_OK)
             || line.starts_with(crate::evidence_markers::tag::REPLACE_LINES_OK)
             || line.starts_with(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
-            || line.starts_with("[CONFORMANCE_PASSED]")
+            || line.starts_with(crate::evidence_markers::tag::CONFORMANCE_PASSED)
         {
             last_ok = Some(offset);
         } else if line.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
@@ -81,51 +81,45 @@ fn command_marker_contract_met(local_evidence: &str) -> bool {
     //    mission level. The contract is no longer satisfied until the node
     //    produces new command evidence. This is what stops the auto-halt from
     //    overriding a freshly-recovered ExecuteCommand action.
-    let own = local_evidence
-        .rfind("[DAG LINEAGE COMPLETE sha256:")
-        .and_then(|i| local_evidence[i..].find('\n').map(|j| &local_evidence[i + j + 1..]))
-        .unwrap_or(local_evidence);
-    let reject_after_ok =
-        match (own.rfind("[HALT_REJECTED"), own.rfind(crate::evidence_markers::tag::CMD_OK)) {
-            (Some(r), Some(o)) if r > o => true,
-            (Some(_), None) => true,
-            _ => false,
-        };
-    !reject_after_ok && crate::evidence_paths::cmd_ok_binds_command(own) && has_non_noop_cmd_ok(own)
+    let ledger = crate::evidence_ledger::EvidenceLedger::from_evidence_scoped(
+        local_evidence,
+        crate::evidence_ledger::ParseScope::OwnOnly,
+    );
+    let last_cmd = ledger
+        .events()
+        .iter()
+        .rposition(|ev| matches!(ev, crate::evidence_ledger::EvidenceEvent::CmdOk { .. }));
+    let last_reject = ledger.events().iter().rposition(|ev| {
+        matches!(
+            ev,
+            crate::evidence_ledger::EvidenceEvent::HaltRejected { kind, .. }
+                if *kind != crate::evidence_ledger::HaltRejectKind::AutoReject
+        )
+    });
+    let reject_after_ok = matches!((last_reject, last_cmd), (Some(r), Some(o)) if r > o)
+        || (last_reject.is_some() && last_cmd.is_none());
+    let own = crate::evidence_markers::own_evidence(local_evidence);
+    !reject_after_ok
+        && crate::evidence_paths::cmd_ok_binds_command(&own)
+        && has_non_noop_cmd_ok(&own)
 }
 
 fn source_code_evidence_present(own_evidence: &str) -> bool {
-    // Has at least one distinct source path actually been examined?
-    //
-    // Counts every evidence form that names a physical path:
-    //   [READ_OK] <path>
-    //   [READ_CHUNK_OK] File: <path> | Lines N-M of T
-    //   [SEARCH_CODE_OK] Path: <path> | Query: ...
-    //
-    // [READ_CHUNK_OK] must be counted: a file large enough to require chunked
-    // reads can only produce [READ_CHUNK_OK] markers, never a bare [READ_OK].
-    // Threshold is >= 1, not >= 2, so single-file missions remain satisfiable.
     let mut seen_paths = std::collections::HashSet::new();
-    for l in own_evidence.lines() {
-        if let Some(path) = l.strip_prefix(crate::evidence_markers::tag::READ_OK) {
-            let path = path.trim();
-            if !path.is_empty() {
-                seen_paths.insert(path.to_string());
+    let cleaned = crate::evidence_ledger::strip_read_bodies_for_markers(own_evidence);
+    for rec in crate::evidence_ledger::parse_records(&cleaned) {
+        if !rec.header.starts_with('[') {
+            continue;
+        }
+        match &rec.event {
+            crate::evidence_ledger::EvidenceEvent::ReadOk { path }
+            | crate::evidence_ledger::EvidenceEvent::ReadChunkOk { path }
+            | crate::evidence_ledger::EvidenceEvent::SearchCodeOk { path, .. }
+                if !path.is_empty() =>
+            {
+                seen_paths.insert(path.clone());
             }
-        } else if let Some(rest) = l.strip_prefix("[READ_CHUNK_OK] File: ") {
-            if let Some(path) = rest.split(" | ").next() {
-                let path = path.trim();
-                if !path.is_empty() {
-                    seen_paths.insert(path.to_string());
-                }
-            }
-        } else if let Some(rest) = l.strip_prefix("[SEARCH_CODE_OK] Path: ") {
-            if let Some(path) = rest.split(" | ").next() {
-                let path = path.trim();
-                if !path.is_empty() {
-                    seen_paths.insert(path.to_string());
-                }
-            }
+            _ => {}
         }
     }
     !seen_paths.is_empty()
@@ -185,11 +179,19 @@ fn contract_condition_met(
         CompletionCondition::CommandMarkerAcquired => command_marker_contract_met(local_evidence),
         CompletionCondition::ExpectedFailureEvidenced => {
             // SURGICAL PATCH 2: explicit Command provenance.
-            let cmd_fail = own_evidence.lines().any(|l| {
-                l.trim_start().starts_with("[ACTION FAILED]")
-                    && (l.contains("Command execution error")
-                        || l.contains("Command execution completed with status:"))
-            });
+            let cmd_fail = crate::evidence_ledger::EvidenceLedger::from_evidence(own_evidence)
+                .events()
+                .iter()
+                .any(|ev| {
+                    matches!(
+                        ev,
+                        crate::evidence_ledger::EvidenceEvent::Signal {
+                            signal: crate::evidence_ledger::ControlSignal::ActionFailed,
+                            raw,
+                        } if raw.contains("Command execution error")
+                            || raw.contains("Command execution completed with status:")
+                    )
+                });
             cmd_fail && crate::orchestrator_v2::verifier::expected_failure_evidenced(own_evidence)
         }
         CompletionCondition::LineageEvidenceAcquired => verify_lineage_provenance(local_evidence),
@@ -254,7 +256,7 @@ impl OutcomeVerifier {
 
         // Untargeted/generic markers must come from this node's own execution,
         // never from inherited DAG lineage blocks.
-        let own_evidence = strip_inherited_lineage(local_evidence);
+        let own_evidence = crate::evidence_markers::own_evidence(local_evidence);
 
         // EVIDENCE SCOPE: marker-bound conditions require evidence from
         // THIS node's own execution (own_evidence). Path-bound conditions
@@ -326,7 +328,7 @@ pub fn conformance_passed_and_current(evidence: &str) -> bool {
     let (mut pass_i, mut fail_i) = (None, None);
     for (i, line) in evidence.lines().enumerate() {
         let t = line.trim_start();
-        if t.starts_with("[CONFORMANCE_PASSED]") {
+        if t.starts_with(crate::evidence_markers::tag::CONFORMANCE_PASSED) {
             pass_i = Some(i);
         } else if t.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
             || t.starts_with(">> [WRITE CONFORMANCE]")
@@ -388,29 +390,6 @@ pub fn verify_lineage_provenance(evidence: &str) -> bool {
     computed_hash == declared_hash
 }
 
-fn strip_inherited_lineage(evidence: &str) -> String {
-    const START: &str = "[DAG LINEAGE INHERITED EVIDENCE";
-    const END: &str = "[DAG LINEAGE COMPLETE";
-
-    let mut in_lineage = false;
-    let mut own = Vec::new();
-    for line in evidence.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with(START) {
-            in_lineage = true;
-            continue;
-        }
-        if trimmed.starts_with(END) && in_lineage {
-            in_lineage = false;
-            continue;
-        }
-        if !in_lineage {
-            own.push(line);
-        }
-    }
-    own.join("\n")
-}
-
 /// Legacy compatibility: accepts unhashed boundary markers WITHOUT hash
 /// validation. Use ONLY for replaying evidence produced before the sha256
 /// boundary markers landed. New code MUST call `verify_lineage_provenance`.
@@ -418,27 +397,25 @@ pub fn verify_lineage_provenance_legacy(evidence: &str) -> bool {
     if verify_lineage_provenance(evidence) {
         return true;
     }
-    evidence.contains("[DAG LINEAGE INHERITED EVIDENCE]")
-        && evidence.contains("[DAG LINEAGE COMPLETE]")
+    evidence.contains(crate::evidence_markers::tag::DAG_LINEAGE_INHERITED_EXACT)
+        && evidence.contains(crate::evidence_markers::tag::DAG_LINEAGE_COMPLETE_EXACT)
 }
 
 /// True if `own` has a real [CMD_OK] record (exit 0) whose command is not a
 /// no-op. The legacy short form "[CMD_OK] Status: ..." carries no command to
 /// inspect, so it is accepted as before.
 fn has_non_noop_cmd_ok(own: &str) -> bool {
-    let mut lines = own.lines();
-    while let Some(l) = lines.next() {
-        let t = l.trim_start();
-        if t.starts_with("[CMD_OK] Status:") {
+    for rec in crate::evidence_ledger::parse_records(own) {
+        let crate::evidence_ledger::EvidenceEvent::CmdOk { ref command } = rec.event else {
+            continue;
+        };
+        if rec.rest().starts_with("Status:") {
             return true;
         }
-        if let Some(cmd) = t.strip_prefix("[CMD_OK] Command: ") {
-            let ok = lines
-                .clone()
-                .map(str::trim_start)
-                .find(|x| x.starts_with("Status:"))
-                .is_some_and(|x| x.contains("exit status: 0"));
-            if ok && !crate::contract_status::is_noop_command(cmd) {
+        if rec.rest().starts_with("Command:") {
+            let (status, _) = rec.command_status_and_output();
+            let ok = status.is_some_and(|s| s.contains("exit status: 0"));
+            if ok && !crate::contract_status::is_noop_command(command) {
                 return true;
             }
         }
