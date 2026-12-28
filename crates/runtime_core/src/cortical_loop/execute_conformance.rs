@@ -901,78 +901,12 @@ fn conformance_terminal_exhausted(local_evidence: &str) -> bool {
 }
 
 fn strip_stale_conformance_artifacts(local_evidence: &str) -> String {
-    let mut cleaned_lines = Vec::new();
-    let mut in_slice = false;
-    let mut in_conf_reason = false;
-    for line in local_evidence.lines() {
-        let ts = line.trim_start();
-        if line
-            .strip_prefix(crate::evidence_markers::tag::CONFORMANCE_FILE_SLICE)
-            .is_some_and(|r| r.starts_with(' '))
-        {
-            in_slice = true;
-            continue;
-        }
-        if in_slice {
-            if line.trim() == "[END_CONFORMANCE_FILE_SLICE]" {
-                in_slice = false;
-            }
-            continue;
-        }
-        if ts.starts_with(crate::evidence_markers::tag::CONF_STATE_REASON_PREFIX) {
-            in_conf_reason = true;
-            continue;
-        }
-        if in_conf_reason {
-            let is_tag = ts.starts_with('[')
-                && ts.find(']').is_some_and(|i| {
-                    i >= 3
-                        && ts[1..i].chars().all(|c| {
-                            c.is_ascii_uppercase()
-                                || c.is_ascii_digit()
-                                || matches!(c, '_' | ' ' | '-' | ':')
-                        })
-                });
-            if is_tag {
-                in_conf_reason = false;
-            } else {
-                continue;
-            }
-        }
-        // These entries are multi-line: skip the body up to the next marker, or it
-        // is orphaned and inherited by later nodes as part of the block above.
-        if [
-            crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED,
-            crate::evidence_markers::tag::PRIOR_CONFORMANCE_FAILED,
-            crate::evidence_markers::tag::CONFORMANCE_PROGRESS,
-        ]
-        .iter()
-        .any(|t| line.starts_with(t))
-        {
-            in_conf_reason = true;
-            continue;
-        }
-        if line.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
-            || line.starts_with(crate::evidence_markers::tag::PRIOR_CONFORMANCE_FAILED)
-            || line.starts_with(crate::evidence_markers::tag::CONFORMANCE_PROGRESS)
-            || line.starts_with(crate::evidence_markers::tag::PARSE_FAULT)
-            || line.starts_with(crate::evidence_markers::tag::PRIOR_PARSE_FAULT)
-            || line.starts_with(crate::evidence_markers::tag::PARSE_FAULT_ACTION)
-            || line.starts_with(crate::evidence_markers::tag::PARSE_FAULT_ITEM)
-            || line.starts_with(crate::evidence_markers::tag::PARSE_FAULT_SCHEMA)
-            || line.starts_with(crate::evidence_markers::tag::CONFORMANCE_EDIT_NOTE)
-            || line.starts_with(crate::evidence_markers::tag::CONF_STATE_HASH_PREFIX)
-            || ts.starts_with(crate::evidence_markers::tag::AST_TARGET_STALLED)
-        {
-            continue;
-        }
-        cleaned_lines.push(line);
-    }
-    let mut out = cleaned_lines.join("\n");
-    if !out.is_empty() {
-        out.push('\n');
-    }
-    out
+    let kept: Vec<crate::evidence_ledger::EvidenceRecord> =
+        crate::evidence_ledger::parse_records(local_evidence)
+            .into_iter()
+            .filter(|rec| !rec.is_stale_conformance_artifact())
+            .collect();
+    crate::evidence_ledger::render_records(&kept)
 }
 
 #[cfg(test)]
@@ -990,5 +924,23 @@ mod stale_strip_tests {
         assert!(!out.contains("line 13"), "{out}");
         assert!(out.contains("[WRITE_OK] a.py"), "{out}");
         assert!(out.contains("x = 1"), "{out}");
+    }
+
+    #[test]
+    fn removes_conformance_slice_conf_state_and_parse_faults() {
+        let ev = concat!(
+            "[WRITE_OK] a.py\n",
+            "[CONF_STATE_HASH:1234]\n",
+            "[CONF_STATE_REASON:stale]\n",
+            "reason detail\n",
+            "[CONFORMANCE_FILE_SLICE] a.py\n",
+            "[INNER_TAG] slice content\n",
+            "[END_CONFORMANCE_FILE_SLICE]\n",
+            "[PARSE_FAULT] bad\n",
+            "[AST_TARGET_STALLED] stalled\n",
+            "[READ_OK] a.py\n",
+        );
+        let out = strip_stale_conformance_artifacts(ev);
+        assert_eq!(out, "[WRITE_OK] a.py\n[READ_OK] a.py\n");
     }
 }

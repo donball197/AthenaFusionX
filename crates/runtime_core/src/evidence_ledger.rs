@@ -383,6 +383,25 @@ impl EvidenceRecord {
         )
     }
 
+    pub fn is_stale_conformance_artifact(&self) -> bool {
+        matches!(
+            &self.event,
+            EvidenceEvent::WriteConformanceFailed { .. }
+                | EvidenceEvent::ParseFault { .. }
+                | EvidenceEvent::Signal {
+                    signal: ControlSignal::PriorConformanceFailed
+                        | ControlSignal::ConformanceProgress
+                        | ControlSignal::ConformanceFileSlice
+                        | ControlSignal::PriorParseFault
+                        | ControlSignal::ConformanceEditNote
+                        | ControlSignal::AstTargetStalled,
+                    ..
+                }
+        ) || self.tag().is_some_and(|t| {
+            t.starts_with("CONF_STATE_REASON:") || t.starts_with("CONF_STATE_HASH:")
+        })
+    }
+
     pub fn command_status_and_output(&self) -> (Option<String>, Vec<String>) {
         let mut status = None;
         let mut out = Vec::new();
