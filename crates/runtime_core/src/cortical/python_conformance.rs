@@ -602,6 +602,47 @@ fn check_required_python_fns(required_fns: &[String], content: &str, defects: &m
     }
 }
 
+fn cov_identifier_requirement_scope(objective: &str) -> String {
+    cov_requirement_scope(objective)
+        .split_inclusive('\n')
+        .map(|line| {
+            if line.trim_start().starts_with("Test ") {
+                line.to_string()
+            } else {
+                cov_mask_fact_equality_lhs(line)
+            }
+        })
+        .collect()
+}
+
+/// Blank `name` in `name == <number>`: a stated value, not a required identifier.
+fn cov_mask_fact_equality_lhs(line: &str) -> String {
+    let mut bytes = line.as_bytes().to_vec();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if !(bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+            i += 1;
+        }
+        if !line[start..i].contains('_') {
+            continue;
+        }
+        let numeric = line[i..]
+            .trim_start()
+            .strip_prefix("==")
+            .map(|rhs| rhs.trim_start().trim_start_matches('-'))
+            .is_some_and(|rhs| rhs.starts_with(|c: char| c.is_ascii_digit()));
+        if numeric {
+            bytes[start..i].fill(b' ');
+        }
+    }
+    String::from_utf8(bytes).expect("only ASCII bytes were replaced")
+}
+
 fn check_required_snake_case_identifiers(
     objective: &str,
     path: &str,
@@ -622,7 +663,7 @@ fn check_required_snake_case_identifiers(
         ".py", ".rs", ".md", ".txt", ".json", ".toml", ".yaml", ".yml", ".sh", ".ts", ".js",
         ".cfg", ".ini", ".lock",
     ];
-    let ident_scope = cov_requirement_scope(objective);
+    let ident_scope = cov_identifier_requirement_scope(objective);
     let bytes = ident_scope.as_bytes();
     let mut tok_positions: Vec<(String, bool)> = Vec::new();
     let mut i = 0usize;
@@ -811,6 +852,10 @@ fn cov_requirement_scope(objective: &str) -> String {
 
 fn cov_is_camel_symbol(w: &str) -> bool {
     if w.len() < 4 || !w.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+        return false;
+    }
+    // A required symbol must be an identifier, not a call or assignment.
+    if !w.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return false;
     }
     if !w.chars().any(|c| c.is_ascii_lowercase()) {
@@ -1348,8 +1393,106 @@ fn parse_coverage_scope_targets(scope: &str, path: &str) -> ParsedScopeTargets {
     ParsedScopeTargets { spec_symbols, snake_targets, bullet_count, clause_total }
 }
 
+fn cov_named_test_function_names(scope: &str, path: &str) -> Vec<String> {
+    let path_stem =
+        std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let bytes = scope.as_bytes();
+    let mut names: Vec<String> = Vec::new();
+    let mut i = 0usize;
+
+    while i + 5 <= bytes.len() {
+        if &bytes[i..i + 5] != b"test_" {
+            i += 1;
+            continue;
+        }
+
+        let start = i;
+        i += 5;
+        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+            i += 1;
+        }
+
+        let name = &scope[start..i];
+        // Ignore wildcard notation such as `test_*` and the test file name.
+        let rest = &scope[i..];
+        let is_path_part = rest.starts_with(".py") || rest.starts_with('/');
+        if name.len() > 5
+            && !is_path_part
+            && name != path_stem
+            && !names.iter().any(|existing| existing == name)
+        {
+            names.push(name.to_string());
+        }
+    }
+
+    names
+}
+
+fn cov_named_test_function_count(scope: &str, path: &str) -> usize {
+    cov_named_test_function_names(scope, path).len()
+}
+
+// Extract module-level pytest test functions. Nested functions are not
+// collected as independent pytest tests.
+fn cov_declared_test_function_names(content: &str) -> Vec<String> {
+    let mut names = Vec::new();
+
+    for raw in content.lines() {
+        let trimmed = raw.trim_start();
+
+        if raw.len() != trimmed.len() {
+            continue;
+        }
+
+        let signature = trimmed
+            .strip_prefix("async def ")
+            .or_else(|| trimmed.strip_prefix("def "));
+
+        let Some(signature) = signature else {
+            continue;
+        };
+
+        let name: String = signature
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+
+        if name.starts_with("test_")
+            && name.len() > 5
+            && signature[name.len()..].trim_start().starts_with('(')
+            && !names.iter().any(|existing| existing == &name)
+        {
+            names.push(name);
+        }
+    }
+
+    names
+}
+
+// Exact-suite intent must come from the original objective, not the
+// reduced scope used for extracting required function names.
+fn cov_requires_exact_test_suite(objective: &str) -> bool {
+    let mut exact = false;
+    for line in objective.to_ascii_lowercase().lines() {
+        let about_suite = ["tests", "test function", "test suite", "additional test"]
+            .iter()
+            .any(|p| line.contains(p));
+        if !about_suite {
+            continue;
+        }
+        if line.contains("at least") || line.contains("minimum of") {
+            return false;
+        }
+        exact |= ["exactly", "no additional test", "only these test", "exact test suite"]
+            .iter()
+            .any(|p| line.contains(p));
+    }
+    exact
+}
+
 fn required_test_floor(
     scope_l: &str,
+    path: &str,
     bullet_count: usize,
     clause_total: usize,
     target_count: usize,
@@ -1383,6 +1526,15 @@ fn required_test_floor(
     } else {
         0
     };
+    let named_test_floor = cov_named_test_function_count(scope_l, path);
+
+    // An explicitly enumerated set of test functions defines the requested
+    // suite size. Do not inflate it using inferred clause/symbol heuristics.
+    // A separate numeric minimum remains authoritative.
+    if named_test_floor > 0 {
+        return explicit_floor.max(named_test_floor);
+    }
+
     explicit_floor.max(enumerated_floor).max(symbol_floor)
 }
 
@@ -1439,8 +1591,38 @@ pub(crate) fn python_test_coverage_defects(
         ));
     }
 
-    let required_floor =
-        required_test_floor(&scope_l, targets.bullet_count, targets.clause_total, target_count);
+    let required_floor = required_test_floor(
+        &scope_l,
+        path,
+        targets.bullet_count,
+        targets.clause_total,
+        target_count,
+    );
+    let required_test_names = cov_named_test_function_names(&scope_l, path);
+    if !required_test_names.is_empty() {
+        let actual_test_names = cov_declared_test_function_names(content);
+
+        for required in &required_test_names {
+            if !actual_test_names.iter().any(|actual| actual == required) {
+                defects.push(format!(
+                    "required pytest function `{}` is missing from the generated test file",
+                    required
+                ));
+            }
+        }
+
+        if cov_requires_exact_test_suite(objective) {
+            for actual in &actual_test_names {
+                if !required_test_names.iter().any(|required| required == actual) {
+                    defects.push(format!(
+                        "unexpected pytest function `{}`: the specification requires an exact test suite",
+                        actual
+                    ));
+                }
+            }
+        }
+    }
+
     let skip_pytest_floor =
         allows_plain_assert_python_script(objective) && !content.contains("def test_");
     if required_floor > 0 && !skip_pytest_floor {
@@ -1951,6 +2133,23 @@ mod conformance_regression_tests {
     }
 
     #[test]
+    fn stated_values_are_not_required_identifiers() {
+        let objective = "It gives visual_token_count == 4 and inserted_token_count == 6.\nModelConfig(max_sequence_length=64).\nTest 1: assert inserted_token_count == 6 and call prepare_input_ids().";
+        let mut missing = Vec::new();
+        super::check_required_snake_case_identifiers(
+            objective,
+            "test.py",
+            &[],
+            "def test_one():\n    pass\n",
+            &mut missing,
+        );
+        for name in ["max_sequence_length", "inserted_token_count", "prepare_input_ids"] {
+            assert!(missing.iter().any(|d| d.contains(name)), "{name}: {missing:?}");
+        }
+        assert!(!missing.iter().any(|d| d.contains("visual_token_count")), "{missing:?}");
+    }
+
+    #[test]
     fn attribute_calls_in_objective_are_not_required_definitions() {
         let obj = "Write a file named \"sys_monitor_v2.py\" containing EXACTLY this code:\nimport json\nimport os\ndef get_metrics():\n    return {\"load_avg\": os.getloadavg()}\nprint(json.dumps(get_metrics()))";
         let src = "import json\nimport os\ndef get_metrics():\n    return {\"load_avg\": os.getloadavg()}\nprint(json.dumps(get_metrics()))\n";
@@ -2351,5 +2550,76 @@ mod test_coverage_floor_tests {
         let d = python_conformance_defects(obj, "tests/test_v.py", code);
         assert!(d.iter().any(|x| x.contains("at least 65")), "{d:?}");
         assert!(d.iter().any(|x| x.contains("helper_two")), "{d:?}");
+    }
+}
+
+
+#[cfg(test)]
+mod named_test_floor_regression_tests {
+    use super::required_test_floor;
+
+    #[test]
+    fn explicitly_named_tests_override_inferred_clause_floor() {
+        let scope = concat!(
+            "Required test functions:\n",
+            "- test_prepare_input_ids_layout\n",
+            "- test_embed_rejects_batch_mismatch\n",
+            "- test_embed_rejects_wrong_placeholder_count\n",
+            "- test_vocab_too_small_rejected\n",
+            "- test_embed_replaces_only_placeholders\n",
+        );
+
+        let floor = required_test_floor(
+            &scope.to_ascii_lowercase(),
+            "tests/test_vision_embed_errors.py",
+            4,
+            50,
+            20,
+        );
+
+        assert_eq!(floor, 5);
+    }
+
+    #[test]
+    fn inferred_clause_floor_remains_when_tests_are_not_named() {
+        let scope = "comprehensive test suite";
+        let floor = required_test_floor(scope, "tests/test_example.py", 4, 50, 20);
+
+        assert_eq!(floor, 25);
+    }
+
+    #[test]
+    fn explicit_numeric_floor_is_preserved_with_named_tests() {
+        let scope = concat!(
+            "At least 40 tests are required.\n",
+            "Required test functions:\n",
+            "- test_first_behavior\n",
+            "- test_second_behavior\n",
+            "- test_third_behavior\n",
+            "- test_fourth_behavior\n",
+            "- test_fifth_behavior\n",
+        );
+
+        let floor = required_test_floor(
+            &scope.to_ascii_lowercase(),
+            "tests/test_example.py",
+            4,
+            50,
+            20,
+        );
+
+        assert_eq!(floor, 40);
+    }
+}
+
+#[cfg(test)]
+mod exact_suite_tests {
+    use super::cov_requires_exact_test_suite as exact;
+
+    #[test]
+    fn unrelated_phrases_do_not_change_exactness() {
+        assert!(exact("Write exactly five pytest test functions.\nvocab_size must be at least 263"));
+        assert!(!exact("Test 3: raises \"exactly one placeholder per visual token\""));
+        assert!(!exact("Write at least 5 tests, exactly as described."));
     }
 }
