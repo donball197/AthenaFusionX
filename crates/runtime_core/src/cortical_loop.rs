@@ -337,6 +337,9 @@ fn inherit_physical_evidence(evidence: &str) -> (String, InheritStats) {
     const PER_BLOCK_CAP: usize = 160_000;
     const AGGREGATE_CAP: usize = 1_000_000;
 
+    let mut parsed = parsed;
+    drop_superseded_reads(&mut parsed);
+
     // Deduplicate identical (header, body) blocks, keeping the latest occurrence
     // so repeated reads of the same chunk do not consume double context budget.
     let mut seen_blocks: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -394,6 +397,25 @@ fn inherit_physical_evidence(evidence: &str) -> (String, InheritStats) {
 
     stats.total_chars = result.len();
     (result, stats)
+}
+
+/// Remove reads that a later mutation of the same path made stale.
+/// WRITE_NOOP is not a mutation, so those reads stay.
+fn drop_superseded_reads(records: &mut Vec<crate::evidence_ledger::EvidenceRecord>) {
+    let headers: Vec<String> = records.iter().map(|r| r.header.trim_start().to_string()).collect();
+    let mutates = |h: &str, path: &str| {
+        crate::evidence_markers::starts_with_any(h, &crate::evidence_markers::MUTATION_TAGS)
+            && crate::evidence_markers::parse_write_ok_path(h)
+                .map(|mp| crate::evidence_paths::paths_equivalent(mp, path))
+                .unwrap_or_else(|| h.contains(path))
+    };
+    let mut next = 0;
+    records.retain(|_| {
+        let header = &headers[next];
+        next += 1;
+        crate::evidence_markers::parse_read_path(header)
+            .map_or(true, |path| !headers[next..].iter().any(|h| mutates(h, path)))
+    });
 }
 
 #[derive(Clone, Copy)]
@@ -846,4 +868,31 @@ fn read_is_fresh(evidence: &str, path: &str) -> bool {
                 .map(|mp| crate::evidence_paths::paths_equivalent(mp, path))
                 .unwrap_or_else(|| l.contains(path))
     })
+}
+
+#[cfg(test)]
+mod superseded_read_tests {
+    use super::inherit_physical_evidence;
+
+    #[test]
+    fn pre_write_read_is_not_inherited() {
+        let ev = "[READ_OK] t/a.ts\nFULL FILE CONTENT:\nold\n\
+                  [READ_OK] t/b.py\nFULL FILE CONTENT:\nkeep\n\
+                  [WRITE_OK] t/a.ts\n\
+                  [WRITE_NOOP] t/b.py -- content identical to existing file\n";
+        let (out, _) = inherit_physical_evidence(ev);
+        assert!(!out.contains("old"), "{out}");
+        assert!(out.contains("keep"), "{out}");
+        assert!(out.contains("[WRITE_OK] t/a.ts"), "{out}");
+    }
+
+    #[test]
+    fn read_after_patch_survives() {
+        let ev = "[READ_OK] t/c.toml\nbefore\n\
+                  [DIFF_PATCH_OK] Applied changes to t/c.toml\n\
+                  [READ_OK] t/c.toml\nafter\n";
+        let (out, _) = inherit_physical_evidence(ev);
+        assert!(!out.contains("before"), "{out}");
+        assert!(out.contains("after"), "{out}");
+    }
 }
