@@ -224,7 +224,15 @@ impl SubgoalCompletionEngine {
             || ol.contains("surgical edit")
             || ol.contains("minimal edit")
             || ol.contains("not full rewrite")
-            || ol.contains("not a full rewrite");
+            || ol.contains("not a full rewrite")
+            || ["diff_patch", "diff patch"].iter().any(|k| {
+                ol.match_indices(k).any(|(i, _)| {
+                    let before = ol[..i].trim_end_matches([' ', '`']);
+                    !["not use", "don't use", "without", "without using", "instead of"]
+                        .iter()
+                        .any(|n| before.ends_with(n))
+                })
+            });
         crate::completion_engine::filter_unsatisfiable_read_only_commands(
             contract.read_only,
             &mut contract.conditions,
@@ -449,3 +457,25 @@ mod recon_halt_delivered_tests;
 #[cfg(test)]
 #[path = "completion_engine/tests/deliverable_merge_v2_tests.rs"]
 mod deliverable_merge_v2_tests;
+
+#[cfg(test)]
+mod diff_patch_requirement_tests {
+    use super::*;
+
+    fn patch_count(objective: &str) -> usize {
+        SubgoalCompletionEngine::infer_contract("task_1", objective)
+            .conditions
+            .iter()
+            .filter(|c| matches!(c, CompletionCondition::PatchPathAcquired { .. }))
+            .count()
+    }
+
+    #[test]
+    fn naming_diff_patch_requires_a_patch_per_file() {
+        let node = "Create tmp/stress/a4/config.toml with retries = 3 and \
+            tmp/stress/a4/config.json with {\"retries\": 3}, then use diff_patch to \
+            change retries to 5 in both files, read both files, and verify the updated value 5.";
+        assert_eq!(patch_count(node), 2);
+        assert_eq!(patch_count("Create tmp/x/a.toml with retries = 3. Do not use diff_patch."), 0);
+    }
+}
