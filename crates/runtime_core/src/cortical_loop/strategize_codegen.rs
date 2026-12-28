@@ -507,8 +507,21 @@ fn is_non_json_metadata_response(path: &str, raw: &str) -> bool {
         .is_some_and(|v| v.is_object() || v.is_array())
 }
 
+/// Return the `content` parameter of a text-form tool call, else the input.
+fn unwrap_tool_call(raw: &str) -> &str {
+    let t = raw.trim_start();
+    if !(t.starts_with("<function=") || t.starts_with("<tool_call>")) {
+        return raw;
+    }
+    let Some((_, body)) = t.split_once("<parameter=content>") else {
+        return raw;
+    };
+    let body = body.strip_prefix('\n').unwrap_or(body);
+    body.rfind("</parameter>").map_or(body, |end| &body[..end])
+}
+
 fn strip_coder_output_tails(raw: &str) -> String {
-    let stripped = strip_code_fences(raw);
+    let stripped = strip_code_fences(unwrap_tool_call(raw));
     let mut ls: Vec<&str> = stripped.lines().collect();
     // Drop a first line that is only a file path.
     if ls.first().is_some_and(|l| {
@@ -959,5 +972,22 @@ mod echoed_path_tests {
     fn strips_path_header_but_keeps_shebang() {
         assert_eq!(strip_coder_output_tails("tmp/a/t.py\nimport sys\n"), "import sys\n");
         assert_eq!(strip_coder_output_tails("#!/bin/sh\nls\n"), "#!/bin/sh\nls\n");
+    }
+}
+
+#[cfg(test)]
+mod tool_wrapper_tests {
+    use super::strip_coder_output_tails;
+
+    #[test]
+    fn unwraps_text_form_write_file() {
+        let raw = "<function=write_file>\n<parameter=path>\nt/a.py\n</parameter>\n<parameter=content>\nimport os\n</parameter>\n</function>";
+        assert_eq!(strip_coder_output_tails(raw), "import os\n");
+    }
+
+    #[test]
+    fn leaves_source_that_mentions_the_tag() {
+        let raw = "x = \"<function=write_file>\"\n";
+        assert_eq!(strip_coder_output_tails(raw), raw);
     }
 }
