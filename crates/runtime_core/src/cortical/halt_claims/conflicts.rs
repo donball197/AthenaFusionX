@@ -314,6 +314,34 @@ pub fn quoted_signature_conflicts(report: &str, evidence: &str) -> Vec<String> {
     out
 }
 
+fn extract_defect_claim_section(content: &str) -> String {
+    let mut headings: Vec<(usize, String)> = Vec::new();
+    let (mut offset, mut in_fence) = (0usize, false);
+    for line in content.split_inclusive('\n') {
+        let t = line.trim();
+        if t.starts_with("```") {
+            in_fence = !in_fence;
+        } else if !in_fence {
+            let after_h = t.trim_start_matches('#').trim_start();
+            let mut ch = after_h.chars();
+            if ch.next().is_some_and(|c| c.is_ascii_digit())
+                && (ch.as_str().starts_with('.') || ch.as_str().starts_with(')'))
+            {
+                headings.push((offset, after_h.to_ascii_lowercase()));
+            }
+        }
+        offset += line.len();
+    }
+    if let Some((i, (start, _))) = headings.iter().enumerate().find(|(_, (_, h))| {
+        h.contains("root cause") || h.contains("root-cause") || h.contains("defect") || h.contains("bug")
+    }) {
+        let end = headings.get(i + 1).map_or(content.len(), |(e, _)| *e);
+        return content[*start..end].to_string();
+    }
+    let root_end = content.find("\n2.").or_else(|| content.find("\n## 2")).or_else(|| content.find("\n2)"));
+    root_end.map_or_else(|| content.chars().take(1500).collect(), |e| content[..e].to_string())
+}
+
 pub fn write_report_claim_conflicts(path: &str, content: &str, evidence: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     if !is_report_artifact(path) {
@@ -322,13 +350,8 @@ pub fn write_report_claim_conflicts(path: &str, content: &str, evidence: &str) -
     out.extend(quoted_signature_conflicts(content, evidence));
     out.extend(pass_count_conflicts(content, evidence));
 
-    // (a) test contradiction
-    let root_end =
-        content.find("\n2.").or_else(|| content.find("\n## 2")).or_else(|| content.find("\n2)"));
-    let root: String = match root_end {
-        Some(e) => content[..e].to_string(),
-        None => content.chars().take(1500).collect(),
-    };
+    // (a) test contradiction: scope to explicit defect/root-cause section when present.
+    let root: String = extract_defect_claim_section(content);
     let tests = claim_extract_tests(evidence);
 
     // (c) Reject claims that classify an explicitly unit-tested invariant as a defect
@@ -366,7 +389,8 @@ pub fn write_report_claim_conflicts(path: &str, content: &str, evidence: &str) -
         }
     }
 
-    for ident in claim_ticked_idents(&root) {
+    let defect_idents = if root.contains("NO_DEFECT") { Vec::new() } else { claim_ticked_idents(&root) };
+    for ident in defect_idents {
         for (name, body) in &tests {
             let hit = name.contains(&ident) || body.contains(&format!("{}(", ident));
             if hit && !content.contains(name.as_str()) {
@@ -480,6 +504,14 @@ mod claim_conflict_tests {
         assert!(c2.iter().any(|m| m.contains("is the intended design")));
         let ok = "1. Root cause\n`get_ready` hangs.\n2. Patch\n```diff\n- a\n+ b\n```\n8. Notes\nWhile X works as intended, Y hangs.\n";
         assert!(write_report_claim_conflicts(P, ok, "").is_empty());
+    }
+
+    #[test]
+    fn audit_inventory_in_section_1_is_not_treated_as_defect_symbol() {
+        let r = "1. Completion decision functions\n- `run_step_with` evaluates DAG steps.\n\n5. Verified defects\n- NO_DEFECT verified.\n\n6. Potential risks\n- None.\n";
+        assert!(write_report_claim_conflicts("mission_01_completion_audit.md", r, TEST_SRC).is_empty());
+        let bad_s5 = "1. Completion decision functions\n- `other_fn` works.\n\n5. Verified defects\n- `run_step_with` always aborts.\n\n6. Potential risks\n- None.\n";
+        assert!(!write_report_claim_conflicts("mission_01_completion_audit.md", bad_s5, TEST_SRC).is_empty());
     }
 }
 
