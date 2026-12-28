@@ -97,7 +97,7 @@ pub fn has_pending_verify_read(evidence: &str) -> bool {
     let mut pending: Vec<String> = Vec::new();
     for line in clean.lines() {
         let t = line.trim();
-        if let Some(p) = t.strip_prefix("[VERIFY_READ_PENDING]") {
+        if let Some(p) = t.strip_prefix(crate::evidence_markers::tag::VERIFY_READ_PENDING) {
             let p = p.trim().to_string();
             if !p.is_empty()
                 && !pending.iter().any(|q| crate::evidence_paths::paths_equivalent(q, &p))
@@ -272,10 +272,10 @@ pub fn missing_first_error_line(
                 .lines()
                 .map(str::trim)
                 .take_while(|l| {
-                    !l.starts_with("[CMD_OK]")
-                        && !l.starts_with("[CMD_ERR]")
-                        && !l.starts_with("[WRITE_OK]")
-                        && !l.starts_with("[HALT]")
+                    !l.starts_with(crate::evidence_markers::tag::CMD_OK)
+                        && !l.starts_with(crate::evidence_markers::tag::CMD_ERR)
+                        && !l.starts_with(crate::evidence_markers::tag::WRITE_OK)
+                        && !l.starts_with(crate::evidence_markers::tag::HALT)
                 })
                 .find(|l| l.starts_with("error[") || l.starts_with("error:"))
         })

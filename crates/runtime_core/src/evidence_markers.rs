@@ -1372,6 +1372,7 @@ pub mod tag {
     pub const CONFORMANCE_PROGRESS: &str = "[CONFORMANCE_PROGRESS]";
     pub const CONFORMANCE_PROGRESS_STEP: &str = "[CONFORMANCE_PROGRESS_STEP]";
     pub const CONTENT_TRUNCATED_PREFIX: &str = "[CONTENT TRUNCATED";
+    pub const CONTRACT_FIRST_FORCED: &str = "[CONTRACT_FIRST_FORCED]";
     pub const COVERAGE_PREFIX: &str = "[COVERAGE";
     pub const CRITIC_EMPTY: &str = "[CRITIC_EMPTY]";
     pub const CRITIC_REPEAT_VETO: &str = "[CRITIC_REPEAT_VETO]";
@@ -1422,6 +1423,7 @@ pub mod tag {
     pub const REPLACE_LINES_REJECTED: &str = "[REPLACE_LINES_REJECTED]";
     pub const RUN_TESTS_OK: &str = "[RUN_TESTS_OK]";
     pub const SEARCH_CHECKED_OK: &str = "[SEARCH_CHECKED_OK]";
+    pub const SEARCH_CODE_ERROR: &str = "[SEARCH_CODE_ERROR]";
     pub const SEARCH_CODE_OK: &str = "[SEARCH_CODE_OK]";
     pub const SEARCH_MEMORY_OK: &str = "[SEARCH_MEMORY_OK]";
     pub const SEARCH_OK: &str = "[SEARCH_OK]";

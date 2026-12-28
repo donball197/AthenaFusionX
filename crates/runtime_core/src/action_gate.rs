@@ -7,7 +7,10 @@ use anyhow::{anyhow, Result};
 /// either component is empty after trimming.
 pub fn forced_search_from_evidence(evidence: &str) -> Option<(String, String)> {
     evidence.lines().rev().find_map(|line| {
-        let stripped = line.trim_start().strip_prefix("[CONTRACT_FIRST_FORCED] search_code:")?;
+        let stripped = line
+            .trim_start()
+            .strip_prefix(crate::evidence_markers::tag::CONTRACT_FIRST_FORCED)?
+            .strip_prefix(" search_code:")?;
         let (path, query) = stripped.split_once(':')?;
         let path = path.trim();
         let query = query.trim();
@@ -68,13 +71,18 @@ pub fn check_forced_read(evidence: &str, action: &MotorAction) -> Result<()> {
         MotorAction::ReadFile { path } | MotorAction::ReadFileChunk { path, .. } => path,
         _ => return Ok(()),
     };
-    let Some(last) =
-        evidence.lines().rev().find(|l| l.trim_start().starts_with("[CONTRACT_FIRST_FORCED]"))
+    let Some(last) = evidence
+        .lines()
+        .rev()
+        .find(|l| l.trim_start().starts_with(crate::evidence_markers::tag::CONTRACT_FIRST_FORCED))
     else {
         return Ok(());
     };
     let last = last.trim();
-    let Some(expected) = last.strip_prefix("[CONTRACT_FIRST_FORCED] read_file:") else {
+    let Some(expected) = last
+        .strip_prefix(crate::evidence_markers::tag::CONTRACT_FIRST_FORCED)
+        .and_then(|r| r.strip_prefix(" read_file:"))
+    else {
         return Ok(());
     };
     let expected = expected.trim();
@@ -111,8 +119,12 @@ pub fn check_forced_search(evidence: &str, action: &MotorAction) -> Result<()> {
     }
     // Recovery stops re-forcing after 3 lines; release the gate too, so an
     // unsatisfiable forced search cannot block every other search.
-    let forced_line =
-        format!("[CONTRACT_FIRST_FORCED] search_code:{}:{}", expected_path, expected_query);
+    let forced_line = format!(
+        "{} search_code:{}:{}",
+        crate::evidence_markers::tag::CONTRACT_FIRST_FORCED,
+        expected_path,
+        expected_query
+    );
     if evidence.lines().filter(|l| l.trim() == forced_line).count() >= 3 {
         return Ok(());
     }

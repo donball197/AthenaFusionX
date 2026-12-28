@@ -2,8 +2,8 @@
 
 pub fn score_search_relevance(query: &str, evidence: &str) -> f32 {
     let ev_lower = evidence.to_ascii_lowercase();
-    if ev_lower.contains("[action failed]")
-        || ev_lower.contains("[search_code_error]")
+    if ev_lower.contains(&crate::evidence_markers::tag::ACTION_FAILED.to_ascii_lowercase())
+        || ev_lower.contains(&crate::evidence_markers::tag::SEARCH_CODE_ERROR.to_ascii_lowercase())
         || ev_lower.contains("os rejected action")
     {
         return 0.10;
@@ -104,7 +104,8 @@ pub fn classify_duplicate(
         // P0-b: Only count ACCEPTED writes (post-conformance), not raw WRITE_OK
         let has_accepted = evidence.lines().any(|l| {
             l.trim()
-                .strip_prefix("[WRITE_ACCEPTED] ")
+                .strip_prefix(crate::evidence_markers::tag::WRITE_ACCEPTED)
+                .and_then(|r| r.strip_prefix(' '))
                 .is_some_and(|p| crate::evidence_paths::paths_equivalent(p.trim(), path))
         });
         if required && !has_accepted {
@@ -113,7 +114,7 @@ pub fn classify_duplicate(
                 .lines()
                 .filter(|l| {
                     (l.contains(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
-                        || l.contains("[PRIOR_CONFORMANCE_FAILED]"))
+                        || l.contains(crate::evidence_markers::tag::PRIOR_CONFORMANCE_FAILED))
                         && l.contains(&conf_key)
                 })
                 .count();
@@ -128,16 +129,17 @@ pub fn classify_duplicate(
     // is legitimate verification, not a stale duplicate. Applies to any
     // path the executor emits a [WRITE_OK] for.
     if let AgentAction::ReadFile { path, .. } = action {
-        let last_read = evidence.rfind(&format!("[READ_OK] {}", path));
-        if let Some(forced) = evidence.rfind("[STUCK_FORCED_REREAD]") {
+        let last_read =
+            evidence.rfind(&format!("{} {}", crate::evidence_markers::tag::READ_OK, path));
+        if let Some(forced) = evidence.rfind(crate::evidence_markers::tag::STUCK_FORCED_REREAD) {
             if last_read.is_none_or(|r| forced > r) {
                 return FilterOutcome::AllowRetry;
             }
         }
         let last_write = [
-            evidence.rfind(&format!("[WRITE_OK] {}", path)),
-            evidence.rfind(&format!("[REPLACE_LINES_OK] {}", path)),
-            evidence.rfind(&format!("[DIFF_PATCH_OK] {}", path)),
+            evidence.rfind(&format!("{} {}", crate::evidence_markers::tag::WRITE_OK, path)),
+            evidence.rfind(&format!("{} {}", crate::evidence_markers::tag::REPLACE_LINES_OK, path)),
+            evidence.rfind(&format!("{} {}", crate::evidence_markers::tag::DIFF_PATCH_OK, path)),
         ]
         .into_iter()
         .flatten()
@@ -150,12 +152,21 @@ pub fn classify_duplicate(
     }
 
     if let AgentAction::ReadFileChunk { path, start_line, .. } = action {
-        let marker = format!("[READ_CHUNK_OK] File: {} | Lines {}-", path, start_line);
+        let marker = format!(
+            "{} File: {} | Lines {}-",
+            crate::evidence_markers::tag::READ_CHUNK_OK,
+            path,
+            start_line
+        );
         if let Some(last_chunk) = evidence.rfind(&marker) {
             let last_mut = [
-                evidence.rfind(&format!("[WRITE_OK] {}", path)),
-                evidence.rfind(&format!("[REPLACE_LINES_OK] {}", path)),
-                evidence.rfind(&format!("[DIFF_PATCH_OK] {}", path)),
+                evidence.rfind(&format!("{} {}", crate::evidence_markers::tag::WRITE_OK, path)),
+                evidence.rfind(&format!(
+                    "{} {}",
+                    crate::evidence_markers::tag::REPLACE_LINES_OK,
+                    path
+                )),
+                evidence.rfind(&format!("{} {}", crate::evidence_markers::tag::DIFF_PATCH_OK, path)),
             ]
             .into_iter()
             .flatten()
@@ -181,7 +192,11 @@ pub fn classify_duplicate(
     // STALE-ADVANCE GUARD: search already satisfied and nothing written since.
     if let AgentAction::SearchCode { path, query, .. } = action {
         let target = format!("{}:{}", path.trim(), query.trim());
-        let last_search = evidence.rfind(&format!("[SEARCH_CODE_OK] Path: {}", path.trim()));
+        let last_search = evidence.rfind(&format!(
+            "{} Path: {}",
+            crate::evidence_markers::tag::SEARCH_CODE_OK,
+            path.trim()
+        ));
         let last_write = [
             crate::evidence_markers::tag::WRITE_OK,
             crate::evidence_markers::tag::PATCH_FUNCTION_OK,
@@ -206,7 +221,9 @@ pub fn classify_duplicate(
         _ => None,
     };
     if let Some(p) = failing_path {
-        let fails = evidence.matches(&format!("[ACTION FAILED] path={} ", p)).count();
+        let fails = evidence
+            .matches(&format!("{} path={} ", crate::evidence_markers::tag::ACTION_FAILED, p))
+            .count();
         if fails >= MAX_FAILED_ATTEMPTS {
             return FilterOutcome::FilterAndDecay;
         }
