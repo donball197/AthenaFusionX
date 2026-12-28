@@ -395,14 +395,34 @@ impl CorticalLoop {
             "\x1b[35m>> [MOTOR CORTEX] Emitting authorized MotorCommand to RoboticExecutor...\x1b[0m"
                 .to_string(),
         );
-        match executor
-            .execute_motor_command(
-                motor_cmd,
-                self.memory.clone(),
-                self.vmo_state.clone(),
-                self.dist.clone(),
-            )
-            .await
+        let noop_ok = if crate::completion_engine::mission_allows_conditional_noop(
+            &session.contract.objective,
+        ) {
+            if let AgentAction::DiffPatch { path, search, replace, .. } = action_snapshot
+            {
+                if crate::evidence_paths::read_path_satisfied(&session.local_evidence, path)
+                    && !search.trim().is_empty()
+                    && crate::diff::strip_view_prefixes(search).replace("\r\n", "\n")
+                        == crate::diff::strip_view_prefixes(replace).replace("\r\n", "\n")
+                {
+                    executor.verify_diff_patch_noop(path, search, replace).await.ok().flatten()
+                } else { None }
+            } else { None }
+        } else { None };
+        let exec_res = match noop_ok {
+            Some(ev) => Ok(ev),
+            None => {
+                executor
+                    .execute_motor_command(
+                        motor_cmd,
+                        self.memory.clone(),
+                        self.vmo_state.clone(),
+                        self.dist.clone(),
+                    )
+                    .await
+            }
+        };
+        match exec_res
         {
             Ok(ev) => {
                 let ev_trim = ev.trim_start();

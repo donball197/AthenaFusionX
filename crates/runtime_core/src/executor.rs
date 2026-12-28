@@ -944,6 +944,29 @@ impl RoboticExecutor {
         ))
     }
 
+    pub(crate) async fn verify_diff_patch_noop(
+        &self,
+        path: &str,
+        search: &str,
+        replace: &str,
+    ) -> Result<Option<String>> {
+        let safe_path = sanitize(path)?;
+        let original = tokio::fs::read_to_string(&safe_path).await?;
+        let stripped_search = crate::diff::strip_view_prefixes(search);
+        let stripped_replace = crate::diff::strip_view_prefixes(replace);
+        let matched = crate::diff::DiffEngine::apply_allowing_noop(&original, search, replace)
+            .or_else(|e| {
+                if stripped_search != search || stripped_replace != replace {
+                    crate::diff::DiffEngine::apply_allowing_noop(&original, &stripped_search, &stripped_replace)
+                } else {
+                    Err(e)
+                }
+            })?;
+        Ok((!matched.1).then(|| {
+            format!("[PATCH_IDEMPOTENT_OK] {}:diff_patch\nDiffPatch already satisfied; file left unchanged.", path)
+        }))
+    }
+
     async fn execute_diff_patch(
         &mut self,
         path: String,

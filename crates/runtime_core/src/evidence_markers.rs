@@ -573,6 +573,13 @@ pub fn patch_path_satisfied(
                 let rest = rest.trim();
                 let path_part = rest.strip_prefix("Applied changes to ").unwrap_or(rest).trim();
                 norm_path(path_part) == target
+            } else if let Some(rest) = l.strip_prefix(tag::PATCH_IDEMPOTENT_OK) {
+                match rest.trim().split_once(':') {
+                    Some((rec_path, rec_fn)) => {
+                        norm_path(rec_path) == target && rec_fn.trim() == "diff_patch"
+                    }
+                    None => false,
+                }
             } else {
                 false
             }
@@ -625,6 +632,16 @@ mod tests {
         assert!(has_mutation_marker("[WRITE_OK] foo.rs\n"));
         assert!(has_mutation_marker("[PATCH_FUNCTION_OK] Updated function 'x' in a.rs\n"));
         assert!(!has_mutation_marker("[READ_OK] foo.rs\n"));
+    }
+
+    #[test]
+    fn diff_patch_idempotent_satisfies_diff_patch_ok_only() {
+        let ev = "[PATCH_IDEMPOTENT_OK] tmp/stress/c7/config.toml:diff_patch\n";
+        assert!(patch_path_satisfied(ev, "DIFF_PATCH_OK", "tmp/stress/c7/config.toml", None));
+        assert!(patch_path_satisfied(ev, "ANY_PATCH", "tmp/stress/c7/config.toml", None));
+        assert!(!patch_path_satisfied(ev, "DIFF_PATCH_OK", "tmp/stress/c7/other.toml", None));
+        let fn_ev = "[PATCH_IDEMPOTENT_OK] tmp/stress/c7/config.toml:some_fn\n";
+        assert!(!patch_path_satisfied(fn_ev, "DIFF_PATCH_OK", "tmp/stress/c7/config.toml", None));
     }
 
     #[test]

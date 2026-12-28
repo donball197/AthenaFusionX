@@ -152,7 +152,8 @@ use declared_criteria::{declared_criteria_contract, detect_read_only, has_declar
 pub(crate) use mission_scopes::MissionScopes;
 pub(crate) use objective_classifier::{
     any_word_unnegated, is_host_observation_objective, is_lineage_inherit_only_objective,
-    math_command_satisfied, requires_semantic_verification, structural_analysis_target,
+    math_command_satisfied, mission_allows_conditional_noop, requires_semantic_verification,
+    structural_analysis_target,
 };
 
 impl SubgoalCompletionEngine {

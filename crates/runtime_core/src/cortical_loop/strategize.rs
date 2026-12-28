@@ -403,7 +403,7 @@ fn mutation_phase_satisfied(
     if crate::evidence_markers::has_mutation_marker(evidence) {
         return true;
     }
-    if contract.required_artifact_paths.is_empty() || !unwritten_targets.is_empty() {
+    if !unwritten_targets.is_empty() {
         return false;
     }
     use crate::completion_engine::CompletionCondition as CC;
@@ -421,6 +421,9 @@ fn mutation_phase_satisfied(
         })
         .cloned()
         .collect();
+    if write_conds.is_empty() {
+        return false;
+    }
     crate::outcome_verifier::OutcomeVerifier::unmet_conditions(evidence, 1.0, &write_conds)
         .is_empty()
 }
@@ -580,10 +583,15 @@ pub(super) fn write_halt_conditions_satisfied(
     if has_unmet_patch {
         return false;
     }
-    let has_write_condition = contract
-        .conditions
-        .iter()
-        .any(|c| matches!(c, CC::WritePathAcquired { .. } | CC::WriteMarkerAcquired));
+    let has_write_condition = contract.conditions.iter().any(|c| {
+        matches!(
+            c,
+            CC::WritePathAcquired { .. }
+                | CC::WriteMarkerAcquired
+                | CC::PatchPathAcquired { .. }
+                | CC::PatchMarkerAcquired
+        )
+    });
     let no_recon_conditions = contract.conditions.iter().all(|c| match c {
         CC::WritePathAcquired { .. }
         | CC::WriteMarkerAcquired
@@ -738,6 +746,19 @@ mod post_write_command_tests {
         assert!(!write_halt_conditions_satisfied(&c, ev));
         let ev2 = "[WRITE_OK] src/lib.rs\n[DIFF_PATCH_OK] src/lib.rs\n";
         assert!(write_halt_conditions_satisfied(&c, ev2));
+    }
+
+    #[test]
+    fn patch_idempotent_satisfies_mutation_phase_without_artifacts() {
+        let mut c = lib_contract(vec![CC::PatchPathAcquired {
+            kind: "DIFF_PATCH_OK".to_string(),
+            path: "tmp/stress/c7/config.toml".to_string(),
+            function_name: None,
+        }]);
+        c.required_artifact_paths.clear();
+        let ev = "[READ_OK] tmp/stress/c7/config.toml\n[PATCH_IDEMPOTENT_OK] tmp/stress/c7/config.toml:diff_patch\n";
+        assert!(mutation_phase_satisfied(&c, &[], ev));
+        assert!(write_halt_conditions_satisfied(&c, ev));
     }
 
     #[test]

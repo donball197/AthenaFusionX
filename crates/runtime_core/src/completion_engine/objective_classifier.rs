@@ -246,3 +246,21 @@ pub(crate) fn is_host_observation_objective(objective: &str) -> bool {
 
     has_uptime && has_filesystem && has_memory && has_load && !explicit_search_memory
 }
+
+/// True when the node's own objective explicitly authorizes leaving the file
+/// unchanged if the target state is already present (e.g. "If it is already 5,
+/// leave the file unchanged and say so.").
+pub(crate) fn mission_allows_conditional_noop(objective: &str) -> bool {
+    let local = super::MissionScopes::parse(objective).objective;
+    let ol = local.to_ascii_lowercase();
+    (ol.contains("leave") && ol.contains("unchanged"))
+        || ol.contains("if it is already")
+        || ol.contains("if already")
+        || (ol.contains("already")
+            && (ol.contains("unchanged")
+                || ol.contains("do not modify")
+                || ol.contains("don't modify")
+                || ol.contains("no change")))
+        || ol.contains("only edit if")
+        || ol.contains("only modify if")
+}

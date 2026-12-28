@@ -66,6 +66,12 @@ fn splice_lines(
 }
 
 impl DiffEngine {
+    pub fn apply_allowing_noop(source: &str, search: &str, replace: &str) -> Result<(String, bool)> {
+        let patched = Self::apply_inner(source, search, replace)?;
+        let changed = patched != source;
+        Ok((patched, changed))
+    }
+
     pub fn apply(source: &str, search: &str, replace: &str) -> Result<String> {
         let patched = Self::apply_inner(source, search, replace)?;
         if patched == source {
