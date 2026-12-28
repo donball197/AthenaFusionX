@@ -700,7 +700,7 @@ pub(crate) fn expected_failure_evidenced(own: &str) -> bool {
     let lines: Vec<&str> = own.lines().collect();
     for (i, l) in lines.iter().enumerate() {
         let t = l.trim_start();
-        if !t.starts_with("[ACTION FAILED]") {
+        if !t.starts_with(crate::evidence_markers::tag::ACTION_FAILED) {
             continue;
         }
         let Some(pos) = t.find("exit status: ") else { continue };
@@ -713,11 +713,11 @@ pub(crate) fn expected_failure_evidenced(own: &str) -> bool {
         let mut stderr_lines: Vec<&str> = Vec::new();
         for nxt in lines.iter().skip(i + 1) {
             let n = nxt.trim();
-            if n.starts_with("[ACTION FAILED]")
-                || n.starts_with("[CMD_OK]")
-                || n.starts_with("[CMD_ERR]")
-                || n.starts_with("[WRITE_OK]")
-                || n.starts_with("[HALT]")
+            if n.starts_with(crate::evidence_markers::tag::ACTION_FAILED)
+                || n.starts_with(crate::evidence_markers::tag::CMD_OK)
+                || n.starts_with(crate::evidence_markers::tag::CMD_ERR)
+                || n.starts_with(crate::evidence_markers::tag::WRITE_OK)
+                || n.starts_with(crate::evidence_markers::tag::HALT)
             {
                 break;
             }

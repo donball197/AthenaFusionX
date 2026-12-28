@@ -1358,6 +1358,7 @@ pub mod tag {
     pub const ACTION_GATE_BLOCKED: &str = "[ACTION_GATE_BLOCKED]";
     pub const AUTO_VERIFY_READ: &str = "[AUTO_VERIFY_READ]";
     pub const CACHE_HIT: &str = "[CACHE_HIT]";
+    pub const CITATION_PREFLIGHT: &str = "[CITATION PREFLIGHT]";
     pub const CMD_ERR: &str = "[CMD_ERR]";
     pub const CMD_FAILED: &str = "[CMD_FAILED]";
     pub const CMD_HASH: &str = "[CMD_HASH]";
@@ -1370,6 +1371,7 @@ pub mod tag {
     pub const CONF_STATE_PREFIX: &str = "[CONF_STATE_";
     pub const CONF_STATE_REASON_PREFIX: &str = "[CONF_STATE_REASON:";
     pub const CONFORMANCE_EDIT_NOTE: &str = "[CONFORMANCE_EDIT_NOTE]";
+    pub const CONFORMANCE_TAG_PREFIX: &str = "[CONFORMANCE";
     pub const CONFORMANCE_FILE_SLICE: &str = "[CONFORMANCE_FILE_SLICE]";
     pub const CONFORMANCE_PASSED: &str = "[CONFORMANCE_PASSED]";
     pub const CONFORMANCE_PROGRESS: &str = "[CONFORMANCE_PROGRESS]";
@@ -1380,6 +1382,7 @@ pub mod tag {
     pub const CONTRACT_FIRST_FORCED: &str = "[CONTRACT_FIRST_FORCED]";
     pub const COVERAGE_PREFIX: &str = "[COVERAGE";
     pub const CRITIC_EMPTY: &str = "[CRITIC_EMPTY]";
+    pub const CRITIC_FACT_OVERRIDE: &str = "[CRITIC_FACT_OVERRIDE]";
     pub const CRITIC_PREFIX: &str = "[CRITIC_";
     pub const CRITIC_REPEAT_VETO: &str = "[CRITIC_REPEAT_VETO]";
     pub const CRITIC_UNAVAILABLE: &str = "[CRITIC_UNAVAILABLE]";
@@ -1396,10 +1399,14 @@ pub mod tag {
     pub const DIFF_PATCH_REJECTED: &str = "[DIFF_PATCH_REJECTED]";
     pub const DIFF_PREFIX: &str = "[DIFF_";
     pub const DIRECTIVE: &str = "[DIRECTIVE]";
+    pub const ELLIPSIS_PREFIX: &str = "[... ";
     pub const END_CONFORMANCE_FILE_SLICE: &str = "[END_CONFORMANCE_FILE_SLICE]";
+    pub const END_INHERITED_PREFIX: &str = "[END_INHERITED";
+    pub const END_PINNED_PREFIX: &str = "[END PINNED";
     pub const EXPECTED_COMPILE_ERROR: &str = "[EXPECTED_COMPILE_ERROR]";
     pub const HALT: &str = "[HALT]";
     pub const HALT_DETERMINISTIC_OK: &str = "[HALT] Deterministic contract is satisfied.";
+    pub const HALT_PRE_GATE_HINT: &str = "[HALT_PRE_GATE_HINT]";
     pub const HALT_PREFIX: &str = "[HALT";
     pub const HALT_REJECTED: &str = "[HALT_REJECTED]";
     pub const HALT_REJECTED_PREFIX: &str = "[HALT_REJECTED";
@@ -1411,6 +1418,7 @@ pub mod tag {
     pub const LEGACY_CMD_PREFIX: &str = "[CMD:";
     pub const LOOP_PREFIX: &str = "[LOOP_";
     pub const LOOP_VETO: &str = "[LOOP_VETO]";
+    pub const MIRROR_DELEGATION_PREFIX: &str = "[MIRROR_DELEGATION_";
     pub const MIRROR_DELEGATION_REQUESTED: &str = "[MIRROR_DELEGATION_REQUESTED]";
     pub const MUTATION_REVERTED: &str = "[MUTATION_REVERTED]";
     pub const NODE_PHASE: &str = "[NODE PHASE]";
@@ -1436,6 +1444,7 @@ pub mod tag {
     pub const READ_OK: &str = "[READ_OK]";
     pub const READ_ONLY_VIOLATION: &str = "[READ_ONLY_VIOLATION]";
     pub const READ_PREFIX: &str = "[READ_";
+    pub const RECON_REQUESTED: &str = "[RECON_REQUESTED]";
     pub const REFUSAL_HALT_EMITTED: &str = "[REFUSAL_HALT_EMITTED]";
     pub const REPLACE_LINES_OK: &str = "[REPLACE_LINES_OK]";
     pub const REPLACE_LINES_REJECTED: &str = "[REPLACE_LINES_REJECTED]";
@@ -1458,6 +1467,7 @@ pub mod tag {
     pub const VERIFY_OK: &str = "[VERIFY_OK]";
     pub const VERIFY_PREFIX: &str = "[VERIFY_";
     pub const VERIFY_READ_PENDING: &str = "[VERIFY_READ_PENDING]";
+    pub const VERIFY_READ_PREFIX: &str = "[VERIFY_READ";
     pub const WRITE_ACCEPTED: &str = "[WRITE_ACCEPTED]";
     pub const WRITE_CONFORMANCE_FAILED: &str = "[WRITE_CONFORMANCE_FAILED]";
     pub const WRITE_CONFORMANCE_PREFIX: &str = "[WRITE_CONFORMANCE_";

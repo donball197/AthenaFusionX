@@ -1,4 +1,5 @@
 use super::EpistemicEngine;
+use crate::evidence_markers::tag;
 use crate::tools::schema::CognitivePhase;
 use anyhow::Result;
 use reqwest::Client;
@@ -55,13 +56,13 @@ fn bound_strategist_evidence(evidence_so_far: &str) -> String {
     for line in evidence_so_far.lines() {
         let t = line.trim_start();
         if in_read_body {
-            if t.starts_with("[PROPOSITION]")
+            if t.starts_with(tag::PROPOSITION)
                 || t.starts_with(crate::evidence_markers::tag::READ_OK)
                 || t.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
                 || t.starts_with(crate::evidence_markers::tag::WRITE_OK)
                 || t.starts_with(crate::evidence_markers::tag::CMD_OK)
                 || t.starts_with(crate::evidence_markers::tag::SEARCH_CODE_OK)
-                || t.starts_with("[CONTENT TRUNCATED")
+                || t.starts_with(tag::CONTENT_TRUNCATED_PREFIX)
             {
                 in_read_body = false;
             } else {
@@ -75,7 +76,7 @@ fn bound_strategist_evidence(evidence_so_far: &str) -> String {
         if t.starts_with(crate::evidence_markers::tag::READ_OK)
             || t.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
             || t.starts_with(crate::evidence_markers::tag::WRITE_OK)
-            || t.starts_with("[CMD_OK] Command:")
+            || crate::evidence_markers::parse_cmd_ok_command(t).is_some()
             || t.starts_with(crate::evidence_markers::tag::SEARCH_CODE_OK)
         {
             let item = t.chars().take(160).collect::<String>();
@@ -110,11 +111,11 @@ fn bound_strategist_evidence(evidence_so_far: &str) -> String {
             pinned_failures.push_str("\n[END PINNED FAILURE]\n\n");
         }
     }
-    if !tail.contains("[CONFORMANCE_FILE_SLICE]") {
-        if let Some(s_pos) = evidence_so_far.rfind("[CONFORMANCE_FILE_SLICE]") {
+    if !tail.contains(tag::CONFORMANCE_FILE_SLICE) {
+        if let Some(s_pos) = evidence_so_far.rfind(tag::CONFORMANCE_FILE_SLICE) {
             let end_pos = evidence_so_far[s_pos..]
-                .find("[END_CONFORMANCE_FILE_SLICE]")
-                .map(|rel| s_pos + rel + "[END_CONFORMANCE_FILE_SLICE]".len())
+                .find(tag::END_CONFORMANCE_FILE_SLICE)
+                .map(|rel| s_pos + rel + tag::END_CONFORMANCE_FILE_SLICE.len())
                 .unwrap_or_else(|| evidence_so_far.len());
             let slice_snip: String = evidence_so_far[s_pos..end_pos].chars().take(24_000).collect();
             pinned_failures.push_str(&slice_snip);
@@ -125,10 +126,10 @@ fn bound_strategist_evidence(evidence_so_far: &str) -> String {
         .lines()
         .filter(|l| {
             let lt = l.trim_start();
-            lt.starts_with("[AST_TARGET_STALLED]")
-                || lt.starts_with("[LOOP_VETO]")
-                || lt.starts_with("[DIFF_PATCH_REJECTED]")
-                || lt.starts_with("[STRATEGY_VIOLATION]")
+            lt.starts_with(tag::AST_TARGET_STALLED)
+                || lt.starts_with(tag::LOOP_VETO)
+                || lt.starts_with(tag::DIFF_PATCH_REJECTED)
+                || lt.starts_with(tag::STRATEGY_VIOLATION)
         })
         .collect();
     let v_start = recent_vetoes.len().saturating_sub(10);
@@ -165,7 +166,7 @@ fn trailing_veto_count(evidence_so_far: &str) -> usize {
         .lines()
         .filter(|l| {
             let t = l.trim_start();
-            t.starts_with("[STRATEGY_VIOLATION]") || t.starts_with("[LOOP_VETO]")
+            t.starts_with(tag::STRATEGY_VIOLATION) || t.starts_with(tag::LOOP_VETO)
         })
         .count()
 }

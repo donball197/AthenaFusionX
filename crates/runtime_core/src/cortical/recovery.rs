@@ -780,9 +780,6 @@ pub(crate) enum PatchCommandPhase {
     Verify,
 }
 
-fn marker_token(line: &str) -> Option<&str> {
-    line.trim_start().strip_prefix('[').and_then(|r| r.split(']').next())
-}
 
 fn relativize_to_cwd(p: &str) -> String {
     std::env::current_dir()

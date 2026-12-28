@@ -1,4 +1,5 @@
 use super::EpistemicEngine;
+use crate::evidence_markers::tag;
 
 impl EpistemicEngine {
     /// Prefixes `[READ_OK]` / `[READ_CHUNK_OK]` body lines with `L<n>:`
@@ -15,24 +16,24 @@ impl EpistemicEngine {
             [
                 crate::evidence_markers::tag::READ_OK,
                 crate::evidence_markers::tag::READ_CHUNK_OK,
-                "[PROPOSITION]",
-                crate::evidence_markers::tag::WRITE_OK,
-                "[WRITE_ACCEPTED]",
-                crate::evidence_markers::tag::CMD_OK,
-                crate::evidence_markers::tag::SEARCH_CODE_OK,
-                crate::evidence_markers::tag::SEARCH_CHECKED_OK,
-                "[CONTENT TRUNCATED",
-                "[INHERITED_EVIDENCE_BODY_",
-                "[END_INHERITED",
-                crate::evidence_markers::tag::HALT,
-                crate::evidence_markers::tag::CRITIC_VETO,
-                "[CONFORMANCE",
+                tag::PROPOSITION,
+                tag::WRITE_OK,
+                tag::WRITE_ACCEPTED,
+                tag::CMD_OK,
+                tag::SEARCH_CODE_OK,
+                tag::SEARCH_CHECKED_OK,
+                tag::CONTENT_TRUNCATED_PREFIX,
+                tag::INHERITED_EVIDENCE_BODY_PREFIX,
+                tag::END_INHERITED_PREFIX,
+                tag::HALT,
+                tag::CRITIC_VETO,
+                tag::CONFORMANCE_TAG_PREFIX,
                 "ARTIFACT CONTENT (",
-                "[VERIFY_READ",
-                "[WRITE_TRUNCATION]",
-                "[PARSE_FAULT]",
-                "[END PINNED",
-                "[... ",
+                tag::VERIFY_READ_PREFIX,
+                tag::WRITE_TRUNCATION,
+                tag::PARSE_FAULT,
+                tag::END_PINNED_PREFIX,
+                tag::ELLIPSIS_PREFIX,
                 "... [",
             ]
             .iter()
@@ -145,7 +146,7 @@ impl EpistemicEngine {
     }
 
     fn starts_grep_cmd(line: &str) -> bool {
-        line.trim_start().strip_prefix("[CMD_OK] Command: ").is_some_and(|cmd| {
+        crate::evidence_markers::parse_cmd_ok_command(line).is_some_and(|cmd| {
             cmd.split(['|', '&', ';']).any(|seg| {
                 let mut toks = seg.split_whitespace();
                 matches!(toks.next(), Some("grep") | Some("rg"))
@@ -162,8 +163,8 @@ impl EpistemicEngine {
         Self::starts_read_region(line)
             || Self::starts_grep_cmd(line)
             || t.starts_with("ARTIFACT CONTENT (")
-            || t.starts_with("[CMD_ERR]")
-            || t.starts_with("[EXPECTED_COMPILE_ERROR]")
+            || t.starts_with(tag::CMD_ERR)
+            || t.starts_with(tag::EXPECTED_COMPILE_ERROR)
     }
 
     fn ends_evidence_region(line: &str) -> bool {
@@ -172,22 +173,22 @@ impl EpistemicEngine {
             crate::evidence_markers::tag::READ_CHUNK_OK,
             crate::evidence_markers::tag::WRITE_OK,
             crate::evidence_markers::tag::CMD_OK,
-            "[CMD_ERR]",
-            "[EXPECTED_COMPILE_ERROR]",
-            crate::evidence_markers::tag::SEARCH_CODE_OK,
-            crate::evidence_markers::tag::SEARCH_MEMORY_OK,
-            crate::evidence_markers::tag::PATCH_FUNCTION_OK,
-            crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK,
-            crate::evidence_markers::tag::DIFF_PATCH_OK,
-            crate::evidence_markers::tag::REPLACE_LINES_OK,
-            crate::evidence_markers::tag::RUN_TESTS_OK,
-            crate::evidence_markers::tag::COMPILE_OK,
-            "[PROPOSITION]",
-            "[HALT",
-            crate::evidence_markers::tag::CRITIC_VETO,
-            "[CRITIC_FACT_OVERRIDE]",
-            "[HALT_REJECTED]",
-            "[PHYSICAL SESSION EVIDENCE]",
+            tag::CMD_ERR,
+            tag::EXPECTED_COMPILE_ERROR,
+            tag::SEARCH_CODE_OK,
+            tag::SEARCH_MEMORY_OK,
+            tag::PATCH_FUNCTION_OK,
+            tag::PATCH_IDEMPOTENT_OK,
+            tag::DIFF_PATCH_OK,
+            tag::REPLACE_LINES_OK,
+            tag::RUN_TESTS_OK,
+            tag::COMPILE_OK,
+            tag::PROPOSITION,
+            tag::HALT_PREFIX,
+            tag::CRITIC_VETO,
+            tag::CRITIC_FACT_OVERRIDE,
+            tag::HALT_REJECTED,
+            tag::PHYSICAL_SESSION_EVIDENCE,
         ];
         let t = line.trim_start();
         ENDERS.iter().any(|m| t.starts_with(m)) && !Self::starts_pinned_region(t)
@@ -294,8 +295,8 @@ impl EpistemicEngine {
                 crate::evidence_markers::tag::READ_FUNCTION_OK,
                 crate::evidence_markers::tag::WRITE_OK,
                 crate::evidence_markers::tag::WRITE_NOOP,
-                "[WRITE_ACCEPTED]",
-                crate::evidence_markers::tag::CMD_OK,
+                tag::WRITE_ACCEPTED,
+                tag::CMD_OK,
                 crate::evidence_markers::tag::SEARCH_CODE_OK,
                 crate::evidence_markers::tag::SEARCH_CHECKED_OK,
                 crate::evidence_markers::tag::SEARCH_MEMORY_OK,
@@ -305,19 +306,19 @@ impl EpistemicEngine {
                 crate::evidence_markers::tag::REPLACE_LINES_OK,
                 crate::evidence_markers::tag::RUN_TESTS_OK,
                 crate::evidence_markers::tag::COMPILE_OK,
-                "[PROPOSITION]",
-                "[HALT",
-                "[CRITIC_FACT_OVERRIDE]",
-                "[PHYSICAL SESSION EVIDENCE]",
-                "[MIRROR_DELEGATION_",
-                "[VERIFY_READ_PENDING]",
-                "[NODE PHASE]",
-                "[CITATION PREFLIGHT]",
-                "[CONTRACT_FIRST_FORCED]",
-                "[RECON_REQUESTED]",
-                "[ACTION FAILED]",
-                "[DAG LINEAGE",
-                "[CONTENT TRUNCATED",
+                tag::PROPOSITION,
+                tag::HALT_PREFIX,
+                tag::CRITIC_FACT_OVERRIDE,
+                tag::PHYSICAL_SESSION_EVIDENCE,
+                tag::MIRROR_DELEGATION_PREFIX,
+                tag::VERIFY_READ_PENDING,
+                tag::NODE_PHASE,
+                tag::CITATION_PREFLIGHT,
+                tag::CONTRACT_FIRST_FORCED,
+                tag::RECON_REQUESTED,
+                tag::ACTION_FAILED,
+                tag::DAG_LINEAGE_PREFIX,
+                tag::CONTENT_TRUNCATED_PREFIX,
             ];
 
             MARKERS.iter().any(|m| t.starts_with(m))
@@ -329,17 +330,17 @@ impl EpistemicEngine {
         for line in evidence_history.lines() {
             let t = line.trim_start();
 
-            if t.starts_with("[AUTO_HALT_REJECT]") {
+            if t.starts_with(tag::AUTO_HALT_REJECT) {
                 continue;
             }
 
-            if t.starts_with(crate::evidence_markers::tag::CRITIC_VETO)
-                || t.starts_with("[HALT_REJECTED")
-                || t.starts_with("[HALT_PRE_GATE_HINT]")
-                || t.starts_with("[PRIOR_CONFORMANCE_FAILED]")
-                || t.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
-                || t.starts_with("[WRITE_TRUNCATION]")
-                || t.starts_with("[CONFORMANCE_PROGRESS]")
+            if t.starts_with(tag::CRITIC_VETO)
+                || t.starts_with(tag::HALT_REJECTED_PREFIX)
+                || t.starts_with(tag::HALT_PRE_GATE_HINT)
+                || t.starts_with(tag::PRIOR_CONFORMANCE_FAILED)
+                || t.starts_with(tag::WRITE_CONFORMANCE_FAILED)
+                || t.starts_with(tag::WRITE_TRUNCATION)
+                || t.starts_with(tag::CONFORMANCE_PROGRESS)
             {
                 skipping_feedback = true;
                 continue;
