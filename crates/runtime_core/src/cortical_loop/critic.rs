@@ -441,6 +441,15 @@ impl CorticalLoop {
         actions: &[AgentAction],
     ) -> GateDecision {
         use crate::cortical::compile_gate::{compile_gate, rust_parses, Gate, Proposal};
+        if let [AgentAction::WriteFile { path, content, .. }] = actions {
+            if let Some(err) = crate::cortical::compile_gate::data_parse_error(path, content) {
+                self.log(format!(">> [COMPILE GATE] Rejected: {path} does not parse"));
+                session
+                    .local_evidence
+                    .push_str(&format!("[CRITIC_VETO] content does not parse: {err}\n"));
+                return GateDecision::Return(CortexState::Strategize);
+            }
+        }
         let (repairing, proposed) = match actions {
             [AgentAction::WriteFile { path, content, .. }] if path.ends_with(".rs") => {
                 let disk = std::fs::read_to_string(path).ok();

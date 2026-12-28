@@ -140,6 +140,14 @@ impl CorticalLoop {
     }
 }
 
+/// Stable-sorts strategies so the one for the active strategy's file comes first.
+fn prefer_active_target(strategies: &mut [String], active: &str) {
+    let Some((_, target)) = active.split_once(':') else {
+        return;
+    };
+    strategies.sort_by_key(|s| s.split_once(':').map(|(_, path)| path) != Some(target));
+}
+
 impl CorticalLoop {
     /// POST-READ MUTATION PIVOT.
     ///
@@ -184,8 +192,9 @@ impl CorticalLoop {
         };
 
         let fn_name = resolve_post_read_function_name(session, active_strategy, mission, &path_str);
-        let mutation_strats =
+        let mut mutation_strats =
             self.build_post_read_mutation_strategies(session, &path_str, fn_name.as_deref());
+        prefer_active_target(&mut mutation_strats, active_strategy);
         self.inject_post_read_mutation_strategies(session, active_strategy, &mutation_strats);
     }
 
@@ -1761,5 +1770,17 @@ mod target_drift_tests {
         assert_eq!(session.graph.belief_of(diff), Some(0.97));
         assert_eq!(session.graph.belief_of(replace), Some(0.91));
         assert_eq!(session.graph.belief_of(function), Some(0.88));
+    }
+}
+
+#[cfg(test)]
+mod pivot_order_tests {
+    use super::prefer_active_target;
+
+    #[test]
+    fn active_file_is_promoted_first() {
+        let mut s = vec!["diff_patch:a.toml".to_string(), "diff_patch:a.json".to_string()];
+        prefer_active_target(&mut s, "read_file:a.json");
+        assert_eq!(s[0], "diff_patch:a.json");
     }
 }

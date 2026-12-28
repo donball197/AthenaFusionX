@@ -64,8 +64,31 @@ pub fn rust_parse_error(src: &str) -> Option<String> {
     Some(err.lines().take(8).collect::<Vec<_>>().join("\n"))
 }
 
+/// Parse error for a .toml or .json write; None if valid or not checked.
+pub fn data_parse_error(path: &str, content: &str) -> Option<String> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    if name.starts_with("tsconfig") || name.starts_with("jsconfig") || path.contains(".vscode/") {
+        return None;
+    }
+    if path.ends_with(".toml") {
+        toml::from_str::<toml::Table>(content).err().map(|e| e.to_string())
+    } else if path.ends_with(".json") {
+        serde_json::from_str::<serde_json::Value>(content).err().map(|e| e.to_string())
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn markdown_report_is_not_toml() {
+        let report = "# Report\n\n## 1. Summary\n- Created with `retries = 3`.\n";
+        assert!(data_parse_error("a/config.toml", report).is_some());
+        assert!(data_parse_error("a/config.toml", "retries = 3\n").is_none());
+        assert!(data_parse_error("a/config.json", "{\"retries\": 3}").is_none());
+    }
+
     use super::*;
 
     #[test]
