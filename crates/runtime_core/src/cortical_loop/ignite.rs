@@ -524,8 +524,20 @@ impl CorticalLoop {
                 let active_pytest_repair =
                     crate::cortical_loop::strategize::unresolved_pytest_conformance_failure(
                         &session.local_evidence,
-                    ) && session.local_evidence.contains("[PATCH_FUNCTION_OK]")
-                        && turn < 60;
+                    ) && crate::evidence_ledger::EvidenceLedger::from_evidence(
+                        &session.local_evidence,
+                    )
+                    .events()
+                    .iter()
+                    .any(|ev| {
+                        matches!(
+                            ev,
+                            crate::evidence_ledger::EvidenceEvent::PatchOk {
+                                kind: crate::evidence_ledger::PatchKind::PatchFunction,
+                                ..
+                            }
+                        )
+                    }) && turn < 60;
                 if (current_belief >= 0.80 || active_pytest_repair)
                     && session.consecutive_mutation_vetoes < 2
                     && turn < 160
@@ -566,7 +578,18 @@ impl CorticalLoop {
             // MinBeliefScore condition -- the very thing that just
             // decayed to death -- cannot circularly block this check.
             if Self::evidence_satisfies_contract(session)
-                && !session.local_evidence.contains("[EPISTEMIC_ESCALATION_FAILED]")
+                && !crate::evidence_ledger::EvidenceLedger::from_evidence(&session.local_evidence)
+                    .events()
+                    .iter()
+                    .any(|ev| {
+                        matches!(
+                            ev,
+                            crate::evidence_ledger::EvidenceEvent::Signal {
+                                signal: crate::evidence_ledger::ControlSignal::EpistemicEscalationFailed,
+                                ..
+                            }
+                        )
+                    })
             {
                 self.log(
                     "\x1b[1;36m>> [CORTEX TERMINAL] No hypothesis survived, but accumulated physical evidence already satisfies the contract. Node complete.\x1b[0m"
@@ -628,7 +651,18 @@ impl CorticalLoop {
         // block and never revisits the top-of-loop guard.
         if Self::evidence_satisfies_contract(session)
             && !reverted_mutations
-            && !session.local_evidence.contains("[EPISTEMIC_ESCALATION_FAILED]")
+            && !crate::evidence_ledger::EvidenceLedger::from_evidence(&session.local_evidence)
+                .events()
+                .iter()
+                .any(|ev| {
+                    matches!(
+                        ev,
+                        crate::evidence_ledger::EvidenceEvent::Signal {
+                            signal: crate::evidence_ledger::ControlSignal::EpistemicEscalationFailed,
+                            ..
+                        }
+                    )
+                })
         {
             self.log(
                 "\x1b[1;36m>> [CORTEX TERMINAL] No hypothesis survived, but accumulated physical evidence already satisfies the contract. Node complete.\x1b[0m"

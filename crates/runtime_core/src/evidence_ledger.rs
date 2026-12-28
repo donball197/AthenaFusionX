@@ -1709,7 +1709,9 @@ mod tests {
 
     #[test]
     fn migrated_files_contain_no_consumer_marker_literals() {
-        let migrated_clean: [&str; 31] = [
+        let migrated_clean: [&str; 33] = [
+            "src/cortical_loop/ignite.rs",
+            "src/orchestrator_v2/verifier.rs",
             "src/cortical_loop.rs",
             "src/task_manager.rs",
             "src/cortical_loop/phase_transition.rs",

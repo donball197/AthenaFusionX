@@ -251,17 +251,25 @@ impl Verifier {
     }
 
     fn cmd_ok_criterion_satisfied(evidence: &str) -> bool {
-        let own = evidence
-            .rfind("[DAG LINEAGE COMPLETE sha256:")
-            .and_then(|i| evidence[i..].find('\n').map(|j| &evidence[i + j + 1..]))
-            .unwrap_or(evidence);
-        let reject_after_ok =
-            match (own.rfind("[HALT_REJECTED"), own.rfind(crate::evidence_markers::tag::CMD_OK)) {
-                (Some(r), Some(o)) if r > o => true,
-                (Some(_), None) => true,
-                _ => false,
-            };
-        !reject_after_ok && crate::evidence_paths::cmd_ok_binds_command(own)
+        let ledger = crate::evidence_ledger::EvidenceLedger::from_evidence_scoped(
+            evidence,
+            crate::evidence_ledger::ParseScope::OwnOnly,
+        );
+        let last_cmd = ledger
+            .events()
+            .iter()
+            .rposition(|ev| matches!(ev, crate::evidence_ledger::EvidenceEvent::CmdOk { .. }));
+        let last_reject = ledger.events().iter().rposition(|ev| {
+            matches!(
+                ev,
+                crate::evidence_ledger::EvidenceEvent::HaltRejected { kind, .. }
+                    if *kind != crate::evidence_ledger::HaltRejectKind::AutoReject
+            )
+        });
+        let reject_after_ok = matches!((last_reject, last_cmd), (Some(r), Some(o)) if r > o)
+            || (last_reject.is_some() && last_cmd.is_none());
+        let own = crate::evidence_markers::own_evidence(evidence);
+        !reject_after_ok && crate::evidence_paths::cmd_ok_binds_command(&own)
     }
 
     fn patch_function_criterion_satisfied(evidence: &str, func: &str) -> bool {
