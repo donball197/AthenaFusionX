@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 const CHUNK_MARKER: &str = crate::evidence_markers::tag::READ_CHUNK_OK;
 const READ_OK_MARKER: &str = crate::evidence_markers::tag::READ_OK;
-const TRUNCATION_MARKER: &str = "[CONTENT TRUNCATED TO SAVE TOKENS.";
+const TRUNCATION_MARKER: &str = crate::evidence_markers::tag::CONTENT_TRUNCATED_SAVE_TOKENS;
 
 #[derive(Debug, Default, Clone)]
 pub struct CoverageLedger {
@@ -37,9 +37,10 @@ impl CoverageLedger {
                 if let Some(p) = chunk_line_path(line) {
                     target_path = Some(p);
                 }
-            } else if line.starts_with("[READ_OK] ") {
-                let p = line.trim_start_matches("[READ_OK] ").trim();
-                target_path = Some(p.to_string());
+            } else if let Some(rest) =
+                line.strip_prefix(READ_OK_MARKER).and_then(|r| r.strip_prefix(' '))
+            {
+                target_path = Some(rest.trim().to_string());
             }
         }
 
@@ -55,8 +56,10 @@ impl CoverageLedger {
         for line in &lines {
             let raw = if line.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK) {
                 chunk_line_path(line)
-            } else if line.starts_with("[READ_OK] ") {
-                Some(line.trim_start_matches("[READ_OK] ").trim().to_string())
+            } else if let Some(rest) =
+                line.strip_prefix(READ_OK_MARKER).and_then(|r| r.strip_prefix(' '))
+            {
+                Some(rest.trim().to_string())
             } else {
                 None
             };
@@ -94,8 +97,11 @@ impl CoverageLedger {
                     }
                 }
                 i += 1;
-            } else if lines[i].starts_with("[READ_OK] ") {
-                let p = lines[i].trim_start_matches("[READ_OK] ").trim();
+            } else if let Some(p) = lines[i]
+                .strip_prefix(READ_OK_MARKER)
+                .and_then(|r| r.strip_prefix(' '))
+                .map(str::trim)
+            {
                 let mut j = i + 1;
                 while j < lines.len()
                     && !lines[j].starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
@@ -191,14 +197,14 @@ fn is_read_block_terminator(line: &str) -> bool {
         crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK,
         crate::evidence_markers::tag::DIFF_PATCH_OK,
         crate::evidence_markers::tag::REPLACE_LINES_OK,
-        "[ACTION FAILED]",
+        crate::evidence_markers::tag::ACTION_FAILED,
         crate::evidence_markers::tag::HALT,
-        "[HALT_REJECTED",
-        "[DAG LINEAGE",
-        "[PROPOSITION]",
+        crate::evidence_markers::tag::HALT_REJECTED_PREFIX,
+        crate::evidence_markers::tag::DAG_LINEAGE_PREFIX,
+        crate::evidence_markers::tag::PROPOSITION,
         crate::evidence_markers::tag::CRITIC_VETO,
-        "[AUTO_VERIFY_READ]",
-        "[NODE PHASE]",
+        crate::evidence_markers::tag::AUTO_VERIFY_READ,
+        crate::evidence_markers::tag::NODE_PHASE,
     ];
     let t = line.trim_start();
     RECORD_PREFIXES.iter().any(|p| t.starts_with(p))

@@ -177,7 +177,7 @@ pub fn cmd_hash(raw: &str) -> String {
 
 /// Call at MotorCortex emit time, right where [CMD_OK] is written.
 pub fn cmd_hash_marker(raw: &str) -> String {
-    format!("[CMD_HASH] {}", cmd_hash(raw))
+    format!("{} {}", crate::evidence_markers::tag::CMD_HASH, cmd_hash(raw))
 }
 
 /// True when the evidence contains [CMD_HASH] <want> or a legacy
@@ -219,7 +219,7 @@ pub fn command_condition_met(cmd: &str, evidence: &str) -> bool {
     // output before returning true again, so the strategist's pending command
     // actually runs instead of being pre-empted by an identical auto-halt.
     let rejected_after_last_ok = match (
-        evidence.rfind("[HALT_REJECTED]"),
+        evidence.rfind(crate::evidence_markers::tag::HALT_REJECTED),
         evidence.rfind(crate::evidence_markers::tag::CMD_OK),
     ) {
         (Some(r), Some(o)) => r > o,
@@ -328,7 +328,10 @@ fn command_segment_met(want_cmd: &str, evidence: &str) -> bool {
     for line in evidence.lines() {
         let trimmed = line.trim_start();
 
-        if let Some(rest) = trimmed.strip_prefix("[CMD_OK] Command: ") {
+        if let Some(rest) = trimmed
+            .strip_prefix(crate::evidence_markers::tag::CMD_OK)
+            .and_then(|r| r.strip_prefix(" Command: "))
+        {
             // A new command record supersedes any incomplete record.
             capture = Some(rest.to_string());
             continue;
@@ -374,7 +377,12 @@ fn segment_match_line(line: &str, want_norm: &str) -> bool {
 }
 
 fn hash_marker_present(want: &str, evidence: &str) -> bool {
-    evidence.lines().any(|l| l.trim().strip_prefix("[CMD_HASH] ").is_some_and(|h| h.trim() == want))
+    evidence.lines().any(|l| {
+        l.trim()
+            .strip_prefix(crate::evidence_markers::tag::CMD_HASH)
+            .and_then(|r| r.strip_prefix(' '))
+            .is_some_and(|h| h.trim() == want)
+    })
 }
 
 /// Legacy path: `[CMD_OK] Command: <cmd...>` may span multiple lines (as with
@@ -384,7 +392,10 @@ fn cmd_ok_block_matches(want: &str, evidence: &str) -> bool {
     let mut capture: Option<String> = None;
     for line in evidence.lines() {
         let trimmed = line.trim_start();
-        if let Some(rest) = trimmed.strip_prefix("[CMD_OK] Command: ") {
+        if let Some(rest) = trimmed
+            .strip_prefix(crate::evidence_markers::tag::CMD_OK)
+            .and_then(|r| r.strip_prefix(" Command: "))
+        {
             capture = Some(rest.to_string());
             continue;
         }

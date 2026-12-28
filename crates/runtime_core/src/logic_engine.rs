@@ -29,7 +29,10 @@ impl LogicEngine {
         let mut read_counts: HashMap<String, usize> = HashMap::new();
 
         for obs in observations {
-            if let Some(after) = obs.strip_prefix("[READ_OK] ") {
+            if let Some(after) = obs
+                .strip_prefix(crate::evidence_markers::tag::READ_OK)
+                .and_then(|r| r.strip_prefix(' '))
+            {
                 let path = after.split_whitespace().next().unwrap_or("").to_string();
                 if !path.is_empty() {
                     *read_counts.entry(path).or_insert(0) += 1;
@@ -60,7 +63,7 @@ impl LogicEngine {
         let mut cmd_repeat_count = 0;
 
         for obs in observations {
-            if let Some(start) = obs.find("[CMD:") {
+            if let Some(start) = obs.find(crate::evidence_markers::tag::LEGACY_CMD_PREFIX) {
                 let sig: String = obs[start..]
                     .lines()
                     .filter(|line| !line.contains("Finished") && !line.contains("Blocking waiting"))

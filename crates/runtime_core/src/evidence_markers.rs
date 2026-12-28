@@ -1372,6 +1372,7 @@ pub mod tag {
     pub const CONFORMANCE_PROGRESS: &str = "[CONFORMANCE_PROGRESS]";
     pub const CONFORMANCE_PROGRESS_STEP: &str = "[CONFORMANCE_PROGRESS_STEP]";
     pub const CONTENT_TRUNCATED_PREFIX: &str = "[CONTENT TRUNCATED";
+    pub const CONTENT_TRUNCATED_SAVE_TOKENS: &str = "[CONTENT TRUNCATED TO SAVE TOKENS.";
     pub const CONTRACT_FIRST_FORCED: &str = "[CONTRACT_FIRST_FORCED]";
     pub const COVERAGE_PREFIX: &str = "[COVERAGE";
     pub const CRITIC_EMPTY: &str = "[CRITIC_EMPTY]";
@@ -1396,6 +1397,7 @@ pub mod tag {
     pub const HALT_REJECTED_SYMBOLS: &str = "[HALT_REJECTED_SYMBOLS]";
     pub const HALT_REJECTED_VERIFY_READ: &str = "[HALT_REJECTED_VERIFY_READ]";
     pub const INHERITED_EVIDENCE_BODY_PREFIX: &str = "[INHERITED_EVIDENCE_BODY_";
+    pub const LEGACY_CMD_PREFIX: &str = "[CMD:";
     pub const LOOP_VETO: &str = "[LOOP_VETO]";
     pub const MIRROR_DELEGATION_REQUESTED: &str = "[MIRROR_DELEGATION_REQUESTED]";
     pub const MUTATION_REVERTED: &str = "[MUTATION_REVERTED]";
@@ -1425,6 +1427,7 @@ pub mod tag {
     pub const SEARCH_CHECKED_OK: &str = "[SEARCH_CHECKED_OK]";
     pub const SEARCH_CODE_ERROR: &str = "[SEARCH_CODE_ERROR]";
     pub const SEARCH_CODE_OK: &str = "[SEARCH_CODE_OK]";
+    pub const SEARCH_MEMORY_EMPTY: &str = "[SEARCH_MEMORY_EMPTY]";
     pub const SEARCH_MEMORY_OK: &str = "[SEARCH_MEMORY_OK]";
     pub const SEARCH_OK: &str = "[SEARCH_OK]";
     pub const STRATEGY_VIOLATION: &str = "[STRATEGY_VIOLATION]";

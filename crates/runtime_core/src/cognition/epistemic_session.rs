@@ -21,7 +21,7 @@ fn read_line_summary(lines: &[&str]) -> String {
         .unwrap_or(1);
     let mut body: Vec<&str> = lines.get(start..).unwrap_or(&[]).to_vec();
     let total = body.iter().find_map(|l| {
-        if l.contains("[CONTENT TRUNCATED") {
+        if l.contains(crate::evidence_markers::tag::CONTENT_TRUNCATED_PREFIX) {
             l.split("TOTAL LINES:")
                 .nth(1)
                 .and_then(|r| r.trim_start().split(|c: char| !c.is_ascii_digit()).next())
@@ -30,7 +30,7 @@ fn read_line_summary(lines: &[&str]) -> String {
             None
         }
     });
-    body.retain(|l| !l.contains("[CONTENT TRUNCATED"));
+    body.retain(|l| !l.contains(crate::evidence_markers::tag::CONTENT_TRUNCATED_PREFIX));
     while body.last().is_some_and(|l| l.trim().is_empty()) {
         body.pop();
     }
@@ -136,7 +136,7 @@ fn distill_to_proposition(raw: &str) -> (String, Option<EpistemicTuple>) {
         return (prop, Some(tuple));
     }
 
-    if first.starts_with("[SEARCH_MEMORY_EMPTY]") {
+    if first.starts_with(crate::evidence_markers::tag::SEARCH_MEMORY_EMPTY) {
         let tuple = EpistemicTuple::new("MEMORY", "semantic_recall", "EMPTY", first, 1.0);
 
         let prop = format!("{}\n[PROPOSITION] No relevant prior memory was retrieved.", first);
@@ -153,7 +153,7 @@ fn distill_to_proposition(raw: &str) -> (String, Option<EpistemicTuple>) {
     }
 
     // 5. Distill [ACTION FAILED]
-    if first.starts_with("[ACTION FAILED]") {
+    if first.starts_with(crate::evidence_markers::tag::ACTION_FAILED) {
         let err = lines.get(1).unwrap_or(&first);
         let tuple = EpistemicTuple::new("OS", "action", "FAILED", err, 0.9);
         let prop = format!("{}\n[PROPOSITION] Action failed: {}", first, err);
@@ -393,7 +393,12 @@ impl EpistemicSession {
             return reason.to_string();
         }
 
-        format!("{}\n\n[PHYSICAL SESSION EVIDENCE]\n{}", reason, physical)
+        format!(
+            "{}\n\n{}\n{}",
+            reason,
+            crate::evidence_markers::tag::PHYSICAL_SESSION_EVIDENCE,
+            physical
+        )
     }
 
     pub fn collect_evidence(&self, h_id: Uuid) -> String {
@@ -416,13 +421,18 @@ impl EpistemicSession {
             (true, true) => "No evidence recorded.".to_string(),
 
             (true, false) => {
-                format!("[PHYSICAL SESSION EVIDENCE]\n{}", physical)
+                format!("{}\n{}", crate::evidence_markers::tag::PHYSICAL_SESSION_EVIDENCE, physical)
             }
 
             (false, true) => history,
 
             (false, false) => {
-                format!("{}\n[PHYSICAL SESSION EVIDENCE]\n{}", history.trim_end(), physical)
+                format!(
+                    "{}\n{}\n{}",
+                    history.trim_end(),
+                    crate::evidence_markers::tag::PHYSICAL_SESSION_EVIDENCE,
+                    physical
+                )
             }
         }
     }
