@@ -34,35 +34,36 @@ pub enum EvidenceClass {
 impl EvidenceClass {
     pub fn classify(blob: &str) -> Self {
         let t = blob.trim_start();
-        if t.contains("[MUTATION_REVERTED]") || t.contains("[COMPILE_FAIL]") {
-            if t.contains("[COMPILE_FAIL]") {
+        use crate::evidence_markers::tag;
+        if t.contains(tag::MUTATION_REVERTED) || t.contains(tag::COMPILE_FAIL) {
+            if t.contains(tag::COMPILE_FAIL) {
                 return EvidenceClass::CompileFail;
             }
             return EvidenceClass::MutationFailure;
         }
-        if t.starts_with(crate::evidence_markers::tag::COMPILE_OK) || t.contains("\n[COMPILE_OK]") {
+        if t.starts_with(tag::COMPILE_OK) || t.lines().skip(1).any(|l| l.starts_with(tag::COMPILE_OK)) {
             return EvidenceClass::CompileOk;
         }
-        if t.starts_with(crate::evidence_markers::tag::WRITE_OK)
-            || t.starts_with(crate::evidence_markers::tag::DIFF_PATCH_OK)
-            || t.starts_with(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
-            || t.starts_with(crate::evidence_markers::tag::REPLACE_LINES_OK)
+        if t.starts_with(tag::WRITE_OK)
+            || t.starts_with(tag::DIFF_PATCH_OK)
+            || t.starts_with(tag::PATCH_FUNCTION_OK)
+            || t.starts_with(tag::REPLACE_LINES_OK)
         {
             return EvidenceClass::MutationSuccess;
         }
-        if t.starts_with(crate::evidence_markers::tag::TEST_OK) {
+        if t.starts_with(tag::TEST_OK) {
             return EvidenceClass::TestSuccess;
         }
-        if t.starts_with("[TEST_FAILED]") {
+        if t.starts_with(tag::TEST_FAILED) {
             return EvidenceClass::TestFailure;
         }
-        if t.starts_with(crate::evidence_markers::tag::HALT) {
+        if t.starts_with(tag::HALT) {
             return EvidenceClass::Halt;
         }
-        if t.starts_with("[TIMEOUT]") {
+        if t.starts_with(tag::TIMEOUT) {
             return EvidenceClass::Timeout;
         }
-        if t.starts_with("[ACTION_GATE_BLOCKED]") || t.starts_with("[ACTION FAILED]") {
+        if t.starts_with(tag::ACTION_GATE_BLOCKED) || t.starts_with(tag::ACTION_FAILED) {
             return EvidenceClass::ActionBlocked;
         }
         // ⚡ OS FAILURE INTERCEPT: Catch non-zero exit codes and missing paths BEFORE ReconSuccess
@@ -73,13 +74,13 @@ impl EvidenceClass {
             return EvidenceClass::ActionBlocked;
         }
 
-        if t.starts_with(crate::evidence_markers::tag::READ_OK)
-            || t.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
-            || t.starts_with(crate::evidence_markers::tag::SEARCH_CODE_OK)
-            || t.starts_with(crate::evidence_markers::tag::CMD_OK)
-            || t.starts_with(crate::evidence_markers::tag::SEARCH_OK)
-            || t.starts_with(crate::evidence_markers::tag::SEARCH_MEMORY_OK)
-            || t.starts_with("[CACHE_HIT]")
+        if t.starts_with(tag::READ_OK)
+            || t.starts_with(tag::READ_CHUNK_OK)
+            || t.starts_with(tag::SEARCH_CODE_OK)
+            || t.starts_with(tag::CMD_OK)
+            || t.starts_with(tag::SEARCH_OK)
+            || t.starts_with(tag::SEARCH_MEMORY_OK)
+            || t.starts_with(tag::CACHE_HIT)
         {
             return EvidenceClass::ReconSuccess;
         }

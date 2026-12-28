@@ -1354,7 +1354,9 @@ pub mod tag {
     pub const AST_TARGET_STALLED_PREFIX: &str = "[AST_TARGET_STALLED]:";
     pub const ATOMIC_PATCH_OK: &str = "[ATOMIC_PATCH_OK]";
     pub const AUTO_HALT_REJECT: &str = "[AUTO_HALT_REJECT]";
+    pub const ACTION_GATE_BLOCKED: &str = "[ACTION_GATE_BLOCKED]";
     pub const AUTO_VERIFY_READ: &str = "[AUTO_VERIFY_READ]";
+    pub const CACHE_HIT: &str = "[CACHE_HIT]";
     pub const CMD_ERR: &str = "[CMD_ERR]";
     pub const CMD_HASH: &str = "[CMD_HASH]";
     pub const CMD_OK: &str = "[CMD_OK]";
@@ -1395,6 +1397,7 @@ pub mod tag {
     pub const INHERITED_EVIDENCE_BODY_PREFIX: &str = "[INHERITED_EVIDENCE_BODY_";
     pub const LOOP_VETO: &str = "[LOOP_VETO]";
     pub const MIRROR_DELEGATION_REQUESTED: &str = "[MIRROR_DELEGATION_REQUESTED]";
+    pub const MUTATION_REVERTED: &str = "[MUTATION_REVERTED]";
     pub const NODE_PHASE: &str = "[NODE PHASE]";
     pub const PARSE_FAULT: &str = "[PARSE_FAULT]";
     pub const PARSE_FAULT_ACTION: &str = "[PARSE_FAULT_ACTION]";
@@ -1425,7 +1428,9 @@ pub mod tag {
     pub const STRATEGY_VIOLATION: &str = "[STRATEGY_VIOLATION]";
     pub const STUCK_FORCED_REREAD: &str = "[STUCK_FORCED_REREAD]";
     pub const STUCK_HALT_INJECTED: &str = "[STUCK_HALT_INJECTED]";
+    pub const TEST_FAILED: &str = "[TEST_FAILED]";
     pub const TEST_OK: &str = "[TEST_OK]";
+    pub const TIMEOUT: &str = "[TIMEOUT]";
     pub const VERIFY_OK: &str = "[VERIFY_OK]";
     pub const VERIFY_READ_PENDING: &str = "[VERIFY_READ_PENDING]";
     pub const WRITE_ACCEPTED: &str = "[WRITE_ACCEPTED]";

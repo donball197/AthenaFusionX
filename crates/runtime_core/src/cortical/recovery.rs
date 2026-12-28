@@ -823,11 +823,27 @@ pub(crate) fn grounded_patch_target(evidence: &str) -> Option<(String, Option<St
 }
 
 pub(crate) fn patch_command_phase(evidence: &str, patch_done: bool) -> PatchCommandPhase {
-    let lines: Vec<&str> = evidence.lines().collect();
-    let last_patch = lines.iter().rposition(|l| {
-        matches!(marker_token(l), Some("PATCH_FUNCTION_OK" | "DIFF_PATCH_OK" | "REPLACE_LINES_OK"))
+    let events = crate::evidence_ledger::parse(evidence);
+    let last_patch = events.iter().rposition(|ev| {
+        matches!(
+            ev,
+            crate::evidence_ledger::EvidenceEvent::PatchOk {
+                kind: crate::evidence_ledger::PatchKind::PatchFunction
+                    | crate::evidence_ledger::PatchKind::DiffPatch
+                    | crate::evidence_ledger::PatchKind::ReplaceLines,
+                ..
+            }
+        )
     });
-    let last_fail = lines.iter().rposition(|l| l.trim_start().starts_with("[ACTION FAILED]"));
+    let last_fail = events.iter().rposition(|ev| {
+        matches!(
+            ev,
+            crate::evidence_ledger::EvidenceEvent::Signal {
+                signal: crate::evidence_ledger::ControlSignal::ActionFailed,
+                ..
+            }
+        )
+    });
     let failed_after_patch = match (last_patch, last_fail) {
         (Some(p), Some(f)) => f > p,
         _ => false,
@@ -897,11 +913,20 @@ impl crate::cortical_loop::CorticalLoop {
         {
             PatchCommandPhase::Reproduce => return,
             PatchCommandPhase::Patch { path, function } => {
-                let forced = session
-                    .local_evidence
-                    .lines()
-                    .filter(|l| l.starts_with("[PATCH_PHASE_FORCED]"))
-                    .count();
+                let forced =
+                    crate::evidence_ledger::EvidenceLedger::from_evidence(&session.local_evidence)
+                        .events()
+                        .iter()
+                        .filter(|ev| {
+                            matches!(
+                                ev,
+                                crate::evidence_ledger::EvidenceEvent::Signal {
+                                    signal: crate::evidence_ledger::ControlSignal::PatchPhaseForced,
+                                    ..
+                                }
+                            )
+                        })
+                        .count();
                 if forced >= 4 {
                     return;
                 }
