@@ -900,7 +900,7 @@ pub(super) fn build_write_conformance_repair_guidance(
     };
     if any_existing_multiline && is_py_test {
         format!(
-            "The file already exists on disk (see [CONFORMANCE_FILE_SLICE]). Fix the failing test by editing the assertion AND any setup lines in the enclosing function. If a prior edit on the same range was vetoed as duplicate, widen the range or target the setup region. For ImportError: replace the entire import block with only symbols that exist in the module source. For shape errors: read the module source for expected input dimensions. For assertion off-by-one: trace the exact index computation. Do NOT rewrite with `write_file` unless all surgical approaches failed.{}",
+            "The file already exists on disk (see [CONFORMANCE_FILE_SLICE]). Fix the failing test in the setup lines of the enclosing function. Never change a mission-specified assertion to match observed output; only correct assertions the mission does not specify. If a prior edit on the same range was vetoed as duplicate, widen the range or target the setup region. For ImportError: replace the entire import block with only symbols that exist in the module source. For shape errors: read the module source for expected input dimensions. For assertion off-by-one: trace the exact index computation. Do NOT rewrite with `write_file` unless all surgical approaches failed.{}",
             ref_rule
         )
     } else if any_existing_multiline {
