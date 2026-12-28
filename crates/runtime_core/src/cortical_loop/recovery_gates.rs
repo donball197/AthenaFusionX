@@ -2006,9 +2006,10 @@ mod ledger_differential_tests {
             || veto_line.contains("halt reasoning")
             || veto_line.contains("proposal is a halt")
             || veto_line.contains("halt blocked by verification barrier");
-        let rejects_artifact_or_requests_edit = veto_line.contains("write_file")
+        let non_halt_action = veto_line.contains("write_file")
             || veto_line.contains("diff_patch")
-            || veto_line.contains("replace_lines")
+            || veto_line.contains("replace_lines");
+        let rejects_artifact_or_requests_edit = (!targets_halt && non_halt_action)
             || veto_line.contains("missing section")
             || veto_line.contains("incomplete report")
             || veto_line.contains("content consistency gate")

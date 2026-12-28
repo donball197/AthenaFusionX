@@ -16,10 +16,10 @@ pub fn classify_archetype(c: &SubgoalContract) -> MissionArchetype {
         && c.required_artifact_paths
             .iter()
             .all(|a| crate::cortical::halt_claims::is_report_artifact(&a.path));
-    if c.read_only || (!c.is_mutation_task && c.required_artifact_paths.is_empty()) {
-        MissionArchetype::AuditOnly
-    } else if all_reports {
+    if all_reports {
         MissionArchetype::AuditToReportFile
+    } else if c.read_only || (!c.is_mutation_task && c.required_artifact_paths.is_empty()) {
+        MissionArchetype::AuditOnly
     } else if c.is_mutation_task && c.required_artifact_paths.is_empty() {
         MissionArchetype::PatchAndVerify
     } else {
@@ -376,6 +376,23 @@ mod tests {
             "[READ_OK] crates/runtime_core/src/lib.rs\npub mod x;\n",
             "[WRITE_OK] report.md\n",
         ));
+        let g = TerminalGate::evaluate(&s, 1.0);
+        assert_eq!(g.archetype, MissionArchetype::AuditToReportFile);
+        assert!(g.contract_satisfied);
+        assert!(g.should_bypass_halt_critic(&s).is_some());
+    }
+
+    #[test]
+    fn archetype_replay_readonly_audit_to_report_file() {
+        let mut s = EpistemicSession::new("Audit runtime_core and write mission_01_completion_audit.md");
+        s.contract.read_only = true;
+        s.contract.required_artifact_paths =
+            vec![ArtifactSpec { path: "mission_01_completion_audit.md".into(), reason: "audit report".into() }];
+        s.contract.conditions = vec![
+            CompletionCondition::ReadPathAcquired { path: "crates/runtime_core/src/lib.rs".into() },
+            CompletionCondition::WritePathAcquired { path: "mission_01_completion_audit.md".into() },
+        ];
+        s.local_evidence.push_str("[READ_OK] crates/runtime_core/src/lib.rs\npub mod x;\n[WRITE_OK] mission_01_completion_audit.md\n");
         let g = TerminalGate::evaluate(&s, 1.0);
         assert_eq!(g.archetype, MissionArchetype::AuditToReportFile);
         assert!(g.contract_satisfied);

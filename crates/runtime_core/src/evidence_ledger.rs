@@ -1334,19 +1334,13 @@ fn parse_critic_veto(rest: &str) -> EvidenceEvent {
         || lower.contains("halt reasoning")
         || lower.contains("proposal is a halt")
         || lower.contains("halt blocked by verification barrier");
-    let rejects_artifact_or_requests_edit = lower.contains("write_file")
-        || lower.contains("diff_patch")
-        || lower.contains("replace_lines")
-        || lower.contains("missing section")
+    let always_overrides_halt = lower.contains("missing section")
         || lower.contains("incomplete report")
         || lower.contains("content consistency gate")
         || lower.contains("path grounding check")
         || lower.contains("semantic report support")
         || lower.contains("execute_command")
         || lower.contains("run_tests")
-        || lower.contains("read_file")
-        || lower.contains("search_code")
-        || lower.contains("patch_function")
         || lower.contains("test binary")
         || lower.contains("compiled binary")
         || lower.contains("run the test")
@@ -1358,6 +1352,14 @@ fn parse_critic_veto(rest: &str) -> EvidenceEvent {
         || lower.contains("not been executed")
         || lower.contains("never executed")
         || lower.contains("rustc");
+    let non_halt_action_keywords = lower.contains("write_file")
+        || lower.contains("diff_patch")
+        || lower.contains("replace_lines")
+        || lower.contains("patch_function")
+        || lower.contains("read_file")
+        || lower.contains("search_code");
+    let rejects_artifact_or_requests_edit =
+        always_overrides_halt || (!targets_halt && non_halt_action_keywords);
     let demands_halt = lower.contains("anti-redundant-read")
         || lower.contains("proceed directly to halt")
         || lower.contains("next action is halt")
@@ -1705,6 +1707,14 @@ mod tests {
                 "deadlock counters mismatch on:\n{ev}"
             );
         }
+    }
+
+    #[test]
+    fn turn40_halt_veto_with_write_file_mention_stays_halt_reasoning_only() {
+        let ev = "[WRITE_OK] mission_01_completion_audit.md\n[CRITIC_VETO] HALT blocked by verification barrier: The [WRITE_OK] and [WRITE_ACCEPTED] markers appear only after the write_file action, which precedes the halt.\n";
+        let f = EvidenceLedger::from_evidence(ev).facts(None);
+        assert!(f.last_critic_veto_halt_only);
+        assert!(!f.rejected_after_last_write);
     }
 
     #[test]

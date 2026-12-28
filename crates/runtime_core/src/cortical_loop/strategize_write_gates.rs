@@ -28,17 +28,17 @@ fn prior_write_reject_count(local_evidence: &str, path: &str, include_conformanc
     // Strip read-file bodies so literal marker mentions inside read source cannot poison the count.
     let stripped = strip_read_bodies_for_markers(local_evidence);
     let since = stripped
-        .rfind(&format!("[WRITE_OK] {}", path))
+        .rfind(&format!("{} {}", crate::evidence_markers::tag::WRITE_OK, path))
         .or_else(|| stripped.rfind(crate::evidence_markers::tag::WRITE_OK))
         .map(|i| i + 1)
         .unwrap_or(0);
-    let trunc = stripped[since..].matches("[WRITE_TRUNCATION]").count();
+    let trunc = stripped[since..].matches(crate::evidence_markers::tag::WRITE_TRUNCATION).count();
     if !include_conformance {
         return trunc;
     }
     trunc
         + stripped[since..].matches(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED).count()
-        + stripped[since..].matches("[PRIOR_CONFORMANCE_FAILED]").count()
+        + stripped[since..].matches(crate::evidence_markers::tag::PRIOR_CONFORMANCE_FAILED).count()
 }
 
 fn is_plain_cmd_output_txt(
