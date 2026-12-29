@@ -478,8 +478,14 @@ pub(super) fn halt_rejected_since_last_write(evidence: &str) -> bool {
     let mut read_ok_lines: Vec<(usize, String)> = Vec::new();
     for (i, l) in cleaned.lines().enumerate() {
         let t = l.trim_start();
-        if t.starts_with(crate::evidence_markers::tag::HALT_REJECTED_PREFIX)
-            || t.starts_with(crate::evidence_markers::tag::CRITIC_VETO)
+        let lower = t.to_ascii_lowercase();
+        let halt_text_only_mismatch = t.starts_with(crate::evidence_markers::tag::HALT_REJECTED_SUMMARY_MISMATCH)
+            && (lower.contains("rewrite the halt text")
+                || lower.contains("do not modify files")
+                || lower.contains("do not modify or rewrite files"));
+        if !halt_text_only_mismatch
+            && (t.starts_with(crate::evidence_markers::tag::HALT_REJECTED_PREFIX)
+                || t.starts_with(crate::evidence_markers::tag::CRITIC_VETO))
         {
             last_reject = Some(i);
         } else if crate::evidence_markers::starts_with_any(
@@ -1976,6 +1982,13 @@ mod summary_mismatch_tests {
         assert!(artifact_rewrite_available(ev, "r.md"));
         let ev2 = format!("{ev}[WRITE_OK] r.md\n");
         assert!(!artifact_vetoed_after_last_write(&ev2));
+    }
+
+    #[test]
+    fn halt_text_only_summary_mismatch_preserves_artifact_and_allows_halt() {
+        let ev = "[WRITE_OK] b4.md\n[READ_OK] b4.md\n[HALT_REJECTED_SUMMARY_MISMATCH] HALT text mismatch: quoted signature foo not found. Rewrite the HALT text only to match READ_OK evidence. Do not modify or rewrite files.\n";
+        assert!(!artifact_vetoed_after_last_write(ev));
+        assert!(!halt_rejected_since_last_write(ev));
     }
 }
 

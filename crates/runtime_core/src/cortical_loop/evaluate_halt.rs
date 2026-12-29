@@ -560,12 +560,8 @@ impl CorticalLoop {
 
         let verification_evidence =
             build_halt_verification_evidence(session, executed_action, evidence);
-        let (det_artifacts_verified, mut det_defects) =
+        let (det_artifacts_verified, det_defects) =
             verify_halt_deterministic_artifacts(session, executed_action);
-        det_defects.extend(crate::cortical::halt_claims::quoted_signature_conflicts(
-            executed_action,
-            &session.local_evidence,
-        ));
         let det_checks_passed = deterministic_checks_pass(
             !session.contract.required_artifact_paths.is_empty(),
             det_artifacts_verified,
@@ -675,11 +671,20 @@ impl CorticalLoop {
         if !pc.is_empty() {
             let msg = pc.join(" | ");
             self.log(format!(">> [CORTEX] Pass-count gate rejected HALT: {msg}"));
-            session.local_evidence.push_str(&format!(
+            let marker = format!(
                 "\n[HALT_REJECTED_SUMMARY_MISMATCH] {msg}. Rewrite the HALT text to match the command output. Do not modify files or add tests.\n"
+            );
+            return Some(reject_halt_to_strategize(
+                session,
+                h_content,
+                "halt_rejected:pass_count_mismatch",
+                evidence,
+                &marker,
+                belief,
+                eval_after,
+                eval_modifier,
+                false,
             ));
-            session.forget_last_halt();
-            return Some(CortexState::Strategize);
         }
 
         if !det_defects.is_empty() {
@@ -688,21 +693,49 @@ impl CorticalLoop {
                 "\x1b[1;33m>> [CORTEX] Deterministic artifact verifier rejected HALT: {}\x1b[0m",
                 msg
             ));
-            session.local_evidence.push_str(&format!(
+            let marker = format!(
                 "\n[HALT_REJECTED_SUMMARY_MISMATCH] Deterministic artifact verifier failed: {}. Fix the artifact(s) and retry.\n",
                 msg
-            ));
-            session.forget_last_halt();
-            append_eval_journal(
-                session.best_hypothesis_id,
+            );
+            return Some(reject_halt_to_strategize(
+                session,
                 h_content,
-                "halt_rejected:deterministic_artifact_verifier".into(),
+                "halt_rejected:deterministic_artifact_verifier",
                 evidence,
+                &marker,
                 belief,
                 eval_after,
                 eval_modifier,
+                true,
+            ));
+        }
+
+        let mut qs = crate::cortical::halt_claims::quoted_signature_conflicts(
+            executed_action,
+            &session.local_evidence,
+        );
+        qs.dedup();
+        if !qs.is_empty() {
+            let msg = qs.join(" | ");
+            self.log(format!(
+                "\x1b[1;33m>> [CORTEX] HALT summary mismatch rejected (artifacts intact): {}\x1b[0m",
+                msg
+            ));
+            let marker = format!(
+                "\n[HALT_REJECTED_SUMMARY_MISMATCH] HALT text mismatch: {}. Rewrite the HALT text only to match READ_OK evidence. Do not modify or rewrite files.\n",
+                msg
             );
-            return Some(CortexState::Strategize);
+            return Some(reject_halt_to_strategize(
+                session,
+                h_content,
+                "halt_rejected:halt_summary_mismatch",
+                evidence,
+                &marker,
+                belief,
+                eval_after,
+                eval_modifier,
+                false,
+            ));
         }
         None
     }

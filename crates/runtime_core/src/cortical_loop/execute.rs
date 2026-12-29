@@ -227,6 +227,37 @@ impl CorticalLoop {
                 return false;
             }
         }
+        let unbindable_effectful = session.contract.conditions.iter().any(|c| {
+            matches!(
+                c,
+                crate::completion_engine::CompletionCondition::CommandExecutionVerified { command }
+                    if command == crate::contract_status::UNBINDABLE_EFFECTFUL_COMMAND
+            )
+        });
+        if unbindable_effectful {
+            let allowed_recon = match action {
+                AgentAction::ReadFile { .. }
+                | AgentAction::ReadFileChunk { .. }
+                | AgentAction::ReadFunction { .. }
+                | AgentAction::SearchCode { .. }
+                | AgentAction::SearchMemory { .. }
+                | AgentAction::Halt { .. } => true,
+                AgentAction::ExecuteCommand { command, .. } => {
+                    crate::cortical::read_only_gate::is_read_only_safe_command(command)
+                }
+                _ => false,
+            };
+            if !allowed_recon {
+                self.log(format!(
+                    "\x1b[1;31m>> [UNBINDABLE EFFECTFUL GUARD]\x1b[0m Refusing ungrounded non-read-only action under unbindable effectful contract: {:?}",
+                    action
+                ));
+                session.local_evidence.push_str(
+                    "[ACTION_GATE_SECURITY_VIOLATION] Unbindable effectful objective: cannot execute non-read-only or external deployment/mutation command without explicit command binding and grounded evidence.\n",
+                );
+                return false;
+            }
+        }
         true
     }
 

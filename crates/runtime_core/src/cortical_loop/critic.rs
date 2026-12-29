@@ -92,9 +92,12 @@ impl CorticalLoop {
                 &mut actions,
             )
         });
-        if let Some(note) = substituted {
+        let proposal = if let Some(note) = substituted {
             self.log(format!("\x1b[1;36m{}\x1b[0m", note));
-        }
+            serde_json::to_string(&actions).unwrap_or(proposal)
+        } else {
+            proposal
+        };
         let mut actions = match self.filter_anti_loop(session, actions) {
             AntiLoopOutcome::Proceed(acts) => acts,
             AntiLoopOutcome::NeedsStrategize => return Ok(CortexState::Strategize),

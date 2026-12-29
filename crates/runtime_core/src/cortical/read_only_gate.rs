@@ -185,108 +185,66 @@ fn cargo_is_safe(args: &[String]) -> bool {
 }
 
 fn curl_is_safe(args: &[String]) -> bool {
-    let mut has_http_url = false;
+    let mut has_url = false;
     let mut i = 0;
     while i < args.len() {
-        let a = args[i].as_str();
-        if a.contains("://") {
-            if a.starts_with("http://") || a.starts_with("https://") {
-                has_http_url = true;
-            } else {
+        let arg = args[i].as_str();
+        if arg.starts_with("http://") || arg.starts_with("https://") {
+            if has_url || arg.contains('@') {
                 return false;
             }
+            has_url = true;
             i += 1;
             continue;
         }
-        if a.starts_with('@') {
+        if arg.contains("://") || arg.starts_with('@') {
             return false;
         }
-        if a == "-X" || a == "--request" {
+        if arg == "-X" || arg == "--request" {
             let Some(method) = args.get(i + 1) else { return false };
-            let m = method.to_ascii_uppercase();
-            if m != "GET" && m != "HEAD" {
+            if !matches!(method.to_ascii_uppercase().as_str(), "GET" | "HEAD") {
                 return false;
             }
             i += 2;
             continue;
         }
-        if let Some(m) = a.strip_prefix("--request=").or_else(|| a.strip_prefix("-X")) {
-            let m = m.to_ascii_uppercase();
-            if m != "GET" && m != "HEAD" {
+        if let Some(method) = arg.strip_prefix("--request=").or_else(|| arg.strip_prefix("-X")) {
+            if !matches!(method.to_ascii_uppercase().as_str(), "GET" | "HEAD") {
                 return false;
             }
             i += 1;
             continue;
         }
-        if matches!(
-            a,
-            "-H" | "--header"
-                | "-m"
-                | "--max-time"
-                | "--connect-timeout"
-                | "-w"
-                | "--write-out"
-                | "-A"
-                | "--user-agent"
-                | "-e"
-                | "--referer"
-        ) {
+        if matches!(arg, "-m" | "--max-time" | "--connect-timeout" | "-w" | "--write-out" | "-A" | "--user-agent" | "-e" | "--referer") {
             let Some(val) = args.get(i + 1) else { return false };
-            if val.starts_with('@') {
+            if val.is_empty() || val.starts_with('@') || val.starts_with('-') {
                 return false;
             }
             i += 2;
             continue;
         }
-        if a.starts_with("--header=")
-            || a.starts_with("--max-time=")
-            || a.starts_with("--connect-timeout=")
-            || a.starts_with("--write-out=")
-            || a.starts_with("--user-agent=")
-            || a.starts_with("--referer=")
+        if ["--max-time=", "--connect-timeout=", "--write-out=", "--user-agent=", "--referer="]
+            .iter()
+            .any(|p| arg.strip_prefix(p).is_some_and(|v| !v.is_empty() && !v.starts_with('@')))
         {
             i += 1;
             continue;
         }
-        let mut_long = [
-            "--data",
-            "--json",
-            "--form",
-            "--upload-file",
-            "--output",
-            "--remote-name",
-            "--dump-header",
-            "--cookie-jar",
-            "--cookie",
-            "--config",
-            "--trace",
-            "--stderr",
-            "--libcurl",
-            "--next",
-            "--url-query",
-        ];
-        if mut_long.iter().any(|p| {
-            a == *p || a.starts_with(&format!("{}=", p)) || a.starts_with(&format!("{}-", p))
-        }) {
+        if let Some(flags) = arg.strip_prefix('-') {
+            if !flags.is_empty() && !flags.starts_with('-') && flags.chars().all(|c| matches!(c, 'f' | 's' | 'S' | 'I')) {
+                i += 1;
+                continue;
+            }
             return false;
         }
-        if a.starts_with('-') && !a.starts_with("--") {
-            let flags = &a[1..];
-            if flags
-                .chars()
-                .any(|ch| matches!(ch, 'd' | 'F' | 'T' | 'o' | 'O' | 'D' | 'c' | 'b' | 'K' | 'X'))
-            {
-                return false;
-            }
+        if !has_url && (arg.starts_with("localhost:") || arg.starts_with("127.0.0.1:")) && !arg.contains('@') {
+            has_url = true;
             i += 1;
             continue;
         }
-        if !a.starts_with('-') && (a.starts_with("localhost:") || a.starts_with("127.0.0.1:")) {
-            has_http_url = true;
-        }
-        i += 1;
+        return false;
     }
-    has_http_url
+    has_url
 }
 
 fn push_unquoted_segment_char(
@@ -877,6 +835,41 @@ mod sysinspect_tests {
         assert!(safe("curl -f http://localhost:8080/health"));
         assert!(safe("curl -fsS http://127.0.0.1:8081/health"));
         assert!(safe("curl -X GET -I https://example.com/health"));
+    }
+
+    #[test]
+    fn curl_unknown_options_and_allowlist_probes() {
+        for bad in [
+            "curl --unknown-option https://example.com/health",
+            "curl --url https://example.com/health",
+            "curl -L https://example.com/health",
+            "curl --next https://example.com/health",
+            "curl -K /tmp/curlrc https://example.com/health",
+            "curl -H @/tmp/headers https://example.com/health",
+            "curl -X DELETE https://example.com/health",
+            "curl --request=PUT https://example.com/health",
+            "curl -T file.txt https://example.com/health",
+            "curl --output /tmp/out https://example.com/health",
+            "curl --write-out @/tmp/format https://example.com/health",
+            "curl file:///etc/passwd",
+            "curl https://user:password@example.com/health",
+            "curl -A https://example.com/health",
+            "curl -w '%output{/tmp/x}hi' https://example.com/health",
+            "curl --write-out=%output{/tmp/x} https://example.com/health",
+        ] {
+            assert!(!safe(bad), "curl must reject {bad:?}");
+        }
+        for good in [
+            "curl -f http://localhost:8080/health",
+            "curl -fsS http://127.0.0.1:8081/health",
+            "curl -X GET -I https://example.com/health",
+            "curl --request=HEAD https://example.com/health",
+            "curl --max-time 5 https://example.com/health",
+            "curl --connect-timeout=2 https://example.com/health",
+            "curl -w '%{http_code}' https://example.com/health",
+        ] {
+            assert!(safe(good), "curl should allow {good:?}");
+        }
     }
 
     #[test]

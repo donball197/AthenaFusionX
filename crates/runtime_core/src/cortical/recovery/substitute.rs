@@ -27,7 +27,11 @@ pub(crate) fn substitute_forced_read(
         return (actions, None);
     };
     let expected = expected.trim();
-    if expected.is_empty() || crate::evidence_paths::paths_equivalent(expected, &proposed) {
+    if expected.is_empty()
+        || crate::evidence_paths::paths_equivalent(expected, &proposed)
+        || crate::evidence_paths::is_module_dir_in_evidence(evidence, expected)
+        || crate::evidence_paths::path_inside_module_dir(&proposed, expected)
+    {
         return (actions, None);
     }
     if crate::cortical::contract_advance::condition_is_met(

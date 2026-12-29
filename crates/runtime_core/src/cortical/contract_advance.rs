@@ -27,13 +27,14 @@ pub(crate) fn action_advances_unmet_contract_condition(
         .conditions
         .iter()
         .filter(|cond| !condition_is_met(cond, &session.local_evidence))
-        .any(|cond| condition_advances_action(cond, action, mission))
+        .any(|cond| condition_advances_action(cond, action, mission, &session.local_evidence))
 }
 
 fn condition_advances_action(
     cond: &crate::completion_engine::CompletionCondition,
     action: &AgentAction,
     mission: &str,
+    local_evidence: &str,
 ) -> bool {
     use crate::completion_engine::CompletionCondition as CC;
     match cond {
@@ -53,7 +54,11 @@ fn condition_advances_action(
         CC::ReadPathAcquired { path: target } => matches!(
             action,
             AgentAction::ReadFile { path, .. }
-            | AgentAction::ReadFileChunk { path, .. } if same_workspace_path(path, target)
+            | AgentAction::ReadFileChunk { path, .. }
+                if same_workspace_path(path, target)
+                    || (!local_evidence.is_empty()
+                        && crate::evidence_paths::is_module_dir_in_evidence(local_evidence, target)
+                        && crate::evidence_paths::path_inside_module_dir(path, target))
         ),
         CC::SearchMarkerAcquired => matches!(action, AgentAction::SearchCode { .. }),
         CC::SearchTermAcquired { term } => search_term_advances_action(action, term),

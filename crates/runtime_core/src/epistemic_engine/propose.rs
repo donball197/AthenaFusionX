@@ -166,7 +166,9 @@ fn trailing_veto_count(evidence_so_far: &str) -> usize {
         .lines()
         .filter(|l| {
             let t = l.trim_start();
-            t.starts_with(tag::STRATEGY_VIOLATION) || t.starts_with(tag::LOOP_VETO)
+            t.starts_with(tag::STRATEGY_VIOLATION)
+                || t.starts_with(tag::LOOP_VETO)
+                || t.starts_with(tag::HALT_REJECTED_PREFIX)
         })
         .count()
 }
@@ -449,5 +451,18 @@ impl EpistemicEngine {
 
         let models = select_action_models(strategy, trailing_v);
         Self::safe_api_call(client, api_key, &models, &payload).await
+    }
+}
+
+#[cfg(test)]
+mod trailing_veto_tests {
+    use super::trailing_veto_count;
+
+    #[test]
+    fn halt_rejected_counts_as_trailing_veto_until_next_ok() {
+        let ev = "[READ_OK] a.rs\n[HALT_REJECTED_SUMMARY_MISMATCH] first\n[HALT_REJECTED] second\n";
+        assert_eq!(trailing_veto_count(ev), 2);
+        let reset = format!("{ev}[WRITE_OK] out.md\n");
+        assert_eq!(trailing_veto_count(&reset), 0);
     }
 }

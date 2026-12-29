@@ -403,16 +403,21 @@ pub fn write_report_claim_conflicts(path: &str, content: &str, evidence: &str) -
 
     let defect_idents = if root.contains("NO_DEFECT") { Vec::new() } else { claim_ticked_idents(&root) };
     for ident in defect_idents {
-        for (name, body) in &tests {
-            let hit = name.contains(&ident) || body.contains(&format!("{}(", ident));
-            if hit && !content.contains(name.as_str()) {
-                let msg = format!(
-                    "root-cause symbol `{}` is exercised by existing test `{}` which the report does not cite",
-                    ident, name
-                );
-                if !out.contains(&msg) {
-                    out.push(msg);
-                }
+        let call = format!("{}(", ident);
+        let hits: Vec<_> = tests
+            .iter()
+            .filter(|(name, body)| name.contains(&ident) || body.contains(&call))
+            .collect();
+        if hits.iter().any(|(name, _)| content.contains(name.as_str())) {
+            continue;
+        }
+        if let Some((name, _)) = hits.first() {
+            let msg = format!(
+                "root-cause symbol `{}` is exercised by existing test `{}` which the report does not cite",
+                ident, name
+            );
+            if !out.contains(&msg) {
+                out.push(msg);
             }
         }
     }

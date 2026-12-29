@@ -133,6 +133,24 @@ pub(in crate::cortical_loop) fn build_rejection_observation(
     reason: &str,
     size_hint: &str,
 ) -> String {
+    if reason.contains("citation `") {
+        return format!(
+            "[WRITE_TRUNCATION] write_file `{}` rejected for a bad citation, not truncation{}.\n\
+             Correct that line number (use the nearest line named above), then re-emit the entire file in one call.\n",
+            path, reason
+        );
+    }
+    if size_hint.is_empty()
+        && !reason.contains("unclosed")
+        && !reason.contains("mid-structure")
+        && !reason.contains("too short")
+    {
+        return format!(
+            "[WRITE_TRUNCATION] write_file `{}` rejected for deliverable contract requirements, not truncation{}.\n\
+             Satisfy the missing requirement(s) named above and re-emit the entire file in one call.\n",
+            path, reason
+        );
+    }
     format!(
         "[WRITE_TRUNCATION] write_file `{}` rejected: content is {} bytes{}.\n\
          {}\

@@ -96,7 +96,10 @@ pub fn check_forced_read(evidence: &str, action: &MotorAction) -> Result<()> {
             path: expected.to_string(),
         }],
     );
-    if satisfied || evidence.lines().filter(|l| l.trim() == last).count() >= 3 {
+    if satisfied
+        || crate::evidence_paths::is_module_dir_in_evidence(evidence, expected)
+        || evidence.lines().filter(|l| l.trim() == last).count() >= 3
+    {
         return Ok(());
     }
     if !forced_search_paths_match(path, expected) {

@@ -79,14 +79,23 @@ pub(crate) fn proposal_advances_contract(
     proposal.iter().any(|action| {
         contract.conditions.iter().any(|cond| {
             !crate::cortical::contract_advance::condition_is_met(cond, local_evidence)
-                && action_would_satisfy(action, cond)
+                && action_would_satisfy_with_evidence(action, cond, local_evidence)
         })
     })
 }
 
+#[cfg(test)]
 fn action_would_satisfy(
     action: &crate::agent_protocol::AgentAction,
     cond: &crate::completion_engine::CompletionCondition,
+) -> bool {
+    action_would_satisfy_with_evidence(action, cond, "")
+}
+
+fn action_would_satisfy_with_evidence(
+    action: &crate::agent_protocol::AgentAction,
+    cond: &crate::completion_engine::CompletionCondition,
+    local_evidence: &str,
 ) -> bool {
     use crate::agent_protocol::AgentAction as A;
     use crate::completion_engine::CompletionCondition as C;
@@ -111,6 +120,9 @@ fn action_would_satisfy(
         | (A::ReadFileChunk { path, .. }, C::ReadPathAcquired { path: want })
         | (A::ReadFunction { path, .. }, C::ReadPathAcquired { path: want }) => {
             crate::cortical::contract_advance::same_workspace_path(path, want)
+                || (!local_evidence.is_empty()
+                    && crate::evidence_paths::is_module_dir_in_evidence(local_evidence, want)
+                    && crate::evidence_paths::path_inside_module_dir(path, want))
         }
         (
             A::ReadFunction { path, function_name, .. },
@@ -607,5 +619,34 @@ mod noop_advance_tests {
         assert!(!advances("echo \"All tests passed.\"", "python -m pytest -q"));
         assert!(advances("python -m pytest -q", "python -m pytest -q"));
         assert!(advances("echo hi", "echo hi"));
+    }
+}
+
+#[cfg(test)]
+mod module_dir_advance_tests {
+    use super::proposal_advances_contract;
+    use crate::agent_protocol::AgentAction;
+    use crate::completion_engine::{CompletionCondition, SubgoalContract};
+
+    #[test]
+    fn proposal_advances_contract_accepts_module_dir_child_read() {
+        let contract = SubgoalContract {
+            node_id: "task_1".into(),
+            objective: "audit".into(),
+            conditions: vec![CompletionCondition::ReadPathAcquired {
+                path: "crates/runtime_core/src/epistemic_engine.rs".into(),
+            }],
+            read_only: true,
+            is_mutation_task: false,
+            required_artifact_paths: vec![],
+        };
+        let action = vec![AgentAction::ReadFile {
+            _thought_process: None,
+            path: "crates/runtime_core/src/epistemic_engine/mod.rs".into(),
+            reasoning: "read module root".into(),
+        }];
+        assert!(!proposal_advances_contract(&action, &contract, ""));
+        let ev = "[ACTION FAILED] path=crates/runtime_core/src/epistemic_engine.rs OS rejected action: PATH_IS_MODULE_DIR: crates/runtime_core/src/epistemic_engine.rs is a directory module.\n";
+        assert!(proposal_advances_contract(&action, &contract, ev));
     }
 }

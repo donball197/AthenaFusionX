@@ -342,7 +342,11 @@ impl CorticalLoop {
             }
             reasons.extend(contract_defects);
             let reason = format!(" ({})", reasons.join("; "));
-            let size_hint = crate::cortical_loop::write_gate::build_size_hint(content);
+            let size_hint = if incomplete || tiny {
+                crate::cortical_loop::write_gate::build_size_hint(content)
+            } else {
+                String::new()
+            };
             let obs = crate::cortical_loop::write_gate::build_rejection_observation(
                 path, content, &reason, &size_hint,
             );

@@ -88,6 +88,31 @@ pub fn is_confirmed_absence(failure_tail: &str) -> bool {
         || err.contains("path_not_found")
 }
 
+pub fn is_module_dir_in_evidence(evidence: &str, expected: &str) -> bool {
+    evidence.lines().any(|line| {
+        line.strip_prefix(crate::evidence_markers::tag::ACTION_FAILED)
+            .and_then(|r| r.strip_prefix(" path="))
+            .is_some_and(|rest| {
+                let pp = rest.split(" OS rejected action").next().unwrap_or("");
+                paths_equivalent(pp, expected) && rest.contains("PATH_IS_MODULE_DIR:")
+            })
+    })
+}
+
+pub fn path_inside_module_dir(candidate: &str, expected_rs: &str) -> bool {
+    let Some(stem) = expected_rs.trim().strip_suffix(".rs") else {
+        return false;
+    };
+    let mut cur = candidate.trim();
+    while let Some((parent, _)) = cur.rsplit_once('/') {
+        if paths_equivalent(parent, stem) {
+            return true;
+        }
+        cur = parent;
+    }
+    false
+}
+
 /// True for an actual uppercase evidence marker such as `[READ_OK]`,
 /// `[CMD_OK] Command: ..`, `[DAG NODE COMPLETE]`. Bracketed source-code
 /// content such as `[1, 2, 3]` returns false, so a bounded scan over command
@@ -238,7 +263,15 @@ pub fn read_path_satisfied(evidence: &str, expected: &str) -> bool {
                 .unwrap_or(false);
         }
         false
-    })
+    }) || (expected.trim().ends_with(".rs")
+        && is_module_dir_in_evidence(evidence, expected)
+        && evidence.lines().enumerate().any(|(idx, line)| {
+            !last_mut.is_some_and(|m| idx <= m)
+                && (!line.starts_with(char::is_whitespace))
+                    .then(|| crate::evidence_markers::parse_read_path(line))
+                    .flatten()
+                    .is_some_and(|p| path_inside_module_dir(p, expected))
+        }))
 }
 
 pub fn confirmed_absent_paths(evidence: &str) -> Vec<String> {
@@ -324,6 +357,10 @@ mod tests {
         assert!(read_path_satisfied(enoent, "vendor/new.rs"));
         let denied = "[ACTION FAILED] path=/tmp/x.py OS rejected action: PATH_TRAVERSAL_DENIED: outside workspace";
         assert!(!read_path_satisfied(denied, "/tmp/x.py"));
+        let mod_only = "[ACTION FAILED] path=crates/x/mod_a.rs OS rejected action: PATH_IS_MODULE_DIR: dir module";
+        assert!(!read_path_satisfied(mod_only, "crates/x/mod_a.rs"));
+        let mod_ok = format!("{mod_only}\n[READ_OK] crates/x/mod_a/sub.rs\n");
+        assert!(read_path_satisfied(&mod_ok, "crates/x/mod_a.rs"));
     }
 
     #[test]

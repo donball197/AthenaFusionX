@@ -8,6 +8,28 @@
 // halt. While a `ReadPathAcquired` condition is unmet, pin the read for it.
 // ---------------------------------------------------------------------------
 
+fn next_unread_module_dir_child(path_rs: &str, evidence: &str) -> Option<String> {
+    let dir = std::path::Path::new(path_rs.trim()).with_extension("");
+    let mut entries: Vec<String> = std::fs::read_dir(&dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            p.is_file().then(|| p.to_string_lossy().into_owned())
+        })
+        .filter(|p| p.ends_with(".rs"))
+        .collect();
+    entries.sort_by(|a, b| {
+        let a_mod = a.ends_with("/mod.rs");
+        let b_mod = b.ends_with("/mod.rs");
+        b_mod.cmp(&a_mod).then_with(|| a.cmp(b))
+    });
+    entries.into_iter().find(|cand| {
+        !crate::evidence_paths::read_path_satisfied(evidence, cand)
+            && evidence.matches(&format!("[RECON_REQUESTED] read_file:{} (strategy", cand)).count() < 3
+    })
+}
+
 /// First `ReadPathAcquired` path, in contract order, that the evidence has not
 /// yet satisfied.
 pub(crate) fn next_unmet_read(
@@ -28,10 +50,15 @@ pub(crate) fn next_unmet_read(
                 _ => false,
             });
             if pending_new_deliverable {
-                None
-            } else {
-                Some(path.clone())
+                return None;
             }
+            let target = if crate::evidence_paths::is_module_dir_in_evidence(evidence, path) {
+                next_unread_module_dir_child(path, evidence)?
+            } else {
+                path.clone()
+            };
+            let marker = format!("[RECON_REQUESTED] read_file:{} (strategy", target);
+            (evidence.matches(&marker).count() < 3).then_some(target)
         }
         _ => None,
     })

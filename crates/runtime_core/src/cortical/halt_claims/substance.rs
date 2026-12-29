@@ -168,7 +168,8 @@ pub fn report_defects_for_objective(report: &str, corpus: &str, objective: &str)
     }
     let mut verified_any: Vec<&str> = Vec::new();
     for span in report.split('`').skip(1).step_by(2) {
-        let name = span.trim().trim_end_matches("()").rsplit("::").next().unwrap_or("");
+        let trimmed = span.trim();
+        let name = trimmed.trim_end_matches("()").rsplit("::").next().unwrap_or("");
         if is_ident(name)
             && !SKIP.contains(&name)
             && !is_grounding_skip_token(name)
@@ -176,6 +177,31 @@ pub fn report_defects_for_objective(report: &str, corpus: &str, objective: &str)
             && !verified_any.contains(&name)
         {
             verified_any.push(name);
+            continue;
+        }
+        let looks_like_code = trimmed.contains('(')
+            || trimmed.contains("::")
+            || trimmed.contains("->")
+            || trimmed.contains('<')
+            || [
+                "fn ", "pub ", "function ", "export ", "def ", "struct ", "enum ", "trait ",
+                "impl ", "class ",
+            ]
+            .iter()
+            .any(|k| trimmed.contains(k));
+        if looks_like_code {
+            for tok in trimmed.split(|c: char| !super::is_word_char(c)) {
+                if tok.len() >= 2
+                    && is_ident(tok)
+                    && !SKIP.contains(&tok)
+                    && !is_grounding_skip_token(tok)
+                    && !is_compound_code_keyword(tok)
+                    && word_present(corpus, tok)
+                    && !verified_any.contains(&tok)
+                {
+                    verified_any.push(tok);
+                }
+            }
         }
     }
     if META_STUB_PHRASES.iter().any(|p| lower.contains(p))
@@ -291,6 +317,30 @@ mod substance_tests {
         assert!(!report_defects(stub, &big_src).is_empty());
         let grounded = "The `Verifier` struct checks contracts in `verify_contract` across all branches and states.";
         assert!(report_defects(grounded, &big_src).is_empty());
+    }
+
+    #[test]
+    fn accepts_backticked_function_signatures_and_calls_as_verified_symbols() {
+        let corpus = format!(
+            "[READ_OK] add.rs\nFULL FILE CONTENT:\npub fn add(a: i32, b: i32) -> i32 {{ a + b }}\n[READ_OK] add.ts\nFULL FILE CONTENT:\nexport function add(a: number, b: number): number {{ return a + b; }}\n{}",
+            "// padding comment line\n".repeat(60)
+        );
+        let report = "# Review\n- `pub fn add(a: i32, b: i32) -> i32` matches `add(a, b)` with `i32`\n- `export function add(a: number, b: number): number` matches `add(a, b)` with `number`\nEND OF REPORT\n";
+        assert!(report_defects(report, &corpus).is_empty(), "{:?}", report_defects(report, &corpus));
+
+        let fake_sig = "# Review\n- `export function missing_fn(a: number, b: number): number` uses `the file has been read in full`\nEND OF REPORT\n";
+        assert!(report_defects(fake_sig, &corpus).iter().any(|d| d.contains("no verified source identifiers")));
+    }
+
+    #[test]
+    fn backticked_filename_is_not_a_verified_symbol() {
+        let corpus = format!(
+            "[READ_OK] add.rs\nFULL FILE CONTENT:\npub fn add(a: i32, b: i32) -> i32 {{ a + b }}\n{}",
+            "// padding comment line\n".repeat(60)
+        );
+        let report = "# Review\n- `add.rs` looks fine\nEND OF REPORT\n";
+        let defects = report_defects(report, &corpus);
+        assert!(defects.iter().any(|d| d.contains("no verified source identifiers")), "{:?}", defects);
     }
 
     #[test]
@@ -422,6 +472,17 @@ mod block_repetition_tests {
             "the 2026-11-14 audit report must be rejected by Tier 1"
         );
     }
+}
+
+fn is_compound_code_keyword(tok: &str) -> bool {
+    matches!(
+        tok,
+        "function" | "export" | "def" | "class" | "import" | "from" | "var" | "public"
+            | "private" | "protected" | "readonly" | "extends" | "implements" | "interface"
+            | "module" | "namespace" | "package" | "yield" | "void" | "null" | "undefined"
+            | "this" | "with" | "raise" | "except" | "lambda" | "pass" | "elif" | "final"
+            | "abstract" | "override" | "virtual"
+    )
 }
 
 /// A report of a command's result has no source symbols to cite.

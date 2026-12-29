@@ -154,7 +154,14 @@ impl CorticalLoop {
                     )
                 })
                 .count();
-            if errs >= 2 {
+            let has_recon_ok = clean_ev.contains(crate::evidence_markers::tag::READ_OK)
+                || clean_ev.contains(crate::evidence_markers::tag::CMD_OK)
+                || clean_ev.contains(crate::evidence_markers::tag::SEARCH_CODE_OK);
+            let vetoes = clean_ev
+                .lines()
+                .filter(|l| l.trim_start().starts_with(crate::evidence_markers::tag::CRITIC_VETO))
+                .count();
+            if errs >= 2 || (has_recon_ok && (errs + vetoes) >= 3) {
                 session
                     .local_evidence
                     .push_str("\n[TASK_REFUSED] Unbindable effectful objective.\n");

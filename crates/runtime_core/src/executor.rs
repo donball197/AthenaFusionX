@@ -436,6 +436,27 @@ pub(crate) fn sanitize_in(workspace_root: &Path, path: &str) -> Result<PathBuf> 
             match matched {
                 Some(m) => m,
                 None => {
+                    let module_dir = [target.as_path(), crate_fallback.as_path()]
+                        .iter()
+                        .filter(|t| t.extension().is_some_and(|e| e == "rs"))
+                        .map(|t| t.with_extension(""))
+                        .find(|d| d.is_dir());
+                    if let Some(dir) = module_dir {
+                        let mut files: Vec<String> = std::fs::read_dir(&dir)
+                            .map(|rd| {
+                                rd.flatten()
+                                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        files.sort();
+                        return Err(anyhow!(
+                            "PATH_IS_MODULE_DIR: {} is a directory module. Read a file inside {}: {}",
+                            path,
+                            dir.display(),
+                            files.join(", ")
+                        ));
+                    }
                     return Err(anyhow!(
                         "PATH_NOT_FOUND: {} does not exist in the workspace (tried {}, crate-relative, and filename search)",
                         path,

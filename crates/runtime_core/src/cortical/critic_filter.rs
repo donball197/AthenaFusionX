@@ -500,10 +500,28 @@ pub(crate) fn mutation_epoch(evidence: &str) -> usize {
 /// state-sensitive actions so a repeat after a real change is a new attempt.
 pub(crate) fn attempt_key_for(action: &AgentAction, evidence: &str) -> String {
     let base = crate::cortical::action_identity::action_key(action);
-    if is_state_sensitive(action) {
+    let key = if is_state_sensitive(action) {
         format!("{}@m{}", base, mutation_epoch(evidence))
     } else {
         base
+    };
+    let is_read = matches!(
+        action,
+        AgentAction::ReadFile { .. }
+            | AgentAction::ReadFileChunk { .. }
+            | AgentAction::ReadFunction { .. }
+    );
+    let rejections = evidence
+        .lines()
+        .filter(|l| {
+            l.starts_with(crate::evidence_markers::tag::WRITE_TRUNCATION)
+                && l.contains("rejected for a bad citation")
+        })
+        .count();
+    if is_read && rejections > 0 {
+        format!("{}@c{}", key, rejections)
+    } else {
+        key
     }
 }
 
@@ -709,23 +727,27 @@ fn is_retryable_rejected_halt(
     if !matches!(action, crate::agent_protocol::AgentAction::Halt { .. }) || attempt_count > 3 {
         return false;
     }
-    let Some(rej) = evidence.rfind(crate::evidence_markers::tag::HALT_REJECTED) else {
+    let cleaned = crate::evidence_ledger::strip_read_bodies_for_markers(evidence);
+    let records = crate::evidence_ledger::parse_records(&cleaned);
+    let Some(reject_idx) = records.iter().rposition(|record| {
+        matches!(&record.event, crate::evidence_ledger::EvidenceEvent::HaltRejected { .. })
+    }) else {
         return false;
     };
-    // Skip the rejection line itself so its text cannot count as new evidence.
-    let after = evidence[rej..].split_once('\n').map(|(_, rest)| rest).unwrap_or("");
-    [
-        crate::evidence_markers::tag::CMD_OK,
-        crate::evidence_markers::tag::WRITE_OK,
-        crate::evidence_markers::tag::READ_OK,
-        crate::evidence_markers::tag::READ_CHUNK_OK,
-        crate::evidence_markers::tag::READ_FUNCTION_OK,
-        crate::evidence_markers::tag::SEARCH_CODE_OK,
-        crate::evidence_markers::tag::SEARCH_CHECKED_OK,
-        crate::evidence_markers::tag::TEST_OK,
-    ]
-    .iter()
-    .any(|m| after.contains(m))
+    records.iter().skip(reject_idx + 1).any(|record| {
+        use crate::evidence_ledger::{ControlSignal, EvidenceEvent};
+        matches!(
+            &record.event,
+            EvidenceEvent::CmdOk { .. }
+                | EvidenceEvent::WriteOk { .. }
+                | EvidenceEvent::ReadOk { .. }
+                | EvidenceEvent::ReadChunkOk { .. }
+                | EvidenceEvent::ReadFunctionOk { .. }
+                | EvidenceEvent::SearchCodeOk { .. }
+                | EvidenceEvent::SearchCheckedOk { .. }
+                | EvidenceEvent::Signal { signal: ControlSignal::TestOk, .. }
+        )
+    })
 }
 
 #[cfg(test)]

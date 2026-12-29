@@ -47,7 +47,11 @@ impl CorticalLoop {
         // A pinned `read_file:<path>` strategy narrows the strategist's native tool set to
         // read_file only, so a COVERAGE MANDATE that demands read_file_chunk cannot be
         // followed. While a gap is outstanding, pin the chunked read instead.
-        if coverage_gap.is_some() && active_strategy.starts_with("read_file:") && !reread_stuck {
+        let gap_for_active_path = active_strategy
+            .strip_prefix("read_file:")
+            .zip(session.coverage.current_path())
+            .is_some_and(|(p, cur)| crate::evidence_paths::paths_equivalent(p.trim(), cur));
+        if coverage_gap.is_some() && gap_for_active_path && !reread_stuck {
             *active_strategy = active_strategy.replacen("read_file:", "read_file_chunk:", 1);
         }
     }

@@ -836,19 +836,26 @@ fn apply_event_to_facts(
             }
             *awaiting_target_write = true;
         }
-        EvidenceEvent::HaltRejected { kind, .. } => {
+        EvidenceEvent::HaltRejected { kind, detail } => {
+            let lower = detail.to_ascii_lowercase();
+            let halt_text_only = *kind == HaltRejectKind::SummaryMismatch
+                && (lower.contains("rewrite the halt text")
+                    || lower.contains("do not modify files")
+                    || lower.contains("do not modify or rewrite files"));
             f.last_halt_reject = Some(idx);
             f.last_halt_reject_kind = Some(*kind);
             if *kind == HaltRejectKind::Mission {
                 f.last_mission_verify_reject = Some(idx);
             }
-            if matches!(
-                kind,
-                HaltRejectKind::Mission | HaltRejectKind::SummaryMismatch | HaltRejectKind::Other
-            ) {
+            if !halt_text_only
+                && matches!(
+                    kind,
+                    HaltRejectKind::Mission | HaltRejectKind::SummaryMismatch | HaltRejectKind::Other
+                )
+            {
                 f.last_artifact_reject = Some(idx);
             }
-            if *kind != HaltRejectKind::AutoReject {
+            if !halt_text_only && *kind != HaltRejectKind::AutoReject {
                 *awaiting_target_write = true;
             }
         }
