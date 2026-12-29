@@ -441,6 +441,19 @@ impl CorticalLoop {
         actions: &[AgentAction],
     ) -> GateDecision {
         use crate::cortical::compile_gate::{compile_gate, rust_parses, Gate, Proposal};
+        if let [AgentAction::WriteFile { path, .. }] = actions {
+            if crate::cortical::compile_gate::rewrites_patch_target(
+                &session.contract.conditions,
+                &session.local_evidence,
+                path,
+            ) {
+                self.log(format!(">> [COMPILE GATE] Rejected: full rewrite of patch target {path}"));
+                session.local_evidence.push_str(&format!(
+                    "[CRITIC_VETO] {path} already exists and requires diff_patch; do not use write_file on it.\n"
+                ));
+                return GateDecision::Return(CortexState::Strategize);
+            }
+        }
         if let [AgentAction::WriteFile { path, content, .. }] = actions {
             if let Some(err) = crate::cortical::compile_gate::data_parse_error(path, content) {
                 self.log(format!(">> [COMPILE GATE] Rejected: {path} does not parse"));

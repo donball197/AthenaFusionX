@@ -79,8 +79,44 @@ pub fn data_parse_error(path: &str, content: &str) -> Option<String> {
     }
 }
 
+/// True for a full write to an already-written file that still owes a patch.
+pub fn rewrites_patch_target(
+    conditions: &[crate::completion_engine::CompletionCondition],
+    evidence: &str,
+    path: &str,
+) -> bool {
+    use crate::completion_engine::CompletionCondition as C;
+    let Some(target) = conditions.iter().find_map(|c| match c {
+        C::PatchPathAcquired { path: p, .. }
+            if crate::evidence_paths::paths_equivalent(p, path)
+                && !crate::cortical::contract_advance::condition_is_met(c, evidence) =>
+        {
+            Some(p)
+        }
+        _ => None,
+    }) else {
+        return false;
+    };
+    let written = format!("{} {target}", crate::evidence_markers::tag::WRITE_OK);
+    evidence.rfind(&written).is_some_and(|i| !evidence[i..].contains("WRITE_CONFORMANCE_FAILED"))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn second_full_write_to_patch_target_is_flagged() {
+        let conds = [crate::completion_engine::CompletionCondition::PatchPathAcquired {
+            kind: "ANY_PATCH".to_string(),
+            path: "a/c.json".to_string(),
+            function_name: None,
+        }];
+        let hit = |ev: &str| rewrites_patch_target(&conds, ev, "a/c.json");
+        assert!(!hit(""));
+        assert!(hit("[WRITE_OK] a/c.json\n"));
+        assert!(!hit("[WRITE_OK] a/c.json\n[WRITE_CONFORMANCE_FAILED] x\n"));
+        assert!(!hit("[WRITE_OK] a/c.json\n[DIFF_PATCH_OK] Applied changes to a/c.json\n"));
+    }
+
     #[test]
     fn markdown_report_is_not_toml() {
         let report = "# Report\n\n## 1. Summary\n- Created with `retries = 3`.\n";
