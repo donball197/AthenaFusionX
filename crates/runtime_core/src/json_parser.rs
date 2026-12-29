@@ -222,7 +222,12 @@ fn strip_outer_markdown_json_block(text: &str) -> &str {
             }
         } else if let Some(start) = text.find("```") {
             if let Some(end) = text[start + 3..].find("```") {
-                extracted = &text[start + 3..start + 3 + end];
+                let inner = text[start + 3..start + 3 + end].trim();
+                if find_json_array_start(inner).is_some()
+                    || find_json_object_start(inner).is_some()
+                {
+                    extracted = inner;
+                }
             }
         }
     }
