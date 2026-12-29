@@ -1,0 +1,567 @@
+use super::rewrites::{
+    directive_has_audit_intent, directive_is_read_only, patch_criterion_target_path,
+};
+use crate::orchestrator_v2::task_graph::TaskGraph;
+
+fn extract_directive_dir_prefix(directive: &str) -> Option<String> {
+    let tokens: Vec<&str> = directive.split_whitespace().collect();
+    for pair in tokens.windows(2) {
+        let prep = pair[0].trim_matches(|c: char| !c.is_ascii_alphanumeric()).to_ascii_lowercase();
+        if matches!(prep.as_str(), "in" | "under" | "inside") {
+            let dir = pair[1]
+                .trim_matches(|c: char| {
+                    !c.is_alphanumeric() && c != '/' && c != '_' && c != '-' && c != '.'
+                })
+                .trim_end_matches('/');
+            if !dir.is_empty() && dir.contains('/') && !dir.contains("..") {
+                return Some(dir.to_string());
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn extract_write_targets_from_directive(directive: &str) -> Vec<String> {
+    let dir_prefix = extract_directive_dir_prefix(directive);
+    let mut out: Vec<String> = Vec::new();
+    for spec in crate::completion_engine::extract_required_artifact_paths(directive) {
+        let raw_t = spec.path.trim();
+        let resolved;
+        let t = if !raw_t.contains('/') {
+            if let Some(ref dir) = dir_prefix {
+                resolved = format!("{dir}/{raw_t}");
+                resolved.as_str()
+            } else {
+                raw_t
+            }
+        } else {
+            raw_t
+        };
+        let lower = t.to_ascii_lowercase();
+        let is_write_target = [
+            ".md", ".txt", ".json", ".yaml", ".yml", ".py", ".rs", ".ts", ".tsx", ".mts", ".cts",
+            ".js", ".jsx", ".mjs", ".cjs", ".toml", ".sh", ".go", ".svelte", ".vue", ".html",
+            ".css", ".scss", ".sql", ".csv", ".c", ".cc", ".cpp", ".h", ".hpp", ".java", ".kt",
+            ".rb", ".zig",
+        ]
+        .iter()
+        .any(|ext| lower.ends_with(ext));
+        let is_ok_path = !t.is_empty()
+            && !t.contains("..")
+            && (!t.starts_with('/') || crate::executor::is_authorized_external_path_str(t));
+        if is_write_target && is_ok_path && !out.iter().any(|e| e == t) {
+            out.push(t.to_string());
+        }
+    }
+    out
+}
+
+/// Ensure every write deliverable named in the directive has a
+/// corresponding `WRITE_OK:` criterion on some node.
+///
+/// If the graph already covers a target, no change. If not, the sink
+/// node (nothing depends on it, most criteria) receives the criterion.
+/// If there are no sinks (all nodes have dependents -- a cycle), do
+/// nothing and let validation fail elsewhere.
+///
+/// This is the load-bearing fix for planner under-decomposition when
+/// a multi-part directive combines investigation with a written
+/// deliverable: the model frequently keeps the investigation and
+/// silently drops the write.
+pub(super) fn apply_write_deliverable_criterion(graph: &mut TaskGraph, directive: &str) {
+    let mut targets = extract_write_targets_from_directive(directive);
+    for spec in
+        crate::completion_engine::SubgoalCompletionEngine::infer_contract("ad_hoc", directive)
+            .required_artifact_paths
+    {
+        let t = spec.path.trim();
+        if !t.is_empty()
+            && !t.contains("..")
+            && (!t.starts_with('/') || crate::executor::is_authorized_external_path_str(t))
+            && !targets.iter().any(|e| e == t)
+            && !(!t.contains('/')
+                && targets.iter().any(|e| e.contains('/') && e.rsplit('/').next() == Some(t)))
+        {
+            targets.push(t.to_string());
+        }
+    }
+    if targets.is_empty() {
+        return;
+    }
+    for target in targets {
+        let covered = graph.nodes.values().any(|n| {
+            n.success_criteria.iter().any(|c| {
+                let t = c.trim();
+                if let Some(p) = t.strip_prefix("WRITE_OK:") {
+                    return crate::evidence_paths::paths_equivalent(p.trim(), &target);
+                }
+                if let Some(p) = patch_criterion_target_path(t) {
+                    return crate::evidence_paths::paths_equivalent(p, &target);
+                }
+                false
+            })
+        });
+        if covered {
+            continue;
+        }
+        let file_name =
+            std::path::Path::new(&target).file_name().and_then(|f| f.to_str()).unwrap_or("");
+        let mut named_nodes: Vec<String> = if file_name.is_empty() {
+            Vec::new()
+        } else {
+            graph
+                .nodes
+                .iter()
+                .filter(|(_, n)| {
+                    n.objective.contains(&target)
+                        || n.success_criteria.iter().any(|c| c.contains(&target))
+                        || n.objective.contains(file_name)
+                        || n.success_criteria.iter().any(|c| c.contains(file_name))
+                })
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        named_nodes.sort_by_key(|id| {
+            let n = &graph.nodes[id];
+            let mentions_exact = n.objective.contains(&target)
+                || n.success_criteria.iter().any(|c| c.contains(&target));
+            let is_cmd = n.success_criteria.iter().any(|c| {
+                let ct = c.trim();
+                ct == "CMD_OK" || ct.starts_with("CMD_OK:") || ct.starts_with("COMMAND_OK:")
+            });
+            (!mentions_exact, is_cmd, std::cmp::Reverse(n.success_criteria.len()), id.clone())
+        });
+
+        let mut sinks: Vec<String> = graph
+            .nodes
+            .iter()
+            .filter(|(id, _)| !graph.nodes.values().any(|n| n.deps.iter().any(|d| d == *id)))
+            .map(|(id, _)| id.clone())
+            .collect();
+        sinks.sort_by_key(|id| std::cmp::Reverse(graph.nodes[id].success_criteria.len()));
+
+        let chosen = named_nodes.first().or_else(|| sinks.first()).cloned();
+        if let Some(id) = chosen {
+            if let Some(n) = graph.nodes.get_mut(&id) {
+                n.success_criteria.push(format!("WRITE_OK:{}", target));
+                tracing::warn!(
+                    "PLANNER_DELIVERABLE_ENFORCEMENT: added WRITE_OK:{} to node '{}' \
+                     (directive names this deliverable but graph had no matching criterion)",
+                    target,
+                    id
+                );
+            }
+        }
+    }
+}
+
+/// True when the directive says a command is EXPECTED to fail. Such a command
+/// can never yield [CMD_OK] (exit != 0), so a CMD_OK criterion is unsatisfiable.
+fn directive_expects_failure(directive: &str) -> bool {
+    let l = directive.to_ascii_lowercase();
+    [
+        "only if the compile fails",
+        "only if it fails",
+        "only if the command fails",
+        "must fail",
+        "expected to fail",
+        "must not compile",
+        "should not compile",
+    ]
+    .iter()
+    .any(|p| l.contains(p))
+}
+
+pub(super) fn apply_command_deliverable_criterion(graph: &mut TaskGraph, directive: &str) {
+    if directive_expects_failure(directive) {
+        for n in graph.nodes.values_mut() {
+            n.success_criteria.retain(|c| {
+                let t = c.trim();
+                !(t == "CMD_OK" || t.starts_with("CMD_OK:") || t.starts_with("COMMAND_OK:"))
+            });
+            let l = n.objective.to_ascii_lowercase();
+            let runs = l.contains("compile") || l.contains("run ") || l.contains("execute");
+            if runs {
+                for want in ["CMD_FAIL_OK", "ANALYSIS_OK"] {
+                    if !n.success_criteria.iter().any(|c| c.trim() == want) {
+                        n.success_criteria.push(want.to_string());
+                    }
+                }
+            }
+        }
+        return;
+    }
+    if directive_is_read_only(directive) && directive_has_audit_intent(directive) {
+        return;
+    }
+    let Some(cmd) = crate::completion_engine::extract_required_command(directive) else {
+        return;
+    };
+    let has_cmd_criterion = graph.nodes.values().any(|n| {
+        n.success_criteria.iter().any(|c| {
+            let t = c.trim();
+            t == "CMD_OK" || t.starts_with("CMD_OK:") || t.starts_with("COMMAND_OK:")
+        })
+    });
+    if has_cmd_criterion {
+        return;
+    }
+    let depended: std::collections::HashSet<String> =
+        graph.nodes.values().flat_map(|n| n.deps.iter().cloned()).collect();
+    let mut candidates: Vec<String> = graph.nodes.keys().cloned().collect();
+    candidates.sort_by_key(|id| {
+        let n = &graph.nodes[id];
+        let has_mutation = n.success_criteria.iter().any(|c| {
+            let t = c.trim();
+            t.starts_with("WRITE_OK:")
+                || t.starts_with("DIFF_PATCH_OK:")
+                || t.starts_with("PATCH_FUNCTION_OK:")
+                || t.starts_with("REPLACE_LINES_OK:")
+        });
+        let is_sink = !depended.contains(id.as_str());
+        (!has_mutation, !is_sink, std::cmp::Reverse(n.success_criteria.len()), id.clone())
+    });
+    if let Some(id) = candidates.into_iter().next() {
+        if let Some(n) = graph.nodes.get_mut(&id) {
+            n.success_criteria.push("CMD_OK".to_string());
+            if !n.objective.contains(&cmd) {
+                n.objective.push_str(&format!(
+                    "\n\nAfter completing edits, execute this verification command:\nrun: {}",
+                    cmd
+                ));
+            }
+            tracing::warn!(
+                "PLANNER_COMMAND_ENFORCEMENT: added CMD_OK to node '{}' (directive specifies required command)",
+                id
+            );
+        }
+    }
+}
+
+fn writer_spec_bullets(directive: &str) -> Vec<String> {
+    directive
+        .lines()
+        .filter_map(|raw| {
+            let t = raw.trim();
+            let rest = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")).or_else(|| {
+                let dot = t.find(". ")?;
+                let h = &t[..dot];
+                let ok = !h.is_empty() && h.len() <= 3 && h.chars().all(|c| c.is_ascii_digit());
+                if ok {
+                    Some(&t[dot + 2..])
+                } else {
+                    None
+                }
+            })?;
+            let head = rest.split('(').next().unwrap_or(rest).trim();
+            let sym = head
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_matches(|c: char| matches!(c, '`' | ':' | ',' | ';' | '"' | '\''));
+            if sym.len() >= 3 && (rest.contains('(') || rest.contains(':')) {
+                Some(sym.to_string())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn is_code_or_test_write_target(c: &str) -> bool {
+    let Some(p) = c.trim().strip_prefix("WRITE_OK:") else {
+        return false;
+    };
+    let p = p.trim();
+    [".py", ".rs", ".ts", ".tsx", ".js", ".jsx"].iter().any(|ext| p.ends_with(ext))
+}
+
+pub(super) fn apply_directive_constraints_to_writers(graph: &mut TaskGraph, directive: &str) {
+    let dl = directive.to_ascii_lowercase();
+    let has_ref = dl.contains("independent reference")
+        || dl.contains("reference implementation")
+        || dl.contains("explicit loops");
+    let bullets = writer_spec_bullets(directive);
+    let has_behavior_list = bullets.len() >= 3
+        && directive.lines().any(|l| {
+            let t = l.trim();
+            t.contains('(') && t.contains(',') && t.contains(')')
+        });
+    let has_method_constraint = has_ref || dl.contains("zero unit coverage") || has_behavior_list;
+    if !has_method_constraint {
+        return;
+    }
+    let spec: String = directive.trim().chars().take(6000).collect();
+    for n in graph.nodes.values_mut() {
+        let is_writer = n.success_criteria.iter().any(|c| c.trim().starts_with("WRITE_OK:"));
+        if !is_writer {
+            continue;
+        }
+        let is_code_writer = n.success_criteria.iter().any(|c| is_code_or_test_write_target(c));
+        let nl = n.objective.to_ascii_lowercase();
+        let missing_ref = has_ref
+            && !(nl.contains("independent reference")
+                || nl.contains("reference implementation")
+                || nl.contains("explicit loops"));
+        let missing_details = is_code_writer
+            && has_behavior_list
+            && (n.objective.len() * 2 < spec.len()
+                || bullets.iter().any(|b| !n.objective.contains(b.as_str()))
+                || directive.lines().any(|l| {
+                    let t = l.trim();
+                    t.starts_with("- ")
+                        && t.contains('(')
+                        && t.contains(',')
+                        && !n.objective.contains(t)
+                }));
+        let marker = "DELIVERABLE SPECIFICATION FROM DIRECTIVE";
+        if (missing_ref || missing_details) && !n.objective.contains(marker) {
+            n.objective.push_str(&format!("\n\n{}:\n{}", marker, spec));
+        }
+    }
+}
+
+pub(super) fn is_short_plain_directive(d: &str) -> bool {
+    let t = d.trim();
+    t.len() <= 400 && !t.starts_with('#') && !t.contains("\n## ") && t.lines().count() <= 6
+}
+
+#[cfg(test)]
+mod writer_spec_preservation_tests {
+    use super::*;
+
+    #[test]
+    fn compressed_test_writer_gets_full_behavior_checklist() {
+        let json = r#"{
+            "nodes": {
+                "task_2": {
+                    "id": "task_2",
+                    "deps": [],
+                    "required_agent": "CodeAnalyzer",
+                    "objective": "Write tests/test_unit.py with ref math.",
+                    "success_criteria": ["WRITE_OK:tests/test_unit.py"]
+                }
+            }
+        }"#;
+        let dir = concat!(
+            "Write tests/test_unit.py with over 20 unit tests and ",
+            "independent reference implementations:\n",
+            "- AlphaCfg (defaults, custom, validate() errors)\n",
+            "- BetaLayer (forward shape, weight math, dtype check)\n",
+            "- GammaHead (causal mask, gradient flow, zero-len error)\n",
+        );
+        let mut g: TaskGraph = serde_json::from_str(json).unwrap();
+        apply_directive_constraints_to_writers(&mut g, dir);
+        let obj = &g.nodes["task_2"].objective;
+        assert!(obj.contains("DELIVERABLE SPECIFICATION FROM DIRECTIVE"));
+        assert!(obj.contains("validate() errors"));
+        assert!(obj.contains("over 20 unit tests"));
+    }
+}
+
+#[cfg(test)]
+mod short_directive_tests {
+    use super::is_short_plain_directive;
+
+    #[test]
+    fn short_requests_still_qualify() {
+        assert!(is_short_plain_directive("Search memory for the last roadmap report"));
+        assert!(is_short_plain_directive("Use SearchMemory to recall the openfang notes."));
+    }
+
+    #[test]
+    fn long_structured_missions_do_not() {
+        let mission =
+            "# MISSION: X\n\n## Objective\n\nSearch the checkout. Do not use semantic memory.\n";
+        assert!(!is_short_plain_directive(mission));
+        assert!(!is_short_plain_directive(&"search memory ".repeat(40)));
+        assert!(!is_short_plain_directive("a\nb\nc\nd\ne\nf\ng search memory"));
+    }
+}
+
+#[cfg(test)]
+mod write_deliverable_tests {
+    use super::extract_write_targets_from_directive;
+
+    #[test]
+    fn simple_write_is_extracted() {
+        assert_eq!(
+            extract_write_targets_from_directive("Write mission_04_worker_recovery.md."),
+            vec!["mission_04_worker_recovery.md".to_string()]
+        );
+    }
+
+    #[test]
+    fn write_result_to_is_extracted() {
+        assert_eq!(
+            extract_write_targets_from_directive(
+                "Write the result to mission_01_completion_audit.md."
+            ),
+            vec!["mission_01_completion_audit.md".to_string()]
+        );
+    }
+
+    #[test]
+    fn source_extension_is_extracted_as_write_target() {
+        assert_eq!(
+            extract_write_targets_from_directive(
+                "Write the implementation to crates/foo/src/lib.rs"
+            ),
+            vec!["crates/foo/src/lib.rs".to_string()]
+        );
+    }
+
+    #[test]
+    fn python_test_file_is_extracted() {
+        assert_eq!(
+            extract_write_targets_from_directive(
+                "Create glm-5.3-flash-from-scratch/tests/test_vision_unit.py"
+            ),
+            vec!["glm-5.3-flash-from-scratch/tests/test_vision_unit.py".to_string()]
+        );
+    }
+
+    #[test]
+    fn absolute_path_is_rejected() {
+        assert!(
+            extract_write_targets_from_directive("Write the report to /etc/passwd.md").is_empty()
+        );
+        assert!(extract_write_targets_from_directive(
+            "Write the report to /root/athena-research/../etc/passwd.md"
+        )
+        .is_empty());
+        assert_eq!(
+            extract_write_targets_from_directive(
+                "Write the report to /root/athena-research/audit_report.md"
+            ),
+            vec!["/root/athena-research/audit_report.md".to_string()]
+        );
+    }
+
+    #[test]
+    fn traversal_is_rejected() {
+        assert!(
+            extract_write_targets_from_directive("Write the report to ../etc/report.md").is_empty()
+        );
+    }
+
+    #[test]
+    fn multiple_deliverables_are_extracted() {
+        let out = extract_write_targets_from_directive(
+            "Write findings to a.md. Then save the result to b.json.",
+        );
+        assert!(out.contains(&"a.md".to_string()));
+        assert!(out.contains(&"b.json".to_string()));
+    }
+
+    #[test]
+    fn only_file_you_may_write_clause_is_extracted_and_negation_ignored() {
+        let out = extract_write_targets_from_directive(
+            "Do not write `ignored.md`. The only file you may write is `report.md`.",
+        );
+        assert_eq!(out, vec!["report.md".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod directive_deliverable_presence_tests {
+    use super::extract_write_targets_from_directive;
+
+    fn missing(directive: &str) -> Vec<String> {
+        extract_write_targets_from_directive(directive)
+            .into_iter()
+            .filter(|p| !std::path::Path::new(p).exists())
+            .collect()
+    }
+
+    #[test]
+    fn missing_deliverable_is_detected() {
+        // A path with an unlikely extension, definitely not on disk.
+        let missing = missing("Write to __impossible_deliverable_xyzzy.md");
+        assert_eq!(missing, vec!["__impossible_deliverable_xyzzy.md".to_string()]);
+    }
+
+    #[test]
+    fn multiple_missing_are_all_reported() {
+        let m = missing("Write to __absent_a.md. Save the result to __absent_b.json.");
+        assert!(m.contains(&"__absent_a.md".to_string()));
+        assert!(m.contains(&"__absent_b.json".to_string()));
+    }
+}
+
+/// True when a SEARCH_CHECKED_OK target's term is a concrete code
+/// identifier, macro, filename, or explicit path -- not an abstract
+/// prompt noun.  Enforces CRITICAL RULE [AUDIT SEARCH USES CHECKED FORM]
+/// at minting time.  Parsing mirrors search_checked_satisfied
+/// (evidence_markers.rs) so the two agree on what the "term" is.
+/// Enforce the planner-prompt rule "do not turn abstract nouns into mandatory
+/// SEARCH_CHECKED_OK criteria" in code. Drops non-concrete SEARCH_CHECKED_OK
+/// criteria, but never empties a node: if every criterion would be dropped,
+/// the node is left untouched (an empty contract fails closed).
+#[cfg(test)]
+mod write_deliverable_enforcement_tests {
+    use super::apply_write_deliverable_criterion;
+    use crate::orchestrator_v2::task_graph::{TaskExecutionState, TaskGraph, TaskNode, TaskStatus};
+    use std::collections::HashMap;
+
+    fn mk_node(id: &str, objective: &str, criteria: Vec<&str>) -> TaskNode {
+        TaskNode {
+            id: id.to_string(),
+            deps: vec![],
+            required_agent: "CodeAnalyzer".to_string(),
+            status: TaskStatus::Pending,
+            objective: objective.to_string(),
+            success_criteria: criteria.into_iter().map(str::to_string).collect(),
+            execution_state: TaskExecutionState::default(),
+            output_evidence: None,
+            priority: 1,
+        }
+    }
+
+    #[test]
+    fn injects_write_ok_even_when_objective_mentions_path_with_only_read_ok() {
+        let mut nodes = HashMap::new();
+        nodes.insert(
+            "t1".to_string(),
+            mk_node(
+                "t1",
+                "Create tmp/stress/a1/add.ts with export function add",
+                vec!["READ_OK:tmp/stress/a1/add.ts"],
+            ),
+        );
+        let mut graph = TaskGraph { nodes };
+        apply_write_deliverable_criterion(
+            &mut graph,
+            "Create tmp/stress/a1/add.ts exporting add(a, b)",
+        );
+        assert!(
+            graph.nodes["t1"].success_criteria.iter().any(|c| c == "WRITE_OK:tmp/stress/a1/add.ts"),
+            "expected WRITE_OK injection, got: {:?}",
+            graph.nodes["t1"].success_criteria
+        );
+    }
+
+    #[test]
+    fn does_not_duplicate_existing_write_or_patch_criterion() {
+        let mut nodes = HashMap::new();
+        nodes.insert(
+            "t1".to_string(),
+            mk_node("t1", "Create tmp/stress/a1/add.rs", vec!["WRITE_OK:tmp/stress/a1/add.rs"]),
+        );
+        let mut graph = TaskGraph { nodes };
+        apply_write_deliverable_criterion(&mut graph, "Create tmp/stress/a1/add.rs");
+        assert_eq!(graph.nodes["t1"].success_criteria.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod expected_failure_tests {
+    use super::directive_expects_failure as f;
+    #[test]
+    fn detects_expected_failure() {
+        assert!(f("compile it with rustc. The task succeeds only if the compile fails and the error is quoted."));
+        assert!(!f("run the tests and fix any failures"));
+        assert!(!f("compile it and report the pass count"));
+    }
+}
+
