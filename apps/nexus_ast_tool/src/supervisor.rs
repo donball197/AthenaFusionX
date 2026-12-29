@@ -464,12 +464,12 @@ impl Supervisor {
         isolated_workspace: &Path,
         authoritative_workspace: &Path,
     ) -> (usize, usize, bool) {
-        let isolated_rules = PolyglotScanner::load_rules(&isolated_workspace.join("rules"));
+        let isolated_rules = PolyglotScanner::load_rules(isolated_workspace.join("rules"));
         let candidate_security_findings =
             PolyglotScanner::scan_security_vulnerabilities(isolated_workspace, &isolated_rules);
 
         let authoritative_rules =
-            PolyglotScanner::load_rules(&authoritative_workspace.join("rules"));
+            PolyglotScanner::load_rules(authoritative_workspace.join("rules"));
         let authoritative_security_findings = PolyglotScanner::scan_security_vulnerabilities(
             authoritative_workspace,
             &authoritative_rules,

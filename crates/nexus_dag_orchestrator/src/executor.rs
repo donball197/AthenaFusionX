@@ -203,6 +203,12 @@ impl DagExecutor {
             std::thread::sleep(std::time::Duration::from_millis(100));
         };
 
+        // Kill leftover group members so the pipe readers reach EOF.
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &format!("-{}", child.id())])
+            .stderr(Stdio::null())
+            .status();
+
         Ok(std::process::Output {
             status,
             stdout: out_t.join().unwrap_or_default(),
@@ -422,6 +428,16 @@ mod timeout_tests {
         let r = DagExecutor::run_command_with_timeout(cmd, Duration::from_millis(300));
         assert!(t.elapsed() < Duration::from_secs(3));
         assert_eq!(r.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn background_grandchild_cannot_outlive_deadline() {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg("sleep 10 & echo hi");
+        let t = Instant::now();
+        let o = DagExecutor::run_command_with_timeout(cmd, Duration::from_secs(2)).unwrap();
+        assert!(t.elapsed() < Duration::from_secs(3));
+        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "hi");
     }
 
     #[test]
