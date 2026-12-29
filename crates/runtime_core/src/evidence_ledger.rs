@@ -1719,8 +1719,9 @@ mod tests {
 
     #[test]
     fn migrated_files_contain_no_consumer_marker_literals() {
-        let migrated_clean: [&str; 52] = [
+        let migrated_clean: [&str; 53] = [
             "src/cortical/recovery.rs",
+            "src/cortical/recovery/patch_phase.rs",
             "src/bayesian_calibration.rs",
             "src/outcome_verifier.rs",
             "src/cortical_loop/ignite.rs",
