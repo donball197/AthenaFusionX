@@ -349,7 +349,7 @@ async fn persist_initial_plan(
 
     if let Err(error) = ctx
         .memory
-        .upsert_plan_run(&plan_id, raw_directive, &initial_graph_json, "Active", initial_now)
+        .upsert_plan_run(plan_id, raw_directive, &initial_graph_json, "Active", initial_now)
         .await
     {
         return Err(TaskError::Persistence(format!(
@@ -660,9 +660,9 @@ fn verify_node_outcome(
         )
     } else {
         let mut result = crate::orchestrator_v2::verifier::Verifier::verify_contract(
-            &task_id,
-            &execution_evidence,
-            &verification_criteria,
+            task_id,
+            execution_evidence,
+            verification_criteria,
         );
         // Bare CMD_OK proves only that SOME command succeeded. If the node
         // objective names a command, require evidence for that command.
@@ -674,7 +674,7 @@ fn verify_node_outcome(
                         .any(|l| l.trim_end() == format!("[CMD_ERR] Command: {cmd}"));
                 if !expected_fail
                     && !crate::orchestrator_v2::verifier::Verifier::command_ok_for(
-                        &execution_evidence,
+                        execution_evidence,
                         &cmd,
                     )
                 {
@@ -793,7 +793,7 @@ async fn record_node_and_checkpoint(
 
     match ctx
         .memory
-        .update_plan_run_checkpoint(&plan_id, &checkpoint_graph_json, "Active", checkpoint_now)
+        .update_plan_run_checkpoint(plan_id, &checkpoint_graph_json, "Active", checkpoint_now)
         .await
     {
         Ok(true) => {}
@@ -912,7 +912,7 @@ async fn finalize_mission(
 
     match ctx
         .memory
-        .update_plan_run_checkpoint(&plan_id, &final_graph_json, final_status, final_now)
+        .update_plan_run_checkpoint(plan_id, &final_graph_json, final_status, final_now)
         .await
     {
         Ok(true) => {}
@@ -1012,7 +1012,7 @@ fn is_criteria_checklist_line(line: &str) -> bool {
             s = after_dot.trim_start();
         }
     }
-    let s = s.trim_start_matches(|c: char| c == '*' || c == '`');
+    let s = s.trim_start_matches(['*', '`']);
     [
         "READ_OK:",
         "READ_OK]",

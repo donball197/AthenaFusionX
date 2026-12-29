@@ -2,6 +2,7 @@
 
 use super::*;
 
+#[allow(clippy::type_complexity)]
 fn parse_prior_conf_states(
     evidence: &str,
 ) -> (

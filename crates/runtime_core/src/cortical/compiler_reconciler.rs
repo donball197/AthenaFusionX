@@ -227,7 +227,7 @@ impl CorticalLoop {
         session: &mut EpistemicSession,
         mutated_paths: &[String],
         decision: &CompileDecision,
-        packages: &Vec<String>,
+        packages: &[String],
         err_preview: &str,
         total_iterations: u32,
         evidence_checkpoint: usize,

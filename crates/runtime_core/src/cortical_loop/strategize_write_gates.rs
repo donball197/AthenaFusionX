@@ -254,7 +254,7 @@ impl CorticalLoop {
         &self,
         session: &mut EpistemicSession,
         current_belief: f32,
-        actions: &mut Vec<AgentAction>,
+        actions: &mut [AgentAction],
     ) -> Option<CortexState> {
         let Some(AgentAction::WriteFile { path, content, .. }) = actions.first_mut() else {
             return None;

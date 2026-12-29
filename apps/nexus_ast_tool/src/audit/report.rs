@@ -78,13 +78,13 @@ pub(super) fn finalize_sandbox(
                     Ok((p.clone(), sb.sandbox_path(p)?, fl))
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let h = nexus_ast_tool::hold::create(&hold_dir, &sb.authoritative_root, entries)?;
+            let h = nexus_ast_tool::hold::create(hold_dir, &sb.authoritative_root, entries)?;
             println!(
                 "==> [Hold] {} file(s) held as {}. Nothing written to target. Review: nexus_ast_tool review --hold {}  |  Apply: nexus_ast_tool promote --hold {}",
                 h.files.len(), h.id, h.id, h.id
             );
         } else if tests_passed && fixed_count > 0 && !sandbox_modified_files.is_empty() {
-            let count = sb.promote(&sandbox_modified_files)?;
+            let count = sb.promote(sandbox_modified_files)?;
             println!(
                 "==> [Sandbox] Promoted {} file(s) containing only accepted patches; {} finding(s) remain open (rejected/unconfirmed/failed) and need manual work.", count, failed_fix_count + unconfirmed_count
             );
@@ -164,12 +164,12 @@ pub(super) fn write_reports(
         });
 
         if let Some(ref sarif_path) = sarif_out {
-            let sarif_str = render_sarif(&audit_records, &rules, &scan_path)?;
+            let sarif_str = render_sarif(audit_records, rules, scan_path)?;
             fs::write(sarif_path, sarif_str)?;
             println!("\n==> [Report Generator] 📄 SARIF 2.1.0 written to {}", sarif_path.display());
         }
         if let Some(ref j_path) = json_out {
-            let json_str = render_json(&audit_records, summary_json.clone())?;
+            let json_str = render_json(audit_records, summary_json.clone())?;
             fs::write(j_path, json_str)?;
             println!("==> [Report Generator] 📄 JSON written to {}", j_path.display());
         }
@@ -179,7 +179,7 @@ pub(super) fn write_reports(
                 let out_path =
                     sarif_out.clone().unwrap_or_else(|| PathBuf::from("bounty_report.sarif"));
                 if sarif_out.is_none() {
-                    let sarif_str = render_sarif(&audit_records, &rules, &scan_path)?;
+                    let sarif_str = render_sarif(audit_records, rules, scan_path)?;
                     fs::write(&out_path, sarif_str)?;
                     println!("\n==> [Report Generator] 📄 {} generated.", out_path.display());
                 }
@@ -188,7 +188,7 @@ pub(super) fn write_reports(
                 let out_path =
                     json_out.clone().unwrap_or_else(|| PathBuf::from("bounty_report.json"));
                 if json_out.is_none() {
-                    let json_str = render_json(&audit_records, summary_json)?;
+                    let json_str = render_json(audit_records, summary_json)?;
                     fs::write(&out_path, json_str)?;
                     println!("\n==> [Report Generator] 📄 {} generated.", out_path.display());
                 }

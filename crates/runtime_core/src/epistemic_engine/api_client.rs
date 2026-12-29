@@ -187,6 +187,7 @@ fn build_openai_request(
     (endpoint.to_string(), p)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn send_provider_request(
     client: &Client,
     provider_name: &str,
@@ -278,6 +279,7 @@ async fn send_provider_request(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn check_provider_body_error(
     body: &Value,
     status: reqwest::StatusCode,

@@ -56,13 +56,7 @@ impl CoverageLedger {
         for line in &lines {
             let raw = if line.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK) {
                 chunk_line_path(line)
-            } else if let Some(rest) =
-                line.strip_prefix(READ_OK_MARKER).and_then(|r| r.strip_prefix(' '))
-            {
-                Some(rest.trim().to_string())
-            } else {
-                None
-            };
+            } else { line.strip_prefix(READ_OK_MARKER).and_then(|r| r.strip_prefix(' ')).map(|rest| rest.trim().to_string()) };
             if let Some(p) = raw {
                 let norm = normalize_workspace_path(&p);
                 if !norm.is_empty() && !seen.contains(&norm) {

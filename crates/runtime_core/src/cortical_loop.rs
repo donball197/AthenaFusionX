@@ -414,7 +414,7 @@ fn drop_superseded_reads(records: &mut Vec<crate::evidence_ledger::EvidenceRecor
         let header = &headers[next];
         next += 1;
         crate::evidence_markers::parse_read_path(header)
-            .map_or(true, |path| !headers[next..].iter().any(|h| mutates(h, path)))
+            .is_none_or(|path| !headers[next..].iter().any(|h| mutates(h, path)))
     });
 }
 

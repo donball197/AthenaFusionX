@@ -282,6 +282,7 @@ impl AthenaSovereignCore {
         TurnActionResult { turn_evidence, rust_mutated, snapshots }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn execute_single_action(
         &self,
         executor: &mut RoboticExecutor,

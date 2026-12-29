@@ -53,7 +53,7 @@ pub(super) fn auto_heal_finding(
     };
 
     let lines: Vec<&str> = file_source.lines().collect();
-    let Some((live_sink_start, live_sink_end)) = resolve_anchor(&file_source, &finding) else {
+    let Some((live_sink_start, live_sink_end)) = resolve_anchor(&file_source, finding) else {
         println!("        [ℹ️ Already Resolved] Sink lines no longer present. Marked clean.");
         state.already_resolved_count += 1;
         return Ok(());
@@ -211,7 +211,7 @@ fn verify_heal_poc(
 ) -> PocOutcome {
     let poc_result = if poc_verify {
         let outcome = verify_poc_against_patch(
-            &finding,
+            finding,
             &lines[effective_start.saturating_sub(5)
                 ..=(effective_end + 5).min(lines.len().saturating_sub(1))]
                 .join("\n"),
@@ -455,7 +455,7 @@ fn compute_effective_span(
 
     let taint = extract_query_var(&finding.sink_text).and_then(|var_name| {
         nexus_ast_tool::polyglot::find_concat_assignment(
-            &file_source,
+            file_source,
             &finding.language.tree_sitter_language(),
             &var_name,
             live_sink_line,
@@ -475,7 +475,7 @@ fn compute_effective_span(
     if taint.is_none() {
         if let Some((stmt_start, stmt_end)) = finding.language.enclosing_statement_lines(
             &finding.path,
-            &file_source,
+            file_source,
             eff_start + 1,
             eff_end + 1,
         ) {
@@ -501,7 +501,7 @@ fn compute_effective_span(
             {
                 if let Some((_, next_end)) = finding.language.enclosing_statement_lines(
                     &finding.path,
-                    &file_source,
+                    file_source,
                     eff_end + 2,
                     eff_end + 2,
                 ) {
@@ -552,7 +552,7 @@ fn check_candidate_issues(
     lang_str: &str,
     rules: &[SecurityRule],
 ) -> Vec<String> {
-    let mut issues = patch_static_issues(&file_source, &cs);
+    let mut issues = patch_static_issues(file_source, cs);
     // Auto-inject missing Python imports
     if finding.pattern_name.contains("PYTHON")
         && issues.iter().any(|i| i.contains("pyflakes: undefined name"))
@@ -581,8 +581,8 @@ fn check_candidate_issues(
     if let Err(sem_err) = PolyglotScanner::verify_semantic_integrity(
         &finding.pattern_name,
         finding.language,
-        &file_source,
-        &cand,
+        file_source,
+        cand,
     ) {
         issues.push(sem_err);
     }
@@ -664,19 +664,19 @@ fn check_candidate_issues(
     {
         issues.push("SQL f-string interpolation still present - use parameterized execute with bound parameters".to_string());
     }
-    let oe_r = finding.language.tree_sitter_error_count_for_path(&finding.path, &file_source);
-    let ne_r = finding.language.tree_sitter_error_count_for_path(&finding.path, &cs);
+    let oe_r = finding.language.tree_sitter_error_count_for_path(&finding.path, file_source);
+    let ne_r = finding.language.tree_sitter_error_count_for_path(&finding.path, cs);
     let ts_r = match (oe_r, ne_r) {
         (Some(0), Some(0)) => true,
         (Some(oe), Some(ne)) if oe > 0 && ne <= oe => {
-            finding.language.parses_cleanly_for_path(&finding.path, &cand)
+            finding.language.parses_cleanly_for_path(&finding.path, cand)
         }
         _ => false,
     };
     if !ts_r {
         issues.push("tree-sitter syntax check failed".to_string());
     } else if oe_r == Some(0) {
-        let (l_ok, l_diag) = external_lint_with_diag(&lang_str, &cs, &finding.path);
+        let (l_ok, l_diag) = external_lint_with_diag(lang_str, cs, &finding.path);
         if l_ok == Some(false) {
             issues.push(format!("compiler/lint error: {}", l_diag));
         }
@@ -684,7 +684,7 @@ fn check_candidate_issues(
     if issues.is_empty() {
         let ns = eff_start + 1;
         let ne = ns + cand.lines().count().saturating_sub(1);
-        let res = PolyglotScanner::scan_source(&finding.path, &cs, &rules);
+        let res = PolyglotScanner::scan_source(&finding.path, cs, rules);
         if res.iter().any(|f| {
             f.pattern_name == finding.pattern_name
                 && f.sink_start_line + 2 >= ns
@@ -740,7 +740,7 @@ fn generate_retry_patch(
             &finding.pattern_name,
             &effective_snippet,
             &ctx,
-            &lang_str,
+            lang_str,
         ) {
             Ok(r) => replacement = r,
             Err(e) => {
@@ -845,17 +845,17 @@ fn run_verification_gates(
 ) -> GateOutcome {
     // Gate 1: Formal Syntax Check (differential when original file has pre-existing syntax errors)
     let orig_errors =
-        finding.language.tree_sitter_error_count_for_path(&finding.path, &file_source);
-    let new_errors = finding.language.tree_sitter_error_count_for_path(&finding.path, &new_source);
+        finding.language.tree_sitter_error_count_for_path(&finding.path, file_source);
+    let new_errors = finding.language.tree_sitter_error_count_for_path(&finding.path, new_source);
     let ts_ok = match (orig_errors, new_errors) {
         (Some(0), Some(0)) => true,
         (Some(oe), Some(ne)) if oe > 0 && ne <= oe => {
-            finding.language.parses_cleanly_for_path(&finding.path, &cleaned_patch)
+            finding.language.parses_cleanly_for_path(&finding.path, cleaned_patch)
         }
         _ => false,
     };
     let lint = if ts_ok && orig_errors == Some(0) {
-        external_lint_with_diag(&lang_str, &new_source, &finding.path).0
+        external_lint_with_diag(lang_str, new_source, &finding.path).0
     } else {
         None
     };
@@ -867,8 +867,8 @@ fn run_verification_gates(
         match PolyglotScanner::verify_semantic_integrity(
             &finding.pattern_name,
             finding.language,
-            &file_source,
-            &cleaned_patch,
+            file_source,
+            cleaned_patch,
         ) {
             Ok(()) => true,
             Err(err) => {
@@ -884,7 +884,7 @@ fn run_verification_gates(
     let ast_ok = if syntax_ok && semantic_ok {
         let new_start = effective_start + 1;
         let new_end = new_start + patch_text.lines().count().saturating_sub(1);
-        let residuals = PolyglotScanner::scan_source(&finding.path, &new_source, &rules);
+        let residuals = PolyglotScanner::scan_source(&finding.path, new_source, rules);
         !residuals.iter().any(|f| {
             f.pattern_name == finding.pattern_name
                 && f.sink_start_line + 2 >= new_start
@@ -897,7 +897,7 @@ fn run_verification_gates(
     let mut static_error = String::new();
     let static_ok = if syntax_ok && semantic_ok && ast_ok && lang_str.eq_ignore_ascii_case("python")
     {
-        let mut issues = patch_static_issues(&file_source, &new_source);
+        let mut issues = patch_static_issues(file_source, new_source);
         if cleaned_patch.contains("json.loads") {
             let mut from = 0usize;
             while let Some(pos) = new_source[from..].find("dumps(") {

@@ -115,11 +115,10 @@ pub(crate) fn recover_goal_json(raw: &str) -> Option<serde_json::Value> {
                 depth -= 1;
                 if depth == 0 {
                     let candidate = &raw[i..=j];
-                    if candidate.contains("\"goal_satisfied\"") {
-                        if best.as_ref().map_or(true, |b| candidate.len() > b.len()) {
+                    if candidate.contains("\"goal_satisfied\"")
+                        && best.as_ref().is_none_or(|b| candidate.len() > b.len()) {
                             best = Some(candidate);
                         }
-                    }
                     break;
                 }
             }
