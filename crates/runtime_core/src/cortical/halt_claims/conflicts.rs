@@ -303,6 +303,18 @@ pub fn quoted_signature_conflicts(report: &str, evidence: &str) -> Vec<String> {
             continue;
         }
         let header = s.split('{').next().unwrap_or(s).trim();
+        let header = if header.starts_with("def ") || header.starts_with("async def ") {
+            if let Some(rp) = header.find(')') {
+                match header[rp..].find(':') {
+                    Some(colon) => header[..=rp + colon].trim(),
+                    None => header,
+                }
+            } else {
+                header
+            }
+        } else {
+            header
+        };
         let norm_sig = header.split_whitespace().collect::<Vec<_>>().join(" ");
         if norm_sig.len() >= 8 && !norm_read.contains(&norm_sig) && !norm_err.contains(&norm_sig) {
             let msg = format!("quoted signature `{}` does not match any READ_OK source text", s);
