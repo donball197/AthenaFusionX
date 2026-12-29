@@ -330,8 +330,16 @@ impl CorticalLoop {
         let already_injected =
             crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
                 .contains(crate::evidence_markers::tag::STUCK_HALT_INJECTED);
+        let has_unmet_command = session.contract.conditions.iter().any(|c| {
+            matches!(
+                c,
+                crate::completion_engine::CompletionCondition::CommandMarkerAcquired
+                    | crate::completion_engine::CompletionCondition::CommandExecutionVerified { .. }
+            ) && !crate::cortical::contract_advance::condition_is_met(c, &session.local_evidence)
+        });
         if !recon_done
             || already_injected
+            || has_unmet_command
             || session.contract.is_mutation_task
             || !session.contract.required_artifact_paths.is_empty()
         {

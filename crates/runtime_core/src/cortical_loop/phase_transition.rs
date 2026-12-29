@@ -549,7 +549,52 @@ fn try_completion_halt(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) -> Option<Phase
         ctx.evidence,
         1.0,
     );
+    let has_unmet_command = ctx.contract.conditions.iter().any(|c| {
+        matches!(
+            c,
+            crate::completion_engine::CompletionCondition::CommandMarkerAcquired
+                | crate::completion_engine::CompletionCondition::CommandExecutionVerified { .. }
+        ) && !crate::cortical::contract_advance::condition_is_met(c, ctx.evidence)
+    });
+    if recon_done
+        && has_unmet_command
+        && ctx.coverage_complete
+        && (!ctx.has_interior_gap && !ctx.has_gap)
+    {
+        let cmd = ctx.pending_verify_cmd.clone().unwrap_or_default();
+        let strategy = if cmd.is_empty() {
+            "execute_command".to_string()
+        } else {
+            format!("execute_command:{}", cmd)
+        };
+        let marker = if cmd.is_empty() {
+            "[VERIFY_CMD_PHASE]".to_string()
+        } else {
+            format!("[VERIFY_CMD_PHASE] {}", cmd)
+        };
+        let mut evidence_notes = Vec::new();
+        if !ctx.evidence.contains(&marker) {
+            let note = if cmd.is_empty() {
+                "execute the actual shell command from the objective (never emit command='execute_command')"
+            } else {
+                "execute this verification command"
+            };
+            evidence_notes.push(format!(
+                "\n{} (Reconnaissance complete; {} via `execute_command` before halting.)\n",
+                marker, note
+            ));
+        }
+        return Some(PhaseDecision {
+            active_strategy: strategy.clone(),
+            logs: vec![format!(
+                "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m Reconnaissance complete; forcing command `{}`.",
+                strategy
+            )],
+            evidence_notes,
+        });
+    }
     let recon_halt_ready = ctx.coverage_complete
+        && !has_unmet_command
         && ctx.compile_resolved
         && (!ctx.contract.is_mutation_task || ctx.mutation_satisfied)
         && ((ctx.contract.read_only && ctx.unwritten_targets.is_empty())
