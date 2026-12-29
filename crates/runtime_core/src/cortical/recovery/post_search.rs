@@ -129,7 +129,7 @@ impl CorticalLoop {
 mod halt_guard_tests {
     #[test]
     fn post_search_expansion_has_halt_guard() {
-        let source = include_str!("post_search.rs");
+        let source = include_str!("post_search.rs").split("#[cfg(test)]").next().unwrap_or("");
         assert!(
             source.contains(
                 r#"if active_strategy == "halt" || active_strategy.starts_with("halt:") {"#
