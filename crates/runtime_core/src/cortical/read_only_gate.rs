@@ -217,7 +217,7 @@ fn curl_is_safe(args: &[String]) -> bool {
         }
         if matches!(arg, "-m" | "--max-time" | "--connect-timeout" | "-w" | "--write-out" | "-A" | "--user-agent" | "-e" | "--referer") {
             let Some(val) = args.get(i + 1) else { return false };
-            if val.is_empty() || val.starts_with('@') || val.starts_with('-') {
+            if val.is_empty() || val.starts_with('@') || val.starts_with('-') || val.contains("%output{") {
                 return false;
             }
             i += 2;
@@ -225,7 +225,7 @@ fn curl_is_safe(args: &[String]) -> bool {
         }
         if ["--max-time=", "--connect-timeout=", "--write-out=", "--user-agent=", "--referer="]
             .iter()
-            .any(|p| arg.strip_prefix(p).is_some_and(|v| !v.is_empty() && !v.starts_with('@')))
+            .any(|p| arg.strip_prefix(p).is_some_and(|v| !v.is_empty() && !v.starts_with('@') && !v.contains("%output{")))
         {
             i += 1;
             continue;
