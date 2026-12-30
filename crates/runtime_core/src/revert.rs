@@ -21,6 +21,7 @@ fn repo_root(dir: &Path) -> Result<PathBuf, String> {
     PathBuf::from(s).canonicalize().map_err(|e| e.to_string())
 }
 
+#[cfg(test)]
 fn governing_repo(outer_root: &Path, target: &Path) -> PathBuf {
     let mut cur = target.parent();
     while let Some(dir) = cur {
@@ -39,6 +40,7 @@ fn governing_repo(outer_root: &Path, target: &Path) -> PathBuf {
 }
 
 /// Ok(true) = tracked, Ok(false) = git says unknown path, Err = git failed.
+#[cfg(test)]
 fn is_tracked(dir: &Path, spec: &str) -> Result<bool, String> {
     let out = git(dir)
         .args(["ls-files", "--error-unmatch", "--", spec])
@@ -52,6 +54,7 @@ fn is_tracked(dir: &Path, spec: &str) -> Result<bool, String> {
 }
 
 /// Returns Ok(()) only when `path` is back to its pre-mutation state.
+#[cfg(test)]
 pub(crate) fn revert_mutation_path(path: &str) -> Result<(), String> {
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     revert_in(&cwd, path, &|dir, spec| {
@@ -64,6 +67,7 @@ pub(crate) fn revert_mutation_path(path: &str) -> Result<(), String> {
 
 /// `dir` is where relative `path`s resolve and where git runs.
 /// `checkout` restores one tracked pathspec and reports success.
+#[cfg(test)]
 fn revert_in(dir: &Path, path: &str, checkout: &dyn Fn(&Path, &str) -> bool) -> Result<(), String> {
     let root = repo_root(dir)?;
     let dir_canon = dir.canonicalize().map_err(|e| e.to_string())?;

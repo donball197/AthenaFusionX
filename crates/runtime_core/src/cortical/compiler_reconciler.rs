@@ -89,6 +89,7 @@ impl CorticalLoop {
         let target = match CompilerGate::resolve_target(mutated_paths).await {
             Ok(target) => target,
             Err(error) => {
+                accumulate_active_mutation_paths(session, mutated_paths);
                 let message = format!("[COMPILER_FAULT] {}", error);
                 self.log(format!("\x1b[1;31m>> [COMPILER CRITIC] {}\x1b[0m", message));
                 session.local_evidence.truncate(evidence_checkpoint);
@@ -139,7 +140,7 @@ impl CorticalLoop {
         latest_evidence: &mut String,
     ) -> CompilerVerificationOutcome {
         session.compile_remediation.reset();
-        session.mutation_snapshots.clear();
+        session.active_mutation_paths.clear();
 
         let mut success_evidence = String::new();
         success_evidence.push('\n');
@@ -191,7 +192,8 @@ impl CorticalLoop {
         let decision = session.compile_remediation.classify(false);
         match &decision {
             CompileDecision::RetainForRetry { iteration } => {
-                session.active_mutation_paths = mutated_paths.to_vec();
+                accumulate_active_mutation_paths(session, mutated_paths);
+                prune_inactive_rs_snapshots(session);
                 self.log(format!(
                     "\x1b[1;33m>> [COMPILER CRITIC] Physical compile verification FAILED (iteration {}/{}). Retaining mutation; feeding diagnostic to strategist.\x1b[0m",
                     iteration, COMPILE_RETRY_BUDGET
@@ -238,7 +240,8 @@ impl CorticalLoop {
             total_iterations
         ));
 
-        let revert_all_succeeded = revert_and_audit_paths(mutated_paths);
+        accumulate_active_mutation_paths(session, mutated_paths);
+        let revert_all_succeeded = revert_and_audit_paths(session, &session.active_mutation_paths);
         session.local_evidence.truncate(evidence_checkpoint);
 
         if let Some(evidence) = format_compile_failure_evidence(decision, packages, err_preview) {
@@ -251,8 +254,9 @@ impl CorticalLoop {
             session.mutation_snapshots.clear();
             session.active_mutation_paths.clear();
         } else {
+            prune_inactive_rs_snapshots(session);
             session.local_evidence.push_str(
-                "[COMPILE_REVERT_FAILED] One or more `git checkout` reverts did not succeed. Source may still be broken. The remediation episode remains open.\n",
+                "[COMPILE_REVERT_FAILED] One or more snapshot reverts did not succeed. Source may still be broken. The remediation episode remains open.\n",
             );
         }
 
@@ -286,7 +290,8 @@ impl CorticalLoop {
                 .to_string(),
         );
 
-        let revert_all_succeeded = revert_and_audit_paths(mutated_paths);
+        accumulate_active_mutation_paths(session, mutated_paths);
+        let revert_all_succeeded = revert_and_audit_paths(session, &session.active_mutation_paths);
         session.local_evidence.truncate(evidence_checkpoint);
         session.local_evidence.push_str(&format!(
             "[COMPILE_FAIL] Physical compiler verification failed (internal inconsistency path; reverted={}).\n{}\n",
@@ -298,6 +303,7 @@ impl CorticalLoop {
             session.mutation_snapshots.clear();
             session.active_mutation_paths.clear();
         } else {
+            prune_inactive_rs_snapshots(session);
             session.local_evidence.push_str(
                 "[COMPILE_REVERT_FAILED] Internal inconsistency path: revert did not complete. Episode remains open.\n",
             );
@@ -321,7 +327,8 @@ impl CorticalLoop {
 
         match &decision {
             CompileDecision::RetainForRetry { iteration } => {
-                session.active_mutation_paths = mutated_paths.to_vec();
+                accumulate_active_mutation_paths(session, mutated_paths);
+                prune_inactive_rs_snapshots(session);
                 session.local_evidence.push_str(&format!(
                     "[COMPILER_FAULT_RETRY] iteration {}/{}\n",
                     iteration, COMPILE_RETRY_BUDGET
@@ -330,6 +337,8 @@ impl CorticalLoop {
                 session.local_evidence.push('\n');
             }
             CompileDecision::BudgetExhausted { total_iterations } => {
+                accumulate_active_mutation_paths(session, mutated_paths);
+                prune_inactive_rs_snapshots(session);
                 session.local_evidence.push_str(&format!(
                     "[COMPILER_FAULT_BUDGET_EXHAUSTED] {} failed compiler-verification attempts; mutations were NOT reverted because the compiler did not run.\n",
                     total_iterations
@@ -337,10 +346,10 @@ impl CorticalLoop {
                 session.local_evidence.push_str(&message);
                 session.local_evidence.push('\n');
                 session.compile_remediation.reset();
-                session.mutation_snapshots.clear();
-                session.active_mutation_paths.clear();
             }
             CompileDecision::Success => {
+                accumulate_active_mutation_paths(session, mutated_paths);
+                prune_inactive_rs_snapshots(session);
                 session.local_evidence.push_str(&message);
                 session.local_evidence.push('\n');
             }
@@ -416,10 +425,36 @@ fn target_package_labels(target: &RustVerificationTarget) -> Vec<String> {
     }
 }
 
-fn revert_and_audit_paths(mutated_paths: &[String]) -> bool {
+fn accumulate_active_mutation_paths(session: &mut EpistemicSession, paths: &[String]) {
+    for path in paths {
+        let norm = norm_path(path).to_string();
+        if !norm.is_empty() && !session.active_mutation_paths.contains(&norm) {
+            session.active_mutation_paths.push(norm);
+        }
+    }
+}
+
+fn prune_inactive_rs_snapshots(session: &mut EpistemicSession) {
+    session.mutation_snapshots.retain(|path, _| {
+        !path.ends_with(".rs") || session.active_mutation_paths.contains(path)
+    });
+}
+
+fn revert_and_audit_paths(session: &EpistemicSession, paths: &[String]) -> bool {
     let mut revert_all_succeeded = true;
-    for path in mutated_paths {
-        let res = crate::revert::revert_mutation_path(path);
+    for path in paths {
+        let res = match session.mutation_snapshots.get(path) {
+            Some(Ok(snap)) => {
+                let report = snap.restore_and_verify_no_journal();
+                if report.verified {
+                    Ok(())
+                } else {
+                    Err(report.detail)
+                }
+            }
+            Some(Err(e)) => Err(format!("no snapshot: {e}")),
+            None => Err("no snapshot recorded".to_string()),
+        };
         let ok = res.is_ok();
         if !ok {
             revert_all_succeeded = false;
@@ -443,4 +478,122 @@ fn revert_and_audit_paths(mutated_paths: &[String]) -> bool {
         }
     }
     revert_all_succeeded
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::revert::MutationSnapshot;
+    use std::path::PathBuf;
+
+    struct Scratch(PathBuf);
+    impl Scratch {
+        fn new() -> Self {
+            let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join(format!(".reconciler-test-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn multi_file_retry_accumulates_and_reverts_all_via_snapshots() {
+        let dir = Scratch::new();
+        let a = dir.0.join("a.rs");
+        let b = dir.0.join("b.rs");
+        std::fs::write(&a, "fn a() -> i32 { 1 }\n").unwrap();
+        std::fs::write(&b, "fn b() -> i32 { 2 }\n").unwrap();
+
+        let mut session = EpistemicSession::new("test");
+        session
+            .mutation_snapshots
+            .insert("a.rs".to_string(), MutationSnapshot::capture_in(&dir.0, "a.rs"));
+        std::fs::write(&a, "fn a() -> { broken }\n").unwrap();
+        accumulate_active_mutation_paths(&mut session, &["a.rs".to_string()]);
+
+        session
+            .mutation_snapshots
+            .insert("b.rs".to_string(), MutationSnapshot::capture_in(&dir.0, "b.rs"));
+        std::fs::write(&b, "fn b() -> { broken }\n").unwrap();
+        accumulate_active_mutation_paths(&mut session, &["b.rs".to_string()]);
+        accumulate_active_mutation_paths(&mut session, &["a.rs".to_string()]);
+        prune_inactive_rs_snapshots(&mut session);
+
+        assert_eq!(session.active_mutation_paths, vec!["a.rs".to_string(), "b.rs".to_string()]);
+        assert!(revert_and_audit_paths(&session, &session.active_mutation_paths));
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "fn a() -> i32 { 1 }\n");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "fn b() -> i32 { 2 }\n");
+    }
+
+    #[test]
+    fn compiler_fault_exhaustion_retains_state_for_rollback_active_mutations() {
+        let dir = Scratch::new();
+        let a = dir.0.join("a.rs");
+        let b = dir.0.join("b.rs");
+        std::fs::write(&a, "orig a\n").unwrap();
+        std::fs::write(&b, "orig b\n").unwrap();
+
+        let mut session = EpistemicSession::new("test");
+        session
+            .mutation_snapshots
+            .insert("a.rs".to_string(), MutationSnapshot::capture_in(&dir.0, "a.rs"));
+        std::fs::write(&a, "broken a\n").unwrap();
+        accumulate_active_mutation_paths(&mut session, &["a.rs".to_string()]);
+
+        session
+            .mutation_snapshots
+            .insert("b.rs".to_string(), MutationSnapshot::capture_in(&dir.0, "b.rs"));
+        std::fs::write(&b, "broken b\n").unwrap();
+        accumulate_active_mutation_paths(&mut session, &["b.rs".to_string()]);
+
+        for _ in 0..=COMPILE_RETRY_BUDGET {
+            let _ = session.compile_remediation.classify(false);
+        }
+        // Mirrors handle_compile_execution_fault(BudgetExhausted): reset remediation
+        // without dropping active_mutation_paths or mutation_snapshots.
+        session.compile_remediation.reset();
+        prune_inactive_rs_snapshots(&mut session);
+
+        // Matches ignite.rs rollback guard:
+        assert!(session.compile_remediation.is_active() || !session.active_mutation_paths.is_empty());
+        assert!(CorticalLoop::rollback_active_mutations(&mut session));
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "orig a\n");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "orig b\n");
+        assert!(session.active_mutation_paths.is_empty());
+        assert!(session.mutation_snapshots.is_empty());
+    }
+
+    #[test]
+    fn prune_inactive_rs_snapshots_preserves_active_rs_and_non_rs() {
+        let dir = Scratch::new();
+        let a = dir.0.join("a.rs");
+        let stale = dir.0.join("stale.rs");
+        let cargo = dir.0.join("Cargo.toml");
+        std::fs::write(&a, "a\n").unwrap();
+        std::fs::write(&stale, "s\n").unwrap();
+        std::fs::write(&cargo, "[package]\n").unwrap();
+
+        let mut session = EpistemicSession::new("test");
+        session
+            .mutation_snapshots
+            .insert("a.rs".to_string(), MutationSnapshot::capture_in(&dir.0, "a.rs"));
+        session
+            .mutation_snapshots
+            .insert("stale.rs".to_string(), MutationSnapshot::capture_in(&dir.0, "stale.rs"));
+        session
+            .mutation_snapshots
+            .insert("Cargo.toml".to_string(), MutationSnapshot::capture_in(&dir.0, "Cargo.toml"));
+        session.active_mutation_paths.push("a.rs".to_string());
+
+        prune_inactive_rs_snapshots(&mut session);
+
+        assert!(session.mutation_snapshots.contains_key("a.rs"));
+        assert!(!session.mutation_snapshots.contains_key("stale.rs"));
+        assert!(session.mutation_snapshots.contains_key("Cargo.toml"));
+    }
 }

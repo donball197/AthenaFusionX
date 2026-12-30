@@ -38,7 +38,7 @@ impl CorticalLoop {
             mutation_path.as_deref(),
         );
 
-        match EpistemicEngine::evaluate_evidence(
+        let result = match EpistemicEngine::evaluate_evidence(
             &self.client,
             &self.api_key,
             &h_content,
@@ -74,7 +74,12 @@ impl CorticalLoop {
                 )
                 .await
             }
+        };
+
+        if !session.compile_remediation.is_active() && session.active_mutation_paths.is_empty() {
+            session.mutation_snapshots.clear();
         }
+        result
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -250,9 +255,18 @@ impl CorticalLoop {
             return;
         };
 
-        // argv form: a path containing shell metacharacters
-        // cannot be interpreted as a second command.
-        let revert_res = crate::revert::revert_mutation_path(path);
+        let revert_res = match session.mutation_snapshots.get(path) {
+            Some(Ok(snap)) => {
+                let report = snap.restore_and_verify_no_journal();
+                if report.verified {
+                    Ok(())
+                } else {
+                    Err(report.detail)
+                }
+            }
+            Some(Err(e)) => Err(format!("no snapshot: {e}")),
+            None => Err("no snapshot recorded".to_string()),
+        };
         let revert_ok = revert_res.is_ok();
         let rev_label = if revert_ok { "revert:eval_ok" } else { "revert:eval_failed" };
         let rev_detail = match &revert_res {
@@ -288,6 +302,9 @@ impl CorticalLoop {
                 session.local_evidence.replace_range(pos..pos + evidence.len(), "");
             }
         } else {
+            if !session.active_mutation_paths.iter().any(|p| p == path) {
+                session.active_mutation_paths.push(path.to_string());
+            }
             session.local_evidence.push_str(
                 "[NEGATIVE_CONFIDENCE_REVERT_FAILED] Mutation revert did not succeed. Evidence preserved and active mutation path retained.\n",
             );

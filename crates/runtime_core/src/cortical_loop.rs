@@ -139,7 +139,7 @@ impl CorticalLoop {
     /// Revert the active mutation set without losing remediation state when
     /// any individual checkout fails. A failed revert means the source may
     /// still be broken, so the compile-remediation episode must remain active.
-    fn rollback_active_mutations(session: &mut EpistemicSession) -> bool {
+    pub(crate) fn rollback_active_mutations(session: &mut EpistemicSession) -> bool {
         let mut all_succeeded = true;
 
         for path in &session.active_mutation_paths {

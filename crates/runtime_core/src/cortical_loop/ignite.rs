@@ -548,6 +548,7 @@ impl CorticalLoop {
                 } else {
                     self.log("\x1b[1;31m>> [SUBGOAL_BUDGET_EXHAUSTED] Cognitive call limit reached. Node finalized.\x1b[0m".to_string());
                     if !session.compile_remediation.is_active()
+                        && session.active_mutation_paths.is_empty()
                         && only_pass_count_rejected(&session.local_evidence)
                         && Self::evidence_satisfies_contract(session)
                     {
@@ -557,7 +558,9 @@ impl CorticalLoop {
                             evidence: session.local_evidence.clone(),
                         });
                     }
-                    if session.compile_remediation.is_active() {
+                    if session.compile_remediation.is_active()
+                        || !session.active_mutation_paths.is_empty()
+                    {
                         Self::rollback_active_mutations(session);
                     }
 
@@ -611,7 +614,9 @@ impl CorticalLoop {
                 });
             }
 
-            if session.compile_remediation.is_active() {
+            if session.compile_remediation.is_active()
+                || !session.active_mutation_paths.is_empty()
+            {
                 Self::rollback_active_mutations(session);
             }
 
@@ -633,7 +638,10 @@ impl CorticalLoop {
             &session.contract.conditions,
             &session.contract.objective,
         );
-        if session.compile_remediation.is_active() && !expects_failure {
+        if (session.compile_remediation.is_active()
+            || !session.active_mutation_paths.is_empty())
+            && !expects_failure
+        {
             // Read before the call: a successful rollback clears it.
             let had_paths = !session.active_mutation_paths.is_empty();
             let rollback_ok = Self::rollback_active_mutations(session);

@@ -42,11 +42,18 @@ fn attempted_action_path(action: &AgentAction) -> Option<String> {
     }
 }
 
+fn normalize_rel_path(path: &str) -> String {
+    path.trim().trim_start_matches("./").to_string()
+}
+
 fn register_mutation_targets(action: &AgentAction, batch: &mut ExecuteBatchState) {
     if let AgentAction::AtomicPatch { _thought_process: None, patches, .. } = action {
         for p in patches {
-            batch.mutation_paths.push(p.path.clone());
-            if p.path.ends_with(".rs") {
+            let norm = normalize_rel_path(&p.path);
+            if !norm.is_empty() && !batch.mutation_paths.contains(&norm) {
+                batch.mutation_paths.push(norm.clone());
+            }
+            if norm.ends_with(".rs") {
                 batch.rust_files_mutated = true;
             }
         }
@@ -78,8 +85,11 @@ fn register_mutation_targets(action: &AgentAction, batch: &mut ExecuteBatchState
             let clean = token.trim_matches(|c: char| {
                 !c.is_alphanumeric() && c != '.' && c != '/' && c != '_' && c != '-'
             });
-            if cmd_may_write && clean.len() > 3 && clean.ends_with(".rs") {
-                batch.mutation_paths.push(clean.to_string());
+            let norm = normalize_rel_path(clean);
+            if cmd_may_write && norm.len() > 3 && norm.ends_with(".rs") {
+                if !batch.mutation_paths.contains(&norm) {
+                    batch.mutation_paths.push(norm);
+                }
                 batch.rust_files_mutated = true;
             }
         }
@@ -88,14 +98,16 @@ fn register_mutation_targets(action: &AgentAction, batch: &mut ExecuteBatchState
         AgentAction::WriteFile { _thought_process: None, path, .. }
         | AgentAction::DiffPatch { _thought_process: None, path, .. }
         | AgentAction::PatchFunction { _thought_process: None, path, .. }
-        | AgentAction::ReplaceLines { _thought_process: None, path, .. } => Some(path.clone()),
+        | AgentAction::ReplaceLines { _thought_process: None, path, .. } => {
+            Some(normalize_rel_path(path))
+        }
         AgentAction::SynthesizeReport { _thought_process: None, output_path, .. } => {
-            Some(output_path.clone())
+            Some(normalize_rel_path(output_path))
         }
         _ => None,
     };
     if let Some(path) = mutation_path {
-        if !batch.mutation_paths.contains(&path) {
+        if !path.is_empty() && !batch.mutation_paths.contains(&path) {
             batch.mutation_paths.push(path.clone());
         }
         if path.ends_with(".rs") {
@@ -285,9 +297,6 @@ impl CorticalLoop {
 
         let intent = IntentContract::new(proposal, belief);
         let capability = capability_for(&action);
-        let mutation_paths_checkpoint = batch.mutation_paths.len();
-        let rust_files_mutated_checkpoint = batch.rust_files_mutated;
-        register_mutation_targets(&action, batch);
 
         let action_is_halt = matches!(&action, AgentAction::Halt { _thought_process: None, .. });
         let executed_action_json = serde_json::to_string(&action)
@@ -307,8 +316,6 @@ impl CorticalLoop {
         ) {
             Ok(command) => command,
             Err(error) => {
-                batch.mutation_paths.truncate(mutation_paths_checkpoint);
-                batch.rust_files_mutated = rust_files_mutated_checkpoint;
                 self.record_translation_rejection(
                     session,
                     &action_snapshot,
@@ -330,17 +337,22 @@ impl CorticalLoop {
                 )
             })
         {
-            batch.mutation_paths.truncate(mutation_paths_checkpoint);
-            batch.rust_files_mutated = rust_files_mutated_checkpoint;
             self.record_action_gate_denial(session, &action_snapshot, proposal, &gate_err);
             return Ok(());
         }
 
+        let mutation_paths_checkpoint = batch.mutation_paths.len();
+        let rust_files_mutated_checkpoint = batch.rust_files_mutated;
+        register_mutation_targets(&action_snapshot, batch);
+
+        let mut newly_snapshotted = Vec::new();
         for path in &batch.mutation_paths[mutation_paths_checkpoint..] {
-            session
-                .mutation_snapshots
-                .entry(path.clone())
-                .or_insert_with(|| crate::revert::MutationSnapshot::capture(path));
+            if !session.mutation_snapshots.contains_key(path) {
+                session
+                    .mutation_snapshots
+                    .insert(path.clone(), crate::revert::MutationSnapshot::capture(path));
+                newly_snapshotted.push(path.clone());
+            }
         }
 
         // ActionGate approved: record attempt before execution so blocked actions never leak.
@@ -368,6 +380,11 @@ impl CorticalLoop {
             )
             .await;
         if rollback_mutation {
+            for path in newly_snapshotted {
+                if !session.active_mutation_paths.contains(&path) {
+                    session.mutation_snapshots.remove(&path);
+                }
+            }
             batch.mutation_paths.truncate(mutation_paths_checkpoint);
             batch.rust_files_mutated = rust_files_mutated_checkpoint;
         }
@@ -476,7 +493,8 @@ impl CorticalLoop {
                 let ev_trim = ev.trim_start();
                 let rejected = ev_trim
                     .starts_with(crate::evidence_markers::tag::REPLACE_LINES_REJECTED)
-                    || ev_trim.starts_with(crate::evidence_markers::tag::DIFF_PATCH_REJECTED);
+                    || ev_trim.starts_with(crate::evidence_markers::tag::DIFF_PATCH_REJECTED)
+                    || ev_trim.starts_with(crate::evidence_markers::tag::ACTION_FAILED);
                 let outcome_label =
                     if rejected { "exec:outcome_rejected" } else { "exec:outcome_ok" };
                 self.record_exec_journal_event(
