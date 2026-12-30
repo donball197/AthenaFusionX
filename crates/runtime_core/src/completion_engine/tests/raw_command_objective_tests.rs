@@ -79,3 +79,18 @@ fn verify_with_pytest_binds_exact_command() {
         c.conditions
     );
 }
+
+#[test]
+fn planner_node_mission_rebinds_rustc() {
+    let m = "OBJECTIVE: Create tmp/stress/a2/lib.rs. Compile it standalone with rustc --test and run the test binary.\nASSIGNED ROLE: CodeAnalyzer\n\nMANDATORY NODE SUCCESS CRITERIA:\n- CMD_OK: rustc --test -o tmp/stress/a2/tmp/stress/a2/libtest tmp/stress/a2/lib.rs && ./tmp/stress/a2/libtest\n\nNODE COMPLETION RULE: x\n\nROOT DIRECTIVE CONTEXT:\nr\n\nLINEAGE CONTEXT:\n";
+    let c = SubgoalCompletionEngine::infer_contract("t", m);
+    assert!(
+        c.conditions.iter().any(|x| matches!(
+            x,
+            CompletionCondition::CommandExecutionVerified { command }
+                if command == "rustc --test tmp/stress/a2/lib.rs -o /tmp/nexus_rtest && /tmp/nexus_rtest"
+        )),
+        "{:?}",
+        c.conditions
+    );
+}

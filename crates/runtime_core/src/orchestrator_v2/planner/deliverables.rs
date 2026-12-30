@@ -172,6 +172,35 @@ fn directive_expects_failure(directive: &str) -> bool {
     .any(|p| l.contains(p))
 }
 
+fn normalize_planner_rustc_test_criteria(graph: &mut TaskGraph, directive: &str) {
+    for node in graph.nodes.values_mut() {
+        let Some(canonical) = crate::completion_engine::rustc_test_command(&node.objective)
+            .or_else(|| crate::completion_engine::rustc_test_command(directive))
+        else {
+            continue;
+        };
+        for criterion in &mut node.success_criteria {
+            let trimmed = criterion.trim();
+            let prefix = if trimmed.starts_with("CMD_OK:") {
+                Some("CMD_OK:")
+            } else if trimmed.starts_with("COMMAND_OK:") {
+                Some("COMMAND_OK:")
+            } else {
+                None
+            };
+            if let Some(p) = prefix {
+                let cmd = trimmed[p.len()..].trim();
+                if cmd.contains("rustc --test")
+                    && !node.objective.contains(cmd)
+                    && !directive.contains(cmd)
+                {
+                    *criterion = format!("{p}{canonical}");
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn apply_command_deliverable_criterion(graph: &mut TaskGraph, directive: &str) {
     if directive_expects_failure(directive) {
         for n in graph.nodes.values_mut() {
@@ -194,6 +223,7 @@ pub(super) fn apply_command_deliverable_criterion(graph: &mut TaskGraph, directi
     if directive_is_read_only(directive) && directive_has_audit_intent(directive) {
         return;
     }
+    normalize_planner_rustc_test_criteria(graph, directive);
     let Some(cmd) = crate::completion_engine::extract_required_command(directive) else {
         return;
     };
@@ -562,5 +592,69 @@ mod expected_failure_tests {
         assert!(f("compile it with rustc. The task succeeds only if the compile fails and the error is quoted."));
         assert!(!f("run the tests and fix any failures"));
         assert!(!f("compile it and report the pass count"));
+    }
+}
+
+#[cfg(test)]
+mod planner_rustc_binding_tests {
+    use super::apply_command_deliverable_criterion;
+    use crate::completion_engine::{CompletionCondition, SubgoalCompletionEngine};
+    use crate::orchestrator_v2::task_graph::{TaskExecutionState, TaskGraph, TaskNode, TaskStatus};
+    use std::collections::HashMap;
+
+    fn mk_node(objective: &str, criteria: Vec<&str>) -> TaskGraph {
+        let mut nodes = HashMap::new();
+        nodes.insert(
+            "task_1".to_string(),
+            TaskNode {
+                id: "task_1".to_string(),
+                deps: vec![],
+                required_agent: "CodeAnalyzer".to_string(),
+                status: TaskStatus::Pending,
+                objective: objective.to_string(),
+                success_criteria: criteria.into_iter().map(str::to_string).collect(),
+                execution_state: TaskExecutionState::default(),
+                output_evidence: None,
+                priority: 1,
+            },
+        );
+        TaskGraph { nodes }
+    }
+
+    #[test]
+    fn normalizes_planner_hallucinated_rustc_test_criterion_and_matches_completion_engine() {
+        let directive = "Create tmp/stress/a2/lib.rs with fib. Compile it standalone with `rustc --test` and run the test binary.";
+        let bad = "CMD_OK: rustc --test -o tmp/stress/a2/tmp/stress/a2/libtest tmp/stress/a2/lib.rs && ./tmp/stress/a2/libtest";
+        let mut graph = mk_node(directive, vec!["WRITE_OK:tmp/stress/a2/lib.rs", bad]);
+        apply_command_deliverable_criterion(&mut graph, directive);
+
+        let expected_cmd = "rustc --test tmp/stress/a2/lib.rs -o /tmp/nexus_rtest && /tmp/nexus_rtest";
+        assert_eq!(
+            graph.nodes["task_1"].success_criteria,
+            vec![
+                "WRITE_OK:tmp/stress/a2/lib.rs".to_string(),
+                format!("CMD_OK:{expected_cmd}"),
+            ]
+        );
+
+        let mission = format!(
+            "OBJECTIVE: {directive}\n\nMANDATORY NODE SUCCESS CRITERIA:\n- {}\n- {}",
+            graph.nodes["task_1"].success_criteria[0], graph.nodes["task_1"].success_criteria[1]
+        );
+        let contract = SubgoalCompletionEngine::infer_contract("task_1", &mission);
+        assert!(contract.conditions.iter().any(|c| matches!(
+            c,
+            CompletionCondition::CommandExecutionVerified { command } if command == expected_cmd
+        )));
+    }
+
+    #[test]
+    fn preserves_explicit_user_rustc_test_command() {
+        let explicit = "rustc --test -o a/custom a/lib.rs && ./a/custom";
+        let directive = format!("Compile a/lib.rs with `{explicit}` (rustc --test) and run the test binary.");
+        let crit = format!("CMD_OK:{explicit}");
+        let mut graph = mk_node(&directive, vec![&crit]);
+        apply_command_deliverable_criterion(&mut graph, &directive);
+        assert_eq!(graph.nodes["task_1"].success_criteria, vec![crit]);
     }
 }

@@ -146,7 +146,7 @@ mod mission_scopes;
 mod objective_classifier;
 pub(crate) use artifact_extractor::extract_required_artifact_paths;
 pub(crate) use command_parser::extract_required_command;
-pub(crate) use declared_criteria::extract_all_named_targets;
+pub(crate) use declared_criteria::{extract_all_named_targets, rustc_test_command};
 use declared_criteria::{declared_criteria_contract, detect_read_only, has_declared_bare_marker};
 pub(crate) use mission_scopes::MissionScopes;
 pub(crate) use objective_classifier::{

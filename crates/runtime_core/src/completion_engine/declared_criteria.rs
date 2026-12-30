@@ -244,6 +244,17 @@ fn append_declared_command_conditions(
             }
         }
     }
+    // Planner-authored `rustc --test` lines are not user commands: rebind from the prose.
+    if let Some(i) = full_text.find(criteria_text) {
+        let prose = &full_text[..i];
+        if let Some(canonical) = rustc_test_command(prose) {
+            for cmd in named_cmds.iter_mut() {
+                if cmd.contains("rustc --test") && !prose.contains(cmd.as_str()) {
+                    *cmd = canonical.clone();
+                }
+            }
+        }
+    }
     if !named_cmds.is_empty() {
         for command in named_cmds {
             conditions.push(CompletionCondition::CommandExecutionVerified { command });
@@ -424,7 +435,7 @@ pub(super) fn declared_criteria_contract(
     })
 }
 /// `rustc --test` objectives that name one .rs file get an exact command.
-fn rustc_test_command(objective: &str) -> Option<String> {
+pub(crate) fn rustc_test_command(objective: &str) -> Option<String> {
     let lower = objective.to_ascii_lowercase();
     if !lower.contains("rustc --test") || !lower.contains("test binary") {
         return None;
@@ -460,6 +471,31 @@ fn rustc_test_command(objective: &str) -> Option<String> {
 #[cfg(test)]
 mod rustc_binding_tests {
     use super::rustc_test_command;
+
+    #[test]
+    fn planner_command_is_rebound_but_user_command_is_kept() {
+        use super::append_declared_command_conditions as append;
+        use crate::completion_engine::CompletionCondition as CC;
+
+        let bad = "rustc --test -o a/a/libtest a/lib.rs && ./a/libtest";
+        let bound = |prose: &str| {
+            let criteria = format!("CMD_OK: {bad}\n");
+            let full = format!("{prose}\nSUCCESS CRITERIA:\n{criteria}");
+            let mut conditions = Vec::new();
+            append(&criteria, &full, true, &mut conditions);
+            match conditions.as_slice() {
+                [CC::CommandExecutionVerified { command }] => command.clone(),
+                _ => panic!("expected exactly one command condition"),
+            }
+        };
+
+        assert_eq!(
+            bound("Create a/lib.rs. Compile it with rustc --test and run the test binary."),
+            "rustc --test a/lib.rs -o /tmp/nexus_rtest && /tmp/nexus_rtest"
+        );
+        let asked = format!("For a/lib.rs run `{bad}` (rustc --test), then the test binary.");
+        assert_eq!(bound(&asked), bad);
+    }
 
     #[test]
     fn binds_one_file_only() {
