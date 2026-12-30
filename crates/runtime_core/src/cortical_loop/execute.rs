@@ -554,6 +554,18 @@ impl CorticalLoop {
             pre_turn_file_contents: std::collections::HashMap::new(),
         };
 
+        let mut actions = actions;
+        for action in &mut actions {
+            if let AgentAction::WriteFile { path, content, .. } = action {
+                if path.trim().ends_with(".md") {
+                    *content = crate::cortical::verify_stamp::stamp_unverified(
+                        content,
+                        &session.local_evidence,
+                    );
+                }
+            }
+        }
+
         for action in actions {
             self.execute_single_action(
                 &mut executor,

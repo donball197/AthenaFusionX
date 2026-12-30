@@ -22,3 +22,4 @@ pub(crate) mod prompt_builder;
 
 pub mod protected_path;
 pub(crate) mod terminal_gate;
+pub(crate) mod verify_stamp;
