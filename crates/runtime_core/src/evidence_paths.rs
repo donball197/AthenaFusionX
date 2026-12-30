@@ -168,7 +168,8 @@ fn cmd_ok_binds_inner(evidence: &str, no_noop: bool) -> bool {
                     .chain(lines[i + 1..].iter().copied().take_while(|l| !l.starts_with("Status:")))
                     .collect::<Vec<_>>()
                     .join("\n");
-                if is_noop_echo_command(c) || crate::contract_status::is_heredoc_write_only(&full)
+                if is_noop_echo_command(c)
+                    || crate::contract_status::is_heredoc_write_only(&full)
                     || crate::contract_status::is_probe_only(&full)
                 {
                     continue;
@@ -290,7 +291,8 @@ pub fn confirmed_absent_paths(evidence: &str) -> Vec<String> {
             .and_then(|r| r.strip_prefix(" path="))
         {
             let pp = rest.split(" OS rejected action").next().unwrap_or("").trim();
-            if !pp.is_empty() && is_confirmed_absence(rest)
+            if !pp.is_empty()
+                && is_confirmed_absence(rest)
                 && !out.iter().any(|e| paths_equivalent(e, pp))
             {
                 out.push(pp.to_string());

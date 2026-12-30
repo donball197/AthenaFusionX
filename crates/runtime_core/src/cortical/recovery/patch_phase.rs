@@ -8,7 +8,6 @@ pub(crate) enum PatchCommandPhase {
     Verify,
 }
 
-
 fn relativize_to_cwd(p: &str) -> String {
     std::env::current_dir()
         .ok()

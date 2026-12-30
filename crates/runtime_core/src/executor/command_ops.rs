@@ -270,7 +270,6 @@ impl RoboticExecutor {
             Ok(format!("[TEST_FAILED] Tests failed for target '{}':\n{}", test_target, trunc))
         }
     }
-
 }
 
 #[cfg(test)]

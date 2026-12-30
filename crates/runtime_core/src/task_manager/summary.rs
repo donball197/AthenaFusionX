@@ -72,9 +72,7 @@ fn is_skippable_halt_line(l: &str) -> bool {
 
 fn pick_halt_answer(halt_lines: &[String]) -> Option<String> {
     if halt_lines.is_empty()
-        || halt_lines
-            .first()
-            .is_some_and(|l| l.starts_with("## Grounded Evidence Audit Summary"))
+        || halt_lines.first().is_some_and(|l| l.starts_with("## Grounded Evidence Audit Summary"))
     {
         return None;
     }
@@ -124,16 +122,9 @@ fn pick_halt_answer(halt_lines: &[String]) -> Option<String> {
         }
     }
 
-    halt_lines
-        .iter()
-        .find(|l| !is_skippable_halt_line(l))
-        .cloned()
-        .or_else(|| {
-            halt_lines
-                .iter()
-                .find(|l| !l.starts_with('#') && l.as_str() != "ANALYSIS_OK")
-                .cloned()
-        })
+    halt_lines.iter().find(|l| !is_skippable_halt_line(l)).cloned().or_else(|| {
+        halt_lines.iter().find(|l| !l.starts_with('#') && l.as_str() != "ANALYSIS_OK").cloned()
+    })
 }
 
 fn extract_node_answer(ev: &str) -> Option<String> {
@@ -238,12 +229,8 @@ fn report_file_answer(node: &crate::orchestrator_v2::task_graph::TaskNode) -> Op
             return None;
         }
         let text = std::fs::read_to_string(path).ok()?;
-        let lines: Vec<String> = text
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(str::to_string)
-            .collect();
+        let lines: Vec<String> =
+            text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
         let pick = pick_halt_answer(&lines)?;
         Some(format!("{path} ({} lines): {}", text.lines().count(), truncate_chars(&pick, 200)))
     })
@@ -252,17 +239,11 @@ fn report_file_answer(node: &crate::orchestrator_v2::task_graph::TaskNode) -> Op
 pub(crate) fn summarize_mission_answer(
     graph: &crate::orchestrator_v2::task_graph::TaskGraph,
 ) -> Option<String> {
-    let referenced: std::collections::HashSet<&str> = graph
-        .nodes
-        .values()
-        .flat_map(|n| n.deps.iter().map(String::as_str))
-        .collect();
+    let referenced: std::collections::HashSet<&str> =
+        graph.nodes.values().flat_map(|n| n.deps.iter().map(String::as_str)).collect();
 
-    let mut sinks: Vec<&crate::orchestrator_v2::task_graph::TaskNode> = graph
-        .nodes
-        .values()
-        .filter(|n| !referenced.contains(n.id.as_str()))
-        .collect();
+    let mut sinks: Vec<&crate::orchestrator_v2::task_graph::TaskNode> =
+        graph.nodes.values().filter(|n| !referenced.contains(n.id.as_str())).collect();
     if sinks.is_empty() {
         sinks = graph.nodes.values().collect();
     }

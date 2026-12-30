@@ -114,7 +114,6 @@ pub(crate) fn filter_unsatisfiable_read_only_commands(
     });
 }
 
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CognitiveBudget {
     pub max_turns: u32,

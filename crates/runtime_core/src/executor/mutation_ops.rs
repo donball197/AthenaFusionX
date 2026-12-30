@@ -1,10 +1,13 @@
 use super::path_safety::{resolve_workspace_root, resolve_write_path_in, sanitize};
-use super::write_sanitize::{maybe_injected_source, py_syntax_error_for_edit, sanitize_python_write_source, strip_code_wrapper, validate_python_write_source};
+use super::write_sanitize::{
+    maybe_injected_source, py_syntax_error_for_edit, sanitize_python_write_source,
+    strip_code_wrapper, validate_python_write_source,
+};
 use super::RoboticExecutor;
 use crate::distributed_scheduler::DistributedScheduler;
 use crate::memory_cortex::MemoryCortex;
-use nexus_substrate::taint::TaintLabel;
 use anyhow::{anyhow, Result};
+use nexus_substrate::taint::TaintLabel;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -22,7 +25,11 @@ impl RoboticExecutor {
         let matched = crate::diff::DiffEngine::apply_allowing_noop(&original, search, replace)
             .or_else(|e| {
                 if stripped_search != search || stripped_replace != replace {
-                    crate::diff::DiffEngine::apply_allowing_noop(&original, &stripped_search, &stripped_replace)
+                    crate::diff::DiffEngine::apply_allowing_noop(
+                        &original,
+                        &stripped_search,
+                        &stripped_replace,
+                    )
                 } else {
                     Err(e)
                 }
@@ -610,5 +617,4 @@ impl RoboticExecutor {
             .await;
         Ok(format!("[DIFF_PATCH_OK] Applied changes to {}", path))
     }
-
 }

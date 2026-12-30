@@ -428,4 +428,3 @@ mod code_wrapper_tests {
         assert_eq!(f("a.md", "```rust\n```\n".into()), "```rust\n```\n");
     }
 }
-

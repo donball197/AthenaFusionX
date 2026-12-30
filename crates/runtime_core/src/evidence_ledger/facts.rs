@@ -265,7 +265,9 @@ fn apply_event_to_facts(
             if !halt_text_only
                 && matches!(
                     kind,
-                    HaltRejectKind::Mission | HaltRejectKind::SummaryMismatch | HaltRejectKind::Other
+                    HaltRejectKind::Mission
+                        | HaltRejectKind::SummaryMismatch
+                        | HaltRejectKind::Other
                 )
             {
                 f.last_artifact_reject = Some(idx);
@@ -420,4 +422,3 @@ pub(crate) fn critic_vetoed_non_halt_after_progress(evidence: &str) -> Option<bo
     }
     None
 }
-

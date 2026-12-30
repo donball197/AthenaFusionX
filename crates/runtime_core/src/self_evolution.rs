@@ -864,8 +864,11 @@ pub fn examine_external_repo_with_roots(
     };
     let sample_files: Vec<String> =
         symbols.iter().take(3).map(|s| format!("{}/{}", repo_dir.display(), s.file)).collect();
-    let sample_list =
-        if sample_files.is_empty() { repo_dir.display().to_string() } else { sample_files.join(", ") };
+    let sample_list = if sample_files.is_empty() {
+        repo_dir.display().to_string()
+    } else {
+        sample_files.join(", ")
+    };
     let recommended_directive = format!(
         "Read the adopted pattern candidates in {} (focus: {}). Inspect crates/runtime_core/src/self_evolution.rs and propose minimal modular Rust integration + unit tests verified in a shadow worktree without touching unrelated modules.",
         sample_list, focus_label

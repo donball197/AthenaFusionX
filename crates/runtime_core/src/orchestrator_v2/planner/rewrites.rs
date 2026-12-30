@@ -1199,4 +1199,3 @@ mod normalize_patch_tests {
         assert_eq!(g.nodes["t2"].success_criteria, vec!["DIFF_PATCH_OK:__absent_dir__/new.rs"]);
     }
 }
-

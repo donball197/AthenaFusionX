@@ -184,8 +184,16 @@ pub fn report_defects_for_objective(report: &str, corpus: &str, objective: &str)
             || trimmed.contains("->")
             || trimmed.contains('<')
             || [
-                "fn ", "pub ", "function ", "export ", "def ", "struct ", "enum ", "trait ",
-                "impl ", "class ",
+                "fn ",
+                "pub ",
+                "function ",
+                "export ",
+                "def ",
+                "struct ",
+                "enum ",
+                "trait ",
+                "impl ",
+                "class ",
             ]
             .iter()
             .any(|k| trimmed.contains(k));
@@ -326,10 +334,16 @@ mod substance_tests {
             "// padding comment line\n".repeat(60)
         );
         let report = "# Review\n- `pub fn add(a: i32, b: i32) -> i32` matches `add(a, b)` with `i32`\n- `export function add(a: number, b: number): number` matches `add(a, b)` with `number`\nEND OF REPORT\n";
-        assert!(report_defects(report, &corpus).is_empty(), "{:?}", report_defects(report, &corpus));
+        assert!(
+            report_defects(report, &corpus).is_empty(),
+            "{:?}",
+            report_defects(report, &corpus)
+        );
 
         let fake_sig = "# Review\n- `export function missing_fn(a: number, b: number): number` uses `the file has been read in full`\nEND OF REPORT\n";
-        assert!(report_defects(fake_sig, &corpus).iter().any(|d| d.contains("no verified source identifiers")));
+        assert!(report_defects(fake_sig, &corpus)
+            .iter()
+            .any(|d| d.contains("no verified source identifiers")));
     }
 
     #[test]
@@ -340,7 +354,11 @@ mod substance_tests {
         );
         let report = "# Review\n- `add.rs` looks fine\nEND OF REPORT\n";
         let defects = report_defects(report, &corpus);
-        assert!(defects.iter().any(|d| d.contains("no verified source identifiers")), "{:?}", defects);
+        assert!(
+            defects.iter().any(|d| d.contains("no verified source identifiers")),
+            "{:?}",
+            defects
+        );
     }
 
     #[test]
@@ -477,11 +495,38 @@ mod block_repetition_tests {
 fn is_compound_code_keyword(tok: &str) -> bool {
     matches!(
         tok,
-        "function" | "export" | "def" | "class" | "import" | "from" | "var" | "public"
-            | "private" | "protected" | "readonly" | "extends" | "implements" | "interface"
-            | "module" | "namespace" | "package" | "yield" | "void" | "null" | "undefined"
-            | "this" | "with" | "raise" | "except" | "lambda" | "pass" | "elif" | "final"
-            | "abstract" | "override" | "virtual"
+        "function"
+            | "export"
+            | "def"
+            | "class"
+            | "import"
+            | "from"
+            | "var"
+            | "public"
+            | "private"
+            | "protected"
+            | "readonly"
+            | "extends"
+            | "implements"
+            | "interface"
+            | "module"
+            | "namespace"
+            | "package"
+            | "yield"
+            | "void"
+            | "null"
+            | "undefined"
+            | "this"
+            | "with"
+            | "raise"
+            | "except"
+            | "lambda"
+            | "pass"
+            | "elif"
+            | "final"
+            | "abstract"
+            | "override"
+            | "virtual"
     )
 }
 

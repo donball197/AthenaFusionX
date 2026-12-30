@@ -668,7 +668,8 @@ impl CorticalLoop {
                     matches!(
                         ev,
                         crate::evidence_ledger::EvidenceEvent::Signal {
-                            signal: crate::evidence_ledger::ControlSignal::EpistemicEscalationFailed,
+                            signal:
+                                crate::evidence_ledger::ControlSignal::EpistemicEscalationFailed,
                             ..
                         }
                     )
@@ -706,7 +707,9 @@ pub(crate) fn only_pass_count_rejected(evidence: &str) -> bool {
         .rev()
         .find(|l| l.starts_with(tag::HALT_REJECTED_PREFIX) || l.starts_with(tag::CRITIC_VETO))
         .and_then(|l| l.strip_prefix(tag::HALT_REJECTED_SUMMARY_MISMATCH))
-        .is_some_and(|r| r.starts_with(" claimed ")
-            && (r.contains("command output shows [")
-                || r.contains("did not appear in command output")))
+        .is_some_and(|r| {
+            r.starts_with(" claimed ")
+                && (r.contains("command output shows [")
+                    || r.contains("did not appear in command output"))
+        })
 }

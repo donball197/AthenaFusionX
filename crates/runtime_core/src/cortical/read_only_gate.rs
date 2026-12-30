@@ -215,9 +215,23 @@ fn curl_is_safe(args: &[String]) -> bool {
             i += 1;
             continue;
         }
-        if matches!(arg, "-m" | "--max-time" | "--connect-timeout" | "-w" | "--write-out" | "-A" | "--user-agent" | "-e" | "--referer") {
+        if matches!(
+            arg,
+            "-m" | "--max-time"
+                | "--connect-timeout"
+                | "-w"
+                | "--write-out"
+                | "-A"
+                | "--user-agent"
+                | "-e"
+                | "--referer"
+        ) {
             let Some(val) = args.get(i + 1) else { return false };
-            if val.is_empty() || val.starts_with('@') || val.starts_with('-') || val.contains("%output{") {
+            if val.is_empty()
+                || val.starts_with('@')
+                || val.starts_with('-')
+                || val.contains("%output{")
+            {
                 return false;
             }
             i += 2;
@@ -225,19 +239,29 @@ fn curl_is_safe(args: &[String]) -> bool {
         }
         if ["--max-time=", "--connect-timeout=", "--write-out=", "--user-agent=", "--referer="]
             .iter()
-            .any(|p| arg.strip_prefix(p).is_some_and(|v| !v.is_empty() && !v.starts_with('@') && !v.contains("%output{")))
+            .any(|p| {
+                arg.strip_prefix(p).is_some_and(|v| {
+                    !v.is_empty() && !v.starts_with('@') && !v.contains("%output{")
+                })
+            })
         {
             i += 1;
             continue;
         }
         if let Some(flags) = arg.strip_prefix('-') {
-            if !flags.is_empty() && !flags.starts_with('-') && flags.chars().all(|c| matches!(c, 'f' | 's' | 'S' | 'I')) {
+            if !flags.is_empty()
+                && !flags.starts_with('-')
+                && flags.chars().all(|c| matches!(c, 'f' | 's' | 'S' | 'I'))
+            {
                 i += 1;
                 continue;
             }
             return false;
         }
-        if !has_url && (arg.starts_with("localhost:") || arg.starts_with("127.0.0.1:")) && !arg.contains('@') {
+        if !has_url
+            && (arg.starts_with("localhost:") || arg.starts_with("127.0.0.1:"))
+            && !arg.contains('@')
+        {
             has_url = true;
             i += 1;
             continue;
@@ -438,9 +462,9 @@ fn is_safe_command_segment(seg: &str, cmd: &str) -> bool {
                 || (t.starts_with('-') && !t.starts_with("--") && t.contains('o'))
         }),
         "git" => is_safe_git_command(args),
-        "tail" => !args.iter().any(|t| {
-            matches!(t.as_str(), "-f" | "-F" | "--follow") || t.starts_with("--follow=")
-        }),
+        "tail" => !args
+            .iter()
+            .any(|t| matches!(t.as_str(), "-f" | "-F" | "--follow") || t.starts_with("--follow=")),
         "ss" => !args.iter().any(|t| t == "-K" || t == "--kill"),
         "ulimit" => !args.iter().any(|t| t != "-a"),
         "date" => !args.iter().any(|t| {

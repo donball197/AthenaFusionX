@@ -564,4 +564,3 @@ mod expected_failure_tests {
         assert!(!f("compile it and report the pass count"));
     }
 }
-

@@ -1,8 +1,8 @@
 use super::{TaskContext, TaskError};
 use crate::cognition::traits::{MissionOutcome, Reflector};
+use crate::cortical_loop::{CortexOutcome, CorticalLoop};
 use crate::orchestrator_v2::task_graph::{TaskGraph, TaskNode};
 use crate::orchestrator_v2::verifier::VerificationResult;
-use crate::cortical_loop::{CortexOutcome, CorticalLoop};
 use crate::world_model::WorldModel;
 use nexus_substrate::episode::EpisodeContext;
 use nexus_substrate::taint::TaintLabel;
@@ -76,7 +76,8 @@ pub(super) fn build_node_mission(
 }
 
 fn clean_reflection_evidence(evidence: &str) -> String {
-    let (head, phys) = match evidence.find(crate::evidence_markers::tag::PHYSICAL_SESSION_EVIDENCE) {
+    let (head, phys) = match evidence.find(crate::evidence_markers::tag::PHYSICAL_SESSION_EVIDENCE)
+    {
         Some(idx) => (&evidence[..idx], &evidence[idx..]),
         None => (evidence, ""),
     };
@@ -471,4 +472,3 @@ pub(super) async fn record_node_and_checkpoint(
     }
     Ok(())
 }
-

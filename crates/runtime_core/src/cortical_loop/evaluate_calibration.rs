@@ -192,11 +192,12 @@ impl CorticalLoop {
                 || ev_trim.starts_with(crate::evidence_markers::tag::WRITE_OK)
                 || evidence.contains(crate::evidence_markers::tag::EXPECTED_COMPILE_ERROR))
         {
-            eval.confidence_modifier = if evidence.contains(crate::evidence_markers::tag::EXPECTED_COMPILE_ERROR) {
-                0.15
-            } else {
-                0.0
-            };
+            eval.confidence_modifier =
+                if evidence.contains(crate::evidence_markers::tag::EXPECTED_COMPILE_ERROR) {
+                    0.15
+                } else {
+                    0.0
+                };
         }
         if is_read_or_search_only_evidence(evidence)
             && session.contract.is_mutation_task
@@ -243,7 +244,8 @@ impl CorticalLoop {
         evidence: &str,
         belief: f32,
         mut eval: crate::epistemic_engine::CriticResponse,
-    ) -> std::result::Result<(crate::epistemic_engine::CriticResponse, Option<f32>), CortexState> {
+    ) -> std::result::Result<(crate::epistemic_engine::CriticResponse, Option<f32>), CortexState>
+    {
         let executed_action_lower = executed_action.to_ascii_lowercase();
         let is_search_like = !executed_action_lower.contains("halt")
             && (executed_action_lower.contains("search_code")
@@ -256,8 +258,9 @@ impl CorticalLoop {
             .lines()
             .filter_map(|line| serde_json::from_str::<AgentAction>(line).ok())
             .filter_map(|action| match action {
-                AgentAction::SearchCode { query, .. }
-                | AgentAction::SearchMemory { query, .. } => Some(query),
+                AgentAction::SearchCode { query, .. } | AgentAction::SearchMemory { query, .. } => {
+                    Some(query)
+                }
                 _ => None,
             })
             .collect::<Vec<_>>()

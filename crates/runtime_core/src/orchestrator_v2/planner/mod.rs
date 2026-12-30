@@ -99,7 +99,7 @@ CRITICAL RULE [AUDIT / REPORT NODES]: When the node objective is to produce an a
 
 CRITICAL RULE [TARGET-PATH BINDING FOR CODE SEARCHES]: This rule governs the <target-path> field of BOTH `SEARCH_CODE_OK:` and `SEARCH_CHECKED_OK:` criteria; the [AUDIT SEARCH USES CHECKED FORM] rule above determines which form to use. A bare SEARCH_CODE_OK:<term> criterion defaults the search root to crates/runtime_core/src inside the local workspace, which is only correct for self-audits. Whenever the mission's target code lives in a different directory, the criterion MUST use the form SEARCH_CODE_OK:<target-path>:<term> OR SEARCH_CHECKED_OK:<target-path>:<term> (per the [AUDIT SEARCH USES CHECKED FORM] rule above), where <target-path> is copied verbatim from the mission text. The target path may be absolute (for example an entry starting with a single forward slash) or workspace-relative (for example a path starting with vendor/, apps/, bins/, or drones/). Do not invent a path, and do not reuse any path that appears elsewhere in this instruction: use the exact path the mission names. If the mission says the clone lives at vendor/external_repo, the criterion is SEARCH_CODE_OK:vendor/external_repo:<term>. If the mission says the clone lives at an absolute path, use that absolute path verbatim."#;
 
-        pub(super) fn is_explicit_search_memory_directive(directive: &str) -> bool {
+    pub(super) fn is_explicit_search_memory_directive(directive: &str) -> bool {
         let lower_directive = directive.to_lowercase();
         let has_structured_criteria = directive.contains("READ_OK:")
             || directive.contains("WRITE_OK:")
@@ -124,7 +124,7 @@ CRITICAL RULE [TARGET-PATH BINDING FOR CODE SEARCHES]: This rule governs the <ta
                     && is_short_plain_directive(directive)))
     }
 
-        pub(super) fn build_planner_payload(directive: &str) -> serde_json::Value {
+    pub(super) fn build_planner_payload(directive: &str) -> serde_json::Value {
         let capability_catalog = nexus_algorithms::CapabilityRegistry::render_catalog();
         let prompt = format!(
             r#"You are the Lead DAG Planner Agent for AthenaFusionX.
@@ -156,7 +156,10 @@ OUTPUT ONLY VALID JSON with this exact structure:
         })
     }
 
-        pub(super) fn resolve_planner_result(text_res: Result<String>, directive: &str) -> Result<TaskGraph> {
+    pub(super) fn resolve_planner_result(
+        text_res: Result<String>,
+        directive: &str,
+    ) -> Result<TaskGraph> {
         match text_res {
             Ok(text) => match Self::parse_task_graph(&text, directive) {
                 Ok(graph) if !graph.nodes.is_empty() => Ok(graph),
@@ -181,7 +184,7 @@ OUTPUT ONLY VALID JSON with this exact structure:
         }
     }
 
-        pub(super) fn normalize_generated_graph(mut graph: TaskGraph, directive: &str) -> TaskGraph {
+    pub(super) fn normalize_generated_graph(mut graph: TaskGraph, directive: &str) -> TaskGraph {
         apply_patch_criterion_normalization(&mut graph, directive);
         apply_read_only_search_rewrite(&mut graph, directive);
         apply_audit_search_rewrite(&mut graph, directive);
@@ -223,7 +226,7 @@ OUTPUT ONLY VALID JSON with this exact structure:
             .map(|graph| Self::normalize_generated_graph(graph, directive))
     }
 
-        pub(super) fn parse_task_graph(text: &str, directive: &str) -> Result<TaskGraph> {
+    pub(super) fn parse_task_graph(text: &str, directive: &str) -> Result<TaskGraph> {
         let trimmed = text.trim();
         let clean = trimmed
             .split_once('\n')
@@ -347,7 +350,7 @@ OUTPUT ONLY VALID JSON with this exact structure:
         Self::create_fallback_graph(directive)
     }
 
-        pub(super) fn objective_requires_command(objective: &str) -> bool {
+    pub(super) fn objective_requires_command(objective: &str) -> bool {
         let lower = objective.to_lowercase();
         lower.contains("command")
             || lower.contains("execute ")
@@ -363,7 +366,7 @@ OUTPUT ONLY VALID JSON with this exact structure:
             || crate::completion_engine::extract_required_command(objective).is_some()
     }
 
-        pub(super) fn sanitize_unknown_criteria(graph: &mut TaskGraph) {
+    pub(super) fn sanitize_unknown_criteria(graph: &mut TaskGraph) {
         for node in graph.nodes.values_mut() {
             let has_known = node
                 .success_criteria
@@ -378,18 +381,14 @@ OUTPUT ONLY VALID JSON with this exact structure:
                     || t == "NODE_OBJECTIVE_EXECUTED_AND_VERIFIED"
                     || crate::orchestrator_v2::verifier::Verifier::is_known_criterion(t);
                 if !keep {
-                    tracing::warn!(
-                        "PLANNER_CRITERION_DROPPED node={} criterion={:?}",
-                        node.id,
-                        c
-                    );
+                    tracing::warn!("PLANNER_CRITERION_DROPPED node={} criterion={:?}", node.id, c);
                 }
                 keep
             });
         }
     }
 
-        pub(super) fn validate_success_contracts(graph: &TaskGraph) -> Result<()> {
+    pub(super) fn validate_success_contracts(graph: &TaskGraph) -> Result<()> {
         for node in graph.nodes.values() {
             if node.success_criteria.is_empty() {
                 return Err(anyhow::anyhow!(
@@ -484,7 +483,7 @@ OUTPUT ONLY VALID JSON with this exact structure:
         Ok(())
     }
 
-        pub(super) fn strip_terminal_nodes(graph: &mut TaskGraph) {
+    pub(super) fn strip_terminal_nodes(graph: &mut TaskGraph) {
         let terminal_ids: Vec<String> = graph
             .nodes
             .iter()
@@ -509,6 +508,4 @@ OUTPUT ONLY VALID JSON with this exact structure:
             graph.nodes.remove(&id);
         }
     }
-
 }
-

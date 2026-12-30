@@ -12,12 +12,7 @@ pub(super) fn build_critic_evidence(session: &EpistemicSession, actions: &[Agent
 
     format!(
         "{}{}{}{}{}{}",
-        coverage_evidence,
-        facts,
-        supersession,
-        CRITIC_CITATION_NOTE,
-        typed_ledger,
-        ""
+        coverage_evidence, facts, supersession, CRITIC_CITATION_NOTE, typed_ledger, ""
     )
 }
 

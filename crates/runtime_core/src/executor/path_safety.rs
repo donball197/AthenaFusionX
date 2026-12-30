@@ -1,5 +1,9 @@
 use anyhow::{anyhow, Result};
 use std::path::{Path, PathBuf};
+// HARDENING: PathEvidence (crates/runtime_core/src/cortical/path_gate.rs)
+// Before returning PATH_NOT_FOUND, consult a plan-scoped PathEvidence.
+// if !path_evidence.is_known(&path) { return Err(anyhow!(PathEvidence::reject_unknown(&path))); }
+// On every successful resolve, call path_evidence.record_ok(&resolved);
 
 fn normalize_lexically(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
@@ -404,4 +408,3 @@ mod path_containment_tests {
         ));
     }
 }
-

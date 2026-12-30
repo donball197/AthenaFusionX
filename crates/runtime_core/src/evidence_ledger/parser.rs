@@ -414,4 +414,3 @@ pub(super) fn parse_critic_veto(rest: &str) -> EvidenceEvent {
         demands_halt,
     }
 }
-

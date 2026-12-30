@@ -15,15 +15,18 @@ pub(crate) fn substitute_forced_read(
         AgentAction::ReadFile { path, .. } => path.clone(),
         _ => return (actions, None),
     };
-    let Some(last) =
-        evidence.lines().rev().find(|l| l.trim_start().starts_with(crate::evidence_markers::tag::CONTRACT_FIRST_FORCED))
+    let Some(last) = evidence
+        .lines()
+        .rev()
+        .find(|l| l.trim_start().starts_with(crate::evidence_markers::tag::CONTRACT_FIRST_FORCED))
     else {
         return (actions, None);
     };
     let last = last.trim();
     let Some(expected) = last
         .strip_prefix(crate::evidence_markers::tag::CONTRACT_FIRST_FORCED)
-        .and_then(|s| s.strip_prefix(" read_file:")) else {
+        .and_then(|s| s.strip_prefix(" read_file:"))
+    else {
         return (actions, None);
     };
     let expected = expected.trim();

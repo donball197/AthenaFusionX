@@ -255,6 +255,8 @@ fn try_auto_verify_read(ctx: &PhaseContext<'_>) -> Option<PhaseDecision> {
     let p = ctx.auto_verify_path.clone().unwrap_or_default();
     let log = format!(
         "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m Artifact written; forcing verification read `read_file:{}` before halt.",
+        // HARDENING: after this verification read succeeds, call
+        // crate::cortical::mission_boundary::force_mission_boundary_halt(&mut strategy_queue, &node_id);,,
         p
     );
     let mut evidence_notes = Vec::new();
@@ -700,16 +702,16 @@ fn try_expected_failure(ctx: &PhaseContext<'_>) -> Option<PhaseDecision> {
         None => "\n[NODE PHASE] ExpectedFailureEvidenced is unmet. Execute the failing command directly via `execute_command` with NO pipes, NO `||`, NO `;`, NO `2>&1`, and NO `>` redirections so non-zero exit status and STDERR are captured physically.\n".to_string(),
     };
     let mut evidence_notes = Vec::new();
-    let has_expected_fail_note = crate::evidence_ledger::EvidenceLedger::from_evidence(ctx.evidence)
-        .events()
-        .iter()
-        .any(|ev| {
-            matches!(
-                ev,
-                crate::evidence_ledger::EvidenceEvent::NodePhase { message }
-                    if message.starts_with("ExpectedFailureEvidenced is unmet.")
-            )
-        });
+    let has_expected_fail_note =
+        crate::evidence_ledger::EvidenceLedger::from_evidence(ctx.evidence).events().iter().any(
+            |ev| {
+                matches!(
+                    ev,
+                    crate::evidence_ledger::EvidenceEvent::NodePhase { message }
+                        if message.starts_with("ExpectedFailureEvidenced is unmet.")
+                )
+            },
+        );
     if !has_expected_fail_note {
         evidence_notes.push(note);
     }

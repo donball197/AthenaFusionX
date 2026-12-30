@@ -81,7 +81,6 @@ fn extract_json_block(raw: &str) -> &str {
     text
 }
 
-
 /// Best-effort recovery when primary extract_json_block output fails to parse.
 /// Finds the largest balanced `{...}` that contains `"goal_satisfied"`.
 pub(crate) fn recover_goal_json(raw: &str) -> Option<serde_json::Value> {
@@ -116,9 +115,10 @@ pub(crate) fn recover_goal_json(raw: &str) -> Option<serde_json::Value> {
                 if depth == 0 {
                     let candidate = &raw[i..=j];
                     if candidate.contains("\"goal_satisfied\"")
-                        && best.as_ref().is_none_or(|b| candidate.len() > b.len()) {
-                            best = Some(candidate);
-                        }
+                        && best.as_ref().is_none_or(|b| candidate.len() > b.len())
+                    {
+                        best = Some(candidate);
+                    }
                     break;
                 }
             }
@@ -128,7 +128,6 @@ pub(crate) fn recover_goal_json(raw: &str) -> Option<serde_json::Value> {
     }
     best.and_then(|s| serde_json::from_str(s).ok())
 }
-
 
 impl EpistemicEngine {
     fn scope_to_node_instructions(mission: &str) -> &str {

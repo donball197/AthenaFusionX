@@ -281,9 +281,8 @@ pub fn missing_first_error_line(
         })
         .find(|l| !is_missing_input_error_line(l))?;
     let line_norm = normalize_quote_delims(line);
-    let quoted = reports
-        .iter()
-        .any(|r| r.contains(line) || normalize_quote_delims(r).contains(&line_norm));
+    let quoted =
+        reports.iter().any(|r| r.contains(line) || normalize_quote_delims(r).contains(&line_norm));
     let wrong = reports.iter().any(|r| wrong_first_error_claim(r, line));
     if reports.is_empty() || (quoted && !wrong) {
         return None;
@@ -331,7 +330,9 @@ mod tests {
     fn source_line_named_as_first_error_is_rejected() {
         let obj = "report the first error line";
         let ev = "STDERR:\nerror[E0308]: mismatched types\n";
-        let bad = vec!["Got error[E0308]: mismatched types. The first error line is `fn main() {}`.".to_string()];
+        let bad =
+            vec!["Got error[E0308]: mismatched types. The first error line is `fn main() {}`."
+                .to_string()];
         assert!(missing_first_error_line(obj, ev, &bad).is_some());
     }
 
@@ -384,13 +385,18 @@ mod tests {
 
     #[test]
     fn archetype_replay_readonly_audit_to_report_file() {
-        let mut s = EpistemicSession::new("Audit runtime_core and write mission_01_completion_audit.md");
+        let mut s =
+            EpistemicSession::new("Audit runtime_core and write mission_01_completion_audit.md");
         s.contract.read_only = true;
-        s.contract.required_artifact_paths =
-            vec![ArtifactSpec { path: "mission_01_completion_audit.md".into(), reason: "audit report".into() }];
+        s.contract.required_artifact_paths = vec![ArtifactSpec {
+            path: "mission_01_completion_audit.md".into(),
+            reason: "audit report".into(),
+        }];
         s.contract.conditions = vec![
             CompletionCondition::ReadPathAcquired { path: "crates/runtime_core/src/lib.rs".into() },
-            CompletionCondition::WritePathAcquired { path: "mission_01_completion_audit.md".into() },
+            CompletionCondition::WritePathAcquired {
+                path: "mission_01_completion_audit.md".into(),
+            },
         ];
         s.local_evidence.push_str("[READ_OK] crates/runtime_core/src/lib.rs\npub mod x;\n[WRITE_OK] mission_01_completion_audit.md\n");
         let g = TerminalGate::evaluate(&s, 1.0);

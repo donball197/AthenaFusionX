@@ -171,18 +171,11 @@ pub fn parse_records(evidence: &str) -> Vec<EvidenceRecord> {
         }
 
         let ev = parse_line(t);
-        if matches!(
-            ev,
-            EvidenceEvent::Signal { signal: ControlSignal::ConformanceFileSlice, .. }
-        ) {
+        if matches!(ev, EvidenceEvent::Signal { signal: ControlSignal::ConformanceFileSlice, .. }) {
             if let Some(c) = cur.take() {
                 records.push(c);
             }
-            cur = Some(EvidenceRecord {
-                event: ev,
-                header: line.to_string(),
-                body: Vec::new(),
-            });
+            cur = Some(EvidenceRecord { event: ev, header: line.to_string(), body: Vec::new() });
             in_conformance_slice = true;
             continue;
         }
@@ -192,11 +185,7 @@ pub fn parse_records(evidence: &str) -> Vec<EvidenceRecord> {
             if let Some(c) = cur.take() {
                 records.push(c);
             }
-            cur = Some(EvidenceRecord {
-                event: ev,
-                header: line.to_string(),
-                body: Vec::new(),
-            });
+            cur = Some(EvidenceRecord { event: ev, header: line.to_string(), body: Vec::new() });
         } else if let Some(c) = cur.as_mut() {
             c.body.push(line.to_string());
         } else {
@@ -261,4 +250,3 @@ pub fn strip_read_bodies_for_markers(evidence: &str) -> String {
     }
     out
 }
-

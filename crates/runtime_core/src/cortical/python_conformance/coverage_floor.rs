@@ -565,8 +565,7 @@ fn parse_coverage_scope_targets(scope: &str, path: &str) -> ParsedScopeTargets {
 }
 
 fn cov_named_test_function_names(scope: &str, path: &str) -> Vec<String> {
-    let path_stem =
-        std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let path_stem = std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or("");
     let bytes = scope.as_bytes();
     let mut names: Vec<String> = Vec::new();
     let mut i = 0usize;
@@ -615,18 +614,14 @@ fn cov_declared_test_function_names(content: &str) -> Vec<String> {
             continue;
         }
 
-        let signature = trimmed
-            .strip_prefix("async def ")
-            .or_else(|| trimmed.strip_prefix("def "));
+        let signature = trimmed.strip_prefix("async def ").or_else(|| trimmed.strip_prefix("def "));
 
         let Some(signature) = signature else {
             continue;
         };
 
-        let name: String = signature
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-            .collect();
+        let name: String =
+            signature.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
 
         if name.starts_with("test_")
             && name.len() > 5
@@ -951,7 +946,6 @@ mod test_coverage_floor_tests {
     }
 }
 
-
 #[cfg(test)]
 mod named_test_floor_regression_tests {
     use super::required_test_floor;
@@ -998,13 +992,8 @@ mod named_test_floor_regression_tests {
             "- test_fifth_behavior\n",
         );
 
-        let floor = required_test_floor(
-            &scope.to_ascii_lowercase(),
-            "tests/test_example.py",
-            4,
-            50,
-            20,
-        );
+        let floor =
+            required_test_floor(&scope.to_ascii_lowercase(), "tests/test_example.py", 4, 50, 20);
 
         assert_eq!(floor, 40);
     }
@@ -1016,7 +1005,9 @@ mod exact_suite_tests {
 
     #[test]
     fn unrelated_phrases_do_not_change_exactness() {
-        assert!(exact("Write exactly five pytest test functions.\nvocab_size must be at least 263"));
+        assert!(exact(
+            "Write exactly five pytest test functions.\nvocab_size must be at least 263"
+        ));
         assert!(!exact("Test 3: raises \"exactly one placeholder per visual token\""));
         assert!(!exact("Write at least 5 tests, exactly as described."));
     }

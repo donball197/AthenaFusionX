@@ -426,11 +426,15 @@ mod parse_records_tests {
 
         let recs = parse_records(ev);
         assert_eq!(recs.len(), 4);
-        assert!(matches!(recs[0].event, EvidenceEvent::ReadOk { ref path } if path == "Cargo.toml"));
+        assert!(
+            matches!(recs[0].event, EvidenceEvent::ReadOk { ref path } if path == "Cargo.toml")
+        );
         assert!(recs[0].is_lineage_keep());
         assert_eq!(recs[0].body.len(), 5);
 
-        assert!(matches!(recs[1].event, EvidenceEvent::CmdOk { ref command } if command == "cargo test"));
+        assert!(
+            matches!(recs[1].event, EvidenceEvent::CmdOk { ref command } if command == "cargo test")
+        );
         assert!(recs[1].is_lineage_keep());
         assert_eq!(recs[1].body.len(), 4);
 

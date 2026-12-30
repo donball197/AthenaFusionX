@@ -8,12 +8,10 @@ use crate::cognition::reflection_engine::ReflectionEngine;
 use crate::executive_cortex::{ExecutiveCommand, ExecutiveCortex};
 use crate::memory_cortex::MemoryCortex;
 use crate::metrics::METRICS;
-use crate::world_model::WorldModel;
 use crate::orchestrator_v2::task_graph::TaskStatus;
+use crate::world_model::WorldModel;
 use crate::{
-    distributed_scheduler::DistributedScheduler,
-    orchestrator::Orchestrator,
-    shared_state::VmoState,
+    distributed_scheduler::DistributedScheduler, orchestrator::Orchestrator, shared_state::VmoState,
 };
 use lifecycle::{finalize_mission, persist_initial_plan, plan_and_preflight};
 use node_exec::{
@@ -246,4 +244,3 @@ async fn send_task_inner(
     )
     .await
 }
-

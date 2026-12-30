@@ -1,8 +1,8 @@
 use super::path_safety::{sanitize, validate_search_query};
 use super::RoboticExecutor;
 use crate::memory_cortex::MemoryCortex;
-use nexus_substrate::taint::TaintLabel;
 use anyhow::{anyhow, Result};
+use nexus_substrate::taint::TaintLabel;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -349,7 +349,11 @@ impl RoboticExecutor {
         Ok(format!("[SEARCH_MEMORY_OK] Found semantic context:\n{}", results_text))
     }
 
-    pub(super) async fn execute_read_file(&self, path: String, memory: Arc<MemoryCortex>) -> Result<String> {
+    pub(super) async fn execute_read_file(
+        &self,
+        path: String,
+        memory: Arc<MemoryCortex>,
+    ) -> Result<String> {
         let safe_path = sanitize(&path)?;
         // A directory cannot be read as a file (EISDIR). Return a sorted
         // listing under the same [READ_OK] marker so a path-bound read of a
@@ -529,5 +533,4 @@ impl RoboticExecutor {
             chunk
         ))
     }
-
 }

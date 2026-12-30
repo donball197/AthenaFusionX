@@ -234,11 +234,7 @@ impl EpistemicEngine {
         segs
     }
 
-    fn compress_middle_plain_segments(
-        segs: &[(bool, String)],
-        head: usize,
-        tail: usize,
-    ) -> String {
+    fn compress_middle_plain_segments(segs: &[(bool, String)], head: usize, tail: usize) -> String {
         let plain_total: usize =
             segs.iter().map(|(pinned, s)| if *pinned { 0 } else { s.len() + 1 }).sum();
         if plain_total <= head + tail {

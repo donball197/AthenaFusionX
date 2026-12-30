@@ -49,19 +49,16 @@ async fn revert_oscillating_file(
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e),
         },
-        None => Err(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "no pre-turn snapshot available",
-        )),
+        None => {
+            Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no pre-turn snapshot available"))
+        }
     }
 }
 
 fn collect_oscillating_patched_fns(latest_evidence: &str, p: &str, p_norm: &str) -> Vec<String> {
     let mut osc_patched_fns = Vec::new();
     for l in latest_evidence.lines() {
-        if let Some(rest) =
-            l.trim().strip_prefix(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
-        {
+        if let Some(rest) = l.trim().strip_prefix(crate::evidence_markers::tag::PATCH_FUNCTION_OK) {
             if let Some((pp, fp)) = rest.trim().rsplit_once(':') {
                 let pp_trim = pp.trim().trim_start_matches("./");
                 let fn_trim = fp.split_whitespace().next().unwrap_or("").trim();
@@ -121,7 +118,10 @@ impl CorticalLoop {
 
         let mut reverted_paths: Vec<String> = Vec::new();
         for p in mutation_paths.iter() {
-            if !(p.ends_with(".py") || p.ends_with(".rs") || p.ends_with(".ts") || p.ends_with(".js"))
+            if !(p.ends_with(".py")
+                || p.ends_with(".rs")
+                || p.ends_with(".ts")
+                || p.ends_with(".js"))
             {
                 continue;
             }

@@ -122,8 +122,7 @@ impl CorticalLoop {
     }
 }
 
-impl CorticalLoop {
-}
+impl CorticalLoop {}
 
 #[cfg(test)]
 mod halt_guard_tests {

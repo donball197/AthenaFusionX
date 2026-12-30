@@ -450,7 +450,9 @@ impl CorticalLoop {
                 &session.local_evidence,
                 path,
             ) {
-                self.log(format!(">> [COMPILE GATE] Rejected: full rewrite of patch target {path}"));
+                self.log(format!(
+                    ">> [COMPILE GATE] Rejected: full rewrite of patch target {path}"
+                ));
                 session.local_evidence.push_str(&format!(
                     "[CRITIC_VETO] {path} already exists and requires diff_patch; do not use write_file on it.\n"
                 ));

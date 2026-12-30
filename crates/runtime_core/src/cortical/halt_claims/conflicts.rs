@@ -1,3 +1,4 @@
+
 use super::*;
 
 // ---- Claim-vs-source conflict checks for report artifacts ----
@@ -266,8 +267,7 @@ pub fn quoted_signature_conflicts(report: &str, evidence: &str) -> Vec<String> {
     if norm_read.is_empty() {
         return Vec::new();
     }
-    let rustc_err_split =
-        format!("{} Command: rustc ", crate::evidence_markers::tag::CMD_ERR);
+    let rustc_err_split = format!("{} Command: rustc ", crate::evidence_markers::tag::CMD_ERR);
     let norm_err = evidence
         .split(&rustc_err_split)
         .skip(1)
@@ -345,12 +345,16 @@ fn extract_defect_claim_section(content: &str) -> String {
         offset += line.len();
     }
     if let Some((i, (start, _))) = headings.iter().enumerate().find(|(_, (_, h))| {
-        h.contains("root cause") || h.contains("root-cause") || h.contains("defect") || h.contains("bug")
+        h.contains("root cause")
+            || h.contains("root-cause")
+            || h.contains("defect")
+            || h.contains("bug")
     }) {
         let end = headings.get(i + 1).map_or(content.len(), |(e, _)| *e);
         return content[*start..end].to_string();
     }
-    let root_end = content.find("\n2.").or_else(|| content.find("\n## 2")).or_else(|| content.find("\n2)"));
+    let root_end =
+        content.find("\n2.").or_else(|| content.find("\n## 2")).or_else(|| content.find("\n2)"));
     root_end.map_or_else(|| content.chars().take(1500).collect(), |e| content[..e].to_string())
 }
 
@@ -401,7 +405,8 @@ pub fn write_report_claim_conflicts(path: &str, content: &str, evidence: &str) -
         }
     }
 
-    let defect_idents = if root.contains("NO_DEFECT") { Vec::new() } else { claim_ticked_idents(&root) };
+    let defect_idents =
+        if root.contains("NO_DEFECT") { Vec::new() } else { claim_ticked_idents(&root) };
     for ident in defect_idents {
         let call = format!("{}(", ident);
         let hits: Vec<_> = tests
@@ -526,9 +531,12 @@ mod claim_conflict_tests {
     #[test]
     fn audit_inventory_in_section_1_is_not_treated_as_defect_symbol() {
         let r = "1. Completion decision functions\n- `run_step_with` evaluates DAG steps.\n\n5. Verified defects\n- NO_DEFECT verified.\n\n6. Potential risks\n- None.\n";
-        assert!(write_report_claim_conflicts("mission_01_completion_audit.md", r, TEST_SRC).is_empty());
+        assert!(
+            write_report_claim_conflicts("mission_01_completion_audit.md", r, TEST_SRC).is_empty()
+        );
         let bad_s5 = "1. Completion decision functions\n- `other_fn` works.\n\n5. Verified defects\n- `run_step_with` always aborts.\n\n6. Potential risks\n- None.\n";
-        assert!(!write_report_claim_conflicts("mission_01_completion_audit.md", bad_s5, TEST_SRC).is_empty());
+        assert!(!write_report_claim_conflicts("mission_01_completion_audit.md", bad_s5, TEST_SRC)
+            .is_empty());
     }
 }
 
@@ -753,10 +761,8 @@ pub fn get_ready_tasks() {}
 fn passed_counts(text: &str) -> Vec<u64> {
     let lower = text.to_ascii_lowercase();
     let raw: Vec<&str> = lower.split_whitespace().collect();
-    let w: Vec<&str> = raw
-        .iter()
-        .map(|t| t.trim_matches(|c: char| !c.is_ascii_alphanumeric()))
-        .collect();
+    let w: Vec<&str> =
+        raw.iter().map(|t| t.trim_matches(|c: char| !c.is_ascii_alphanumeric())).collect();
     let mut out = Vec::new();
     for i in 1..w.len() {
         if w[i] == "passed" || w[i] == "passing" {
@@ -841,7 +847,8 @@ mod pass_count_tests {
 
     #[test]
     fn inline_invented_test_name_is_rejected() {
-        let ev = "[CMD_OK] Command: x\ntest tests::real ... ok\ntest result: ok. 1 passed; 0 failed";
+        let ev =
+            "[CMD_OK] Command: x\ntest tests::real ... ok\ntest result: ok. 1 passed; 0 failed";
         let bad = "Output: \"running 1 test test tests::fake ... ok\"";
         assert!(!pass_count_conflicts(bad, ev).is_empty());
         assert!(pass_count_conflicts("test tests::real ... ok", ev).is_empty());

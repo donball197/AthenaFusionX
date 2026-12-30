@@ -527,7 +527,8 @@ impl StalledPythonState {
     }
 
     fn target_matches(p: &str, target_path: Option<&str>) -> bool {
-        target_path.is_none_or(|tp| path_matches_python_target(p, Some(tp)) || tp.trim() == p.trim())
+        target_path
+            .is_none_or(|tp| path_matches_python_target(p, Some(tp)) || tp.trim() == p.trim())
     }
 
     fn process_line(&mut self, t: &str, target_path: Option<&str>) {

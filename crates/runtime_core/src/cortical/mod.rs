@@ -20,5 +20,8 @@ pub(crate) mod critic_filter;
 
 pub(crate) mod prompt_builder;
 
+pub(crate) mod mission_boundary;
+pub(crate) mod path_gate;
+pub(crate) mod plan_status;
 pub mod protected_path;
 pub(crate) mod terminal_gate;

@@ -41,7 +41,9 @@ impl EvidenceClass {
             }
             return EvidenceClass::MutationFailure;
         }
-        if t.starts_with(tag::COMPILE_OK) || t.lines().skip(1).any(|l| l.starts_with(tag::COMPILE_OK)) {
+        if t.starts_with(tag::COMPILE_OK)
+            || t.lines().skip(1).any(|l| l.starts_with(tag::COMPILE_OK))
+        {
             return EvidenceClass::CompileOk;
         }
         if t.starts_with(tag::WRITE_OK)

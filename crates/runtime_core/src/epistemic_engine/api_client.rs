@@ -540,10 +540,7 @@ impl EpistemicEngine {
                     retries,
                 ),
                 _ => {
-                    return Err(anyhow!(
-                        "Unknown provider configured: {}",
-                        resolved.provider_name
-                    ))
+                    return Err(anyhow!("Unknown provider configured: {}", resolved.provider_name))
                 }
             };
 
@@ -584,9 +581,7 @@ impl EpistemicEngine {
                 }
             }
 
-            if let Some(tool_json) =
-                Self::extract_tool_call_json(&pkt.body, model_endpoint)
-            {
+            if let Some(tool_json) = Self::extract_tool_call_json(&pkt.body, model_endpoint) {
                 return Ok(Some(tool_json));
             }
 

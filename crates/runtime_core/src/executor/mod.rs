@@ -13,8 +13,8 @@ use nexus_substrate::episode::EpisodeContext;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-pub use path_safety::{detect_shell_write_target, sanitize};
 pub(crate) use path_safety::is_authorized_external_path_str;
+pub use path_safety::{detect_shell_write_target, sanitize};
 pub(crate) use write_sanitize::write_target_is_fresh;
 
 #[derive(Debug, PartialEq, Clone)]
@@ -110,4 +110,3 @@ impl RoboticExecutor {
         }
     }
 }
-

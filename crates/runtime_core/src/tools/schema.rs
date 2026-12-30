@@ -338,14 +338,9 @@ pub fn tool_declarations_for_phase(phase: CognitivePhase) -> Vec<FunctionDeclara
 
 fn tool_arg_str(args: &serde_json::Value, field: &str) -> Result<String, String> {
     if field == "reasoning" {
-        return Ok(args
-            .get("reasoning")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string());
+        return Ok(args.get("reasoning").and_then(|v| v.as_str()).unwrap_or_default().to_string());
     }
-    let val =
-        args.get(field).or_else(|| if field == "path" { args.get("filepath") } else { None });
+    let val = args.get(field).or_else(|| if field == "path" { args.get("filepath") } else { None });
     val.and_then(|v| v.as_str())
         .map(|s| s.to_string())
         .ok_or_else(|| format!("Missing or invalid field '{}' in tool call args", field))
@@ -374,9 +369,8 @@ fn tool_arg_int(args: &serde_json::Value, field: &str) -> Result<usize, String> 
 }
 
 fn parse_read_file_chunk_call(args: &serde_json::Value) -> Result<AgentAction, String> {
-    let start_line = tool_arg_int(args, "start_line")
-        .or_else(|_| tool_arg_int(args, "offset"))?
-        .max(1);
+    let start_line =
+        tool_arg_int(args, "start_line").or_else(|_| tool_arg_int(args, "offset"))?.max(1);
     let get_chunk_len = |field: &str| -> Result<usize, String> {
         match tool_arg_int(args, field) {
             Ok(0) => Ok(600),
@@ -388,7 +382,11 @@ fn parse_read_file_chunk_call(args: &serde_json::Value) -> Result<AgentAction, S
                         || v.as_str()
                             .is_some_and(|s| s.trim().parse::<f64>().is_ok_and(|f| f <= 0.0))
                 });
-                if is_non_pos { Ok(600) } else { Err(e) }
+                if is_non_pos {
+                    Ok(600)
+                } else {
+                    Err(e)
+                }
             }
         }
     };
@@ -458,11 +456,7 @@ fn parse_synthesize_report_call(args: &serde_json::Value) -> AgentAction {
         _thought_process: None,
         output_path: out_path,
         source_files,
-        reasoning: args
-            .get("reasoning")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string(),
+        reasoning: args.get("reasoning").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
     }
 }
 

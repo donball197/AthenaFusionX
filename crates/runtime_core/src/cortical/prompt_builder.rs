@@ -12,8 +12,8 @@ fn build_surgical_repair_mandate(
     target: &str,
     session: &EpistemicSession,
 ) -> String {
-    let ev = crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence)
-        .to_string();
+    let ev =
+        crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence).to_string();
     let mut snippets = String::new();
     if let Some(pos) = ev.rfind(tag::CONFORMANCE_PROGRESS) {
         let src = std::fs::read_to_string(target).unwrap_or_default();
@@ -502,7 +502,8 @@ pub fn conformance_feedback(evidence: &str) -> String {
     let lines: Vec<&str> = clean.lines().map(str::trim_start).collect();
 
     let progress_summary = extract_conformance_progress(&lines);
-    let mut failures: Vec<String> = extract_latest_conformance_failure(&lines).into_iter().collect();
+    let mut failures: Vec<String> =
+        extract_latest_conformance_failure(&lines).into_iter().collect();
 
     // NOOP / REPLACE_LINES_REJECTED count only if newer than the last real mutation.
     let last_ok = lines.iter().rposition(|l| {

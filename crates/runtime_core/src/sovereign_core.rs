@@ -115,12 +115,9 @@ impl AthenaSovereignCore {
                 continue;
             }
 
-            let mut result = self.execute_turn_actions(
-                &proposal,
-                actions,
-                current_belief,
-                &evidence_buffer,
-            ).await;
+            let mut result = self
+                .execute_turn_actions(&proposal, actions, current_belief, &evidence_buffer)
+                .await;
 
             if result.rust_mutated
                 && !self
@@ -320,10 +317,9 @@ impl AthenaSovereignCore {
 
         // Only evidence available before this action can satisfy its prerequisites.
         let authorization_evidence = format!("{}\n{}", prior_evidence, turn_evidence);
-        if let Err(e) = self.action_gate.approve_with_forced_search(
-            &motor_cmd,
-            &authorization_evidence,
-        ) {
+        if let Err(e) =
+            self.action_gate.approve_with_forced_search(&motor_cmd, &authorization_evidence)
+        {
             let blocked = format!("[ACTION_GATE_BLOCKED] {}", e);
             self.reject_turn_action(
                 &action_snapshot,

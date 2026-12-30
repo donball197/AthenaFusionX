@@ -26,7 +26,8 @@ fn next_unread_module_dir_child(path_rs: &str, evidence: &str) -> Option<String>
     });
     entries.into_iter().find(|cand| {
         !crate::evidence_paths::read_path_satisfied(evidence, cand)
-            && evidence.matches(&format!("[RECON_REQUESTED] read_file:{} (strategy", cand)).count() < 3
+            && evidence.matches(&format!("[RECON_REQUESTED] read_file:{} (strategy", cand)).count()
+                < 3
     })
 }
 
@@ -241,7 +242,9 @@ fn has_in_flight_mandated_action(
 fn count_contract_first_forced(stripped_markers: &str, strat: &str) -> usize {
     stripped_markers
         .lines()
-        .filter(|l| l.starts_with(crate::evidence_markers::tag::CONTRACT_FIRST_FORCED) && l.contains(strat))
+        .filter(|l| {
+            l.starts_with(crate::evidence_markers::tag::CONTRACT_FIRST_FORCED) && l.contains(strat)
+        })
         .count()
 }
 
@@ -352,9 +355,9 @@ fn is_mutation_or_halt_strategy(strategy: &str) -> bool {
 
 fn cmd_failed_since_last_mutation(stripped_markers: &str) -> bool {
     let last_mut = crate::evidence_markers::WRITE_OR_PATCH_TAGS
-    .iter()
-    .filter_map(|m| stripped_markers.rfind(m))
-    .max();
+        .iter()
+        .filter_map(|m| stripped_markers.rfind(m))
+        .max();
     last_mut.is_some_and(|pos| {
         let tail = &stripped_markers[pos..];
         tail.contains(crate::evidence_markers::tag::CMD_ERR)

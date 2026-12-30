@@ -249,7 +249,9 @@ fn append_declared_command_conditions(
             conditions.push(CompletionCondition::CommandExecutionVerified { command });
         }
     } else if has_declared_bare_marker(criteria_text, "CMD_OK", has_criteria_header) {
-        if let Some(command) = extract_required_command(full_text).or_else(|| rustc_test_command(full_text)) {
+        if let Some(command) =
+            extract_required_command(full_text).or_else(|| rustc_test_command(full_text))
+        {
             conditions.push(CompletionCondition::CommandExecutionVerified { command });
         } else if crate::contract_status::objective_is_effectful(full_text) {
             conditions.push(CompletionCondition::CommandExecutionVerified {
@@ -277,7 +279,9 @@ fn append_declared_command_conditions(
     }) {
         let body_lower = full_text.to_ascii_lowercase();
         if body_lower.contains("run:") || body_lower.contains("then run ") {
-            if let Some(command) = extract_required_command(full_text).or_else(|| rustc_test_command(full_text)) {
+            if let Some(command) =
+                extract_required_command(full_text).or_else(|| rustc_test_command(full_text))
+            {
                 conditions.push(CompletionCondition::CommandExecutionVerified { command });
             }
         }
@@ -452,7 +456,6 @@ fn rustc_test_command(objective: &str) -> Option<String> {
         _ => None,
     }
 }
-
 
 #[cfg(test)]
 mod rustc_binding_tests {

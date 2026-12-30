@@ -494,10 +494,7 @@ impl CorticalLoop {
         let expected_failure_only = scratch.unwritten_targets.is_empty()
             && conds.iter().any(|c| matches!(c, C::ExpectedFailureEvidenced))
             && conds.iter().all(|c| {
-                matches!(
-                    c,
-                    C::ExpectedFailureEvidenced | C::HaltDelivered | C::MinBeliefScore(_)
-                )
+                matches!(c, C::ExpectedFailureEvidenced | C::HaltDelivered | C::MinBeliefScore(_))
             });
         let last_exit_ok = session
             .local_evidence

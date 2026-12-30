@@ -1,7 +1,7 @@
-use super::{TaskContext, TaskError};
-use crate::orchestrator_v2::task_graph::TaskGraph;
-use crate::orchestrator_v2::planner::PlannerAgent;
 use super::summary::summarize_mission_answer;
+use super::{TaskContext, TaskError};
+use crate::orchestrator_v2::planner::PlannerAgent;
+use crate::orchestrator_v2::task_graph::TaskGraph;
 
 pub(super) async fn plan_and_preflight(
     ctx: &TaskContext,
@@ -243,9 +243,8 @@ pub(super) async fn finalize_mission(
             .to_string()
         );
 
-        let suffix = summarize_mission_answer(graph)
-            .map(|s| format!(" | {}", s))
-            .unwrap_or_default();
+        let suffix =
+            summarize_mission_answer(graph).map(|s| format!(" | {}", s)).unwrap_or_default();
         Ok(format!("DAG/GoT Execution FINISHED WITH INCOMPLETE NODES.              Completed {}/{} nodes. Plan ID: {}{}",
             completed_node_count,
             planned_node_count,
@@ -266,9 +265,8 @@ pub(super) async fn finalize_mission(
             .to_string()
         );
 
-        let suffix = summarize_mission_answer(graph)
-            .map(|s| format!(" | {}", s))
-            .unwrap_or_default();
+        let suffix =
+            summarize_mission_answer(graph).map(|s| format!(" | {}", s)).unwrap_or_default();
         Ok(format!("DAG/GoT Hybrid Execution Complete.              All {}/{} nodes completed. Plan ID: {}{}",
             completed_node_count,
             planned_node_count,
@@ -277,4 +275,3 @@ pub(super) async fn finalize_mission(
         ))
     }
 }
-

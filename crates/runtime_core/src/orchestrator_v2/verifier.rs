@@ -203,9 +203,9 @@ impl Verifier {
         } else if criterion == "CMD_FAIL_OK" {
             expected_failure_evidenced(own_evidence)
         } else if criterion == "SEARCH_MEMORY_OK" {
-            own_evidence.lines().any(|l| {
-                l.trim_start().starts_with(crate::evidence_markers::tag::SEARCH_MEMORY_OK)
-            })
+            own_evidence
+                .lines()
+                .any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::SEARCH_MEMORY_OK))
         } else if let Some(path) = criterion.strip_prefix("WRITE_OK:") {
             crate::evidence_markers::write_path_satisfied(own_evidence, path.trim())
         } else if let Some(cmd) =
@@ -233,12 +233,7 @@ impl Verifier {
                 .lines()
                 .any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::REPLACE_LINES_OK))
         } else if let Some(path) = criterion.strip_prefix("REPLACE_LINES_OK:") {
-            crate::evidence_markers::patch_path_satisfied(
-                evidence,
-                "REPLACE_LINES_OK",
-                path,
-                None,
-            )
+            crate::evidence_markers::patch_path_satisfied(evidence, "REPLACE_LINES_OK", path, None)
         } else if criterion == "DAG_LINEAGE_OK" {
             crate::outcome_verifier::verify_lineage_provenance(evidence)
         } else {
@@ -284,7 +279,8 @@ impl Verifier {
                 let t = l.trim_start();
                 let rest = match t.strip_prefix(crate::evidence_markers::tag::PATCH_FUNCTION_OK) {
                     Some(r) => r,
-                    None => match t.strip_prefix(crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK) {
+                    None => match t.strip_prefix(crate::evidence_markers::tag::PATCH_IDEMPOTENT_OK)
+                    {
                         Some(r) => r,
                         None => return false,
                     },

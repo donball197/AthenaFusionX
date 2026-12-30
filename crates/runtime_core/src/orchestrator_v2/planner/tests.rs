@@ -1,5 +1,5 @@
-pub use super::*;
 pub(super) use super::rewrites::directive_is_read_only;
+pub use super::*;
 
 #[cfg(test)]
 mod tests {
@@ -203,7 +203,9 @@ Tasks:
 
     #[test]
     fn explicit_search_memory_directive_is_detected_before_model_planning() {
-        assert!(PlannerAgent::is_explicit_search_memory_directive("Run searchmemory for prior errors"));
+        assert!(PlannerAgent::is_explicit_search_memory_directive(
+            "Run searchmemory for prior errors"
+        ));
         assert!(PlannerAgent::is_explicit_search_memory_directive("Call search_memory now"));
         assert!(PlannerAgent::is_explicit_search_memory_directive("search memory for timeout fix"));
         assert!(!PlannerAgent::is_explicit_search_memory_directive(
@@ -484,7 +486,8 @@ mod criterion_validation_tests {
                 }
             }
         }"#;
-        let graph = PlannerAgent::parse_task_graph(json, "Read files and write tmp/review/b4.md").unwrap();
+        let graph =
+            PlannerAgent::parse_task_graph(json, "Read files and write tmp/review/b4.md").unwrap();
         assert_eq!(
             graph.nodes["t1"].success_criteria,
             vec!["READ_OK:add.rs".to_string(), "WRITE_OK:tmp/review/b4.md".to_string()]

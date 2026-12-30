@@ -479,7 +479,8 @@ pub(super) fn halt_rejected_since_last_write(evidence: &str) -> bool {
     for (i, l) in cleaned.lines().enumerate() {
         let t = l.trim_start();
         let lower = t.to_ascii_lowercase();
-        let halt_text_only_mismatch = t.starts_with(crate::evidence_markers::tag::HALT_REJECTED_SUMMARY_MISMATCH)
+        let halt_text_only_mismatch = t
+            .starts_with(crate::evidence_markers::tag::HALT_REJECTED_SUMMARY_MISMATCH)
             && (lower.contains("rewrite the halt text")
                 || lower.contains("do not modify files")
                 || lower.contains("do not modify or rewrite files"));
@@ -753,11 +754,8 @@ pub fn auto_halt_report_aggregated(evidence: &str) -> String {
     let has_source_evidence =
         crate::evidence_markers::SOURCE_RECON_TAGS.iter().any(|m| evidence.contains(m));
 
-    let verified = if has_source_evidence {
-        collect_verified_digest_symbols(corpus)
-    } else {
-        Vec::new()
-    };
+    let verified =
+        if has_source_evidence { collect_verified_digest_symbols(corpus) } else { Vec::new() };
     let search_findings = collect_search_findings(&stripped);
 
     let mut out = String::with_capacity(3500);
@@ -798,7 +796,8 @@ fn collect_verified_digest_symbols(corpus: &str) -> Vec<String> {
                 }
                 if end - start >= 3 {
                     if let Ok(name) = std::str::from_utf8(&bytes[start..end]) {
-                        if is_ident(name) && !SKIP.contains(&name) && seen.insert(name.to_string()) {
+                        if is_ident(name) && !SKIP.contains(&name) && seen.insert(name.to_string())
+                        {
                             candidates.push(name.to_string());
                         }
                     }
@@ -1176,11 +1175,7 @@ fn harvest_searches_and_commands(evidence: &str) -> (Vec<String>, Vec<(String, S
 fn append_command_check_lines(r: &mut String, commands: &[(String, String)]) {
     for (idx, (cmd, out)) in commands.iter().take(6).enumerate() {
         if out.is_empty() {
-            r.push_str(&format!(
-                "- Step {}: executed `{}` with verified output.\n",
-                idx + 1,
-                cmd
-            ));
+            r.push_str(&format!("- Step {}: executed `{}` with verified output.\n", idx + 1, cmd));
         } else {
             r.push_str(&format!("- Step {}: executed `{}` — output:\n{}\n", idx + 1, cmd, out));
         }

@@ -166,7 +166,11 @@ pub fn classify_duplicate(
                     crate::evidence_markers::tag::REPLACE_LINES_OK,
                     path
                 )),
-                evidence.rfind(&format!("{} {}", crate::evidence_markers::tag::DIFF_PATCH_OK, path)),
+                evidence.rfind(&format!(
+                    "{} {}",
+                    crate::evidence_markers::tag::DIFF_PATCH_OK,
+                    path
+                )),
             ]
             .into_iter()
             .flatten()

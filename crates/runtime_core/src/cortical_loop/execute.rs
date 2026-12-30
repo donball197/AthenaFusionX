@@ -309,7 +309,13 @@ impl CorticalLoop {
             Err(error) => {
                 batch.mutation_paths.truncate(mutation_paths_checkpoint);
                 batch.rust_files_mutated = rust_files_mutated_checkpoint;
-                self.record_translation_rejection(session, &action_snapshot, proposal, &error, batch);
+                self.record_translation_rejection(
+                    session,
+                    &action_snapshot,
+                    proposal,
+                    &error,
+                    batch,
+                );
                 return Ok(());
             }
         };
@@ -429,17 +435,22 @@ impl CorticalLoop {
         let noop_ok = if crate::completion_engine::mission_allows_conditional_noop(
             &session.contract.objective,
         ) {
-            if let AgentAction::DiffPatch { path, search, replace, .. } = action_snapshot
-            {
+            if let AgentAction::DiffPatch { path, search, replace, .. } = action_snapshot {
                 if crate::evidence_paths::read_path_satisfied(&session.local_evidence, path)
                     && !search.trim().is_empty()
                     && crate::diff::strip_view_prefixes(search).replace("\r\n", "\n")
                         == crate::diff::strip_view_prefixes(replace).replace("\r\n", "\n")
                 {
                     executor.verify_diff_patch_noop(path, search, replace).await.ok().flatten()
-                } else { None }
-            } else { None }
-        } else { None };
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let exec_res = match noop_ok {
             Some(ev) => Ok(ev),
             None => {
@@ -453,8 +464,7 @@ impl CorticalLoop {
                     .await
             }
         };
-        match exec_res
-        {
+        match exec_res {
             Ok(ev) => {
                 let ev_trim = ev.trim_start();
                 let rejected = ev_trim

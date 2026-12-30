@@ -471,6 +471,12 @@ fn is_cross_action_or_post_read_pivot(
             | AgentAction::DiffPatch { path, .. } => Some(path.as_str()),
             _ => None,
         };
+        // HARDENING live: early-reject unknown paths
+        if let Some(path) = proposed_path {
+            if !session.path_evidence.is_known(path) {
+                return false; // unknown path: no pivot exemption
+            }
+        }
         proposed_path
             .map(|p| {
                 session.local_evidence.contains(&format!("[READ_OK] {}", p))

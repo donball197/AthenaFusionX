@@ -475,9 +475,7 @@ impl MutationSnapshot {
             std::fs::rename(&temp, &self.resolved_path).map_err(|e| e.to_string())?;
 
             #[cfg(unix)]
-            std::fs::File::open(parent)
-                .and_then(|d| d.sync_all())
-                .map_err(|e| e.to_string())?;
+            std::fs::File::open(parent).and_then(|d| d.sync_all()).map_err(|e| e.to_string())?;
 
             Ok(())
         })();
