@@ -139,6 +139,7 @@ impl CorticalLoop {
         latest_evidence: &mut String,
     ) -> CompilerVerificationOutcome {
         session.compile_remediation.reset();
+        session.mutation_snapshots.clear();
 
         let mut success_evidence = String::new();
         success_evidence.push('\n');
@@ -247,6 +248,7 @@ impl CorticalLoop {
 
         if revert_all_succeeded {
             session.compile_remediation.reset();
+            session.mutation_snapshots.clear();
             session.active_mutation_paths.clear();
         } else {
             session.local_evidence.push_str(
@@ -293,6 +295,7 @@ impl CorticalLoop {
 
         if revert_all_succeeded {
             session.compile_remediation.reset();
+            session.mutation_snapshots.clear();
             session.active_mutation_paths.clear();
         } else {
             session.local_evidence.push_str(
@@ -334,6 +337,7 @@ impl CorticalLoop {
                 session.local_evidence.push_str(&message);
                 session.local_evidence.push('\n');
                 session.compile_remediation.reset();
+                session.mutation_snapshots.clear();
                 session.active_mutation_paths.clear();
             }
             CompileDecision::Success => {

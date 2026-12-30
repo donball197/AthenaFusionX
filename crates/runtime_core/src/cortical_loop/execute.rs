@@ -336,6 +336,13 @@ impl CorticalLoop {
             return Ok(());
         }
 
+        for path in &batch.mutation_paths[mutation_paths_checkpoint..] {
+            session
+                .mutation_snapshots
+                .entry(path.clone())
+                .or_insert_with(|| crate::revert::MutationSnapshot::capture(path));
+        }
+
         // ActionGate approved: record attempt before execution so blocked actions never leak.
         session.record_global_action_attempt(&action_key);
         session.record_action_attempt(&action);

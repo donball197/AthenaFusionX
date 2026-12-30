@@ -283,6 +283,7 @@ impl CorticalLoop {
             // mutation-path entry be discarded. A failed revert leaves the
             // source mutated on disk.
             session.active_mutation_paths.retain(|p| p != path);
+            session.mutation_snapshots.remove(path);
             if let Some(pos) = session.local_evidence.rfind(evidence) {
                 session.local_evidence.replace_range(pos..pos + evidence.len(), "");
             }

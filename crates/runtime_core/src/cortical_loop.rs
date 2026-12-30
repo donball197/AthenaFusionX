@@ -143,7 +143,18 @@ impl CorticalLoop {
         let mut all_succeeded = true;
 
         for path in &session.active_mutation_paths {
-            let res = crate::revert::revert_mutation_path(path);
+            let res = match session.mutation_snapshots.get(path) {
+                Some(Ok(snap)) => {
+                    let report = snap.restore_and_verify_no_journal();
+                    if report.verified {
+                        Ok(())
+                    } else {
+                        Err(report.detail)
+                    }
+                }
+                Some(Err(e)) => Err(format!("no snapshot: {e}")),
+                None => Err("no snapshot recorded".to_string()),
+            };
             let ok = res.is_ok();
             if !ok {
                 all_succeeded = false;
@@ -172,6 +183,7 @@ impl CorticalLoop {
         if all_succeeded {
             session.compile_remediation.reset();
             session.active_mutation_paths.clear();
+            session.mutation_snapshots.clear();
         } else {
             session.local_evidence.push_str(
                 "[COMPILE_REVERT_FAILED] One or more active-mutation reverts failed. \

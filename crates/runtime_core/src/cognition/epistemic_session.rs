@@ -207,6 +207,10 @@ pub struct EpistemicSession {
     pub compile_remediation: crate::compile_remediation::CompileRemediationState,
     #[serde(skip)]
     pub active_mutation_paths: Vec<String>,
+    /// First pre-mutation state per path (or why capture failed).
+    #[serde(skip)]
+    pub mutation_snapshots:
+        std::collections::BTreeMap<String, Result<crate::revert::MutationSnapshot, String>>,
     pub max_observed_belief: f32,
     pub best_hypothesis_id: Option<Uuid>,
     pub consecutive_mutation_vetoes: u32,
@@ -257,6 +261,7 @@ impl EpistemicSession {
             global_action_attempts: HashMap::new(),
             compile_remediation: crate::compile_remediation::CompileRemediationState::default(),
             active_mutation_paths: Vec::new(),
+            mutation_snapshots: Default::default(),
             max_observed_belief: 0.0,
             best_hypothesis_id: None,
             consecutive_mutation_vetoes: 0,
