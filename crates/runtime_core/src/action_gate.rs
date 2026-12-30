@@ -420,9 +420,8 @@ impl ActionGate {
     /// identically to the plain `approve` path.
     ///
     /// Rejection travels through the same `Result<()>` channel as every
-    /// other `approve` failure. Both current call sites
-    /// (`sovereign_core::execute_action` and
-    /// `CorticalLoop::execute_actions`) handle `Err` by logging,
+    /// other `approve` failure. The call site
+    /// (`CorticalLoop::execute_single_action`) handles `Err` by logging,
     /// adding an observation node, and continuing — no new termination
     /// behavior is introduced.
     pub fn approve_with_forced_search(&self, command: &MotorCommand, evidence: &str) -> Result<()> {

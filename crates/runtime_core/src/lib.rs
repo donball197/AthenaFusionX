@@ -70,8 +70,6 @@ pub mod contract_status;
 pub mod epistemic_tuple;
 #[cfg(test)]
 mod forever_fix_dryrun;
-pub mod probabilistic_memory;
-pub mod sovereign_core;
 
 // Phase 1 Architecture Evolution Modules
 pub mod mcp;
