@@ -2,7 +2,7 @@
 
 use super::*;
 
-#[path = "conformance_context.rs"]
+#[path = "conformance_context/mod.rs"]
 mod conformance_context;
 #[path = "execute_conformance.rs"]
 mod execute_conformance;
