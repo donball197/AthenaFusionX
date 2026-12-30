@@ -85,10 +85,7 @@ impl DagExecutor {
         let desc_lower = description.to_lowercase();
 
         // 1. Direct Physical Shell Execution for Compiler & Build Checks
-        if desc_lower.contains("cargo check")
-            || desc_lower.contains("compiler check")
-            || desc_lower.contains("build dry-run")
-        {
+        if desc_lower.starts_with("[host:cargo_check]") {
             println!(
                 "  -> [PHYSICAL ENGINE] Executing real host command: `cargo check --workspace`"
             );
@@ -120,9 +117,7 @@ impl DagExecutor {
         }
 
         // 2. Direct Physical Filesystem Scans
-        if (desc_lower.contains("scan") || desc_lower.contains("list"))
-            && desc_lower.contains("top-level")
-        {
+        if desc_lower.starts_with("[host:list_top_level]") {
             println!("  -> [PHYSICAL ENGINE] Executing filesystem scan on workspace root");
             if let Ok(entries) = std::fs::read_dir(".") {
                 let mut files = Vec::new();
@@ -468,5 +463,16 @@ mod parent_cap_tests {
         assert!(out.contains("truncated"));
         assert!(out.len() < 131_072);
         assert!(out.chars().count() <= PARENT_HEAD + PARENT_TAIL + 100);
+    }
+}
+
+#[cfg(test)]
+mod hijack_probe {
+    use super::DagExecutor;
+
+    #[test]
+    fn keyword_hijacks_task() {
+        let r = DagExecutor::execute_grounded_task("List the top-level risks in the design", "");
+        assert!(r.is_none()); // ordinary wording must reach the minion
     }
 }

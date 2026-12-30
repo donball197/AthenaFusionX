@@ -37,6 +37,10 @@ fn main() {
 
     let mut manager = DagManager::new();
     for pt in planned_tasks {
+        if manager.nodes.contains_key(&pt.id) {
+            eprintln!("[-] FATAL: Planner emitted duplicate task id: {}", pt.id);
+            std::process::exit(1);
+        }
         println!(
             "  -> Node: [{}] Tier: [{}] Deps: {:?}",
             pt.id,
