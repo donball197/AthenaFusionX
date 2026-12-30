@@ -600,7 +600,6 @@ pub(super) fn apply_patch_criterion_normalization(graph: &mut TaskGraph, directi
 
 #[cfg(test)]
 mod audit_rewrite_tests {
-    use super::super::PlannerAgent;
     use super::*;
     use crate::orchestrator_v2::task_graph::{TaskExecutionState, TaskGraph, TaskNode, TaskStatus};
     use std::collections::HashMap;

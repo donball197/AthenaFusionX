@@ -305,7 +305,7 @@ mod tests {
 
     #[test]
     fn migrated_files_contain_no_consumer_marker_literals() {
-        let migrated_clean: [&str; 57] = [
+        let migrated_clean = [
             "src/cortical/recovery.rs",
             "src/cortical/recovery/patch_phase.rs",
             "src/cortical/recovery/substitute.rs",
@@ -317,7 +317,10 @@ mod tests {
             "src/cortical_loop/ignite.rs",
             "src/orchestrator_v2/verifier.rs",
             "src/cortical_loop.rs",
-            "src/task_manager.rs",
+            "src/task_manager/mod.rs",
+            "src/task_manager/lifecycle.rs",
+            "src/task_manager/node_exec.rs",
+            "src/task_manager/summary.rs",
             "src/cortical_loop/phase_transition.rs",
             "src/cortical_loop/strategize_halt.rs",
             "src/cortical_loop/strategize_halt_fast.rs",
