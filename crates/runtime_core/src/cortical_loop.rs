@@ -908,3 +908,61 @@ mod superseded_read_tests {
         assert!(out.contains("after"), "{out}");
     }
 }
+
+#[cfg(test)]
+mod rollback_snapshot_tests {
+    use super::CorticalLoop;
+    use crate::cognition::epistemic_session::EpistemicSession;
+    use crate::revert::MutationSnapshot;
+    use std::path::PathBuf;
+
+    // Untracked scratch dir inside the repo, removed on drop.
+    struct Scratch(PathBuf);
+    impl Scratch {
+        fn new() -> Self {
+            let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join(format!(".rollback-test-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn preexisting_untracked_file_is_restored() {
+        let dir = Scratch::new();
+        let file = dir.0.join("victim.txt");
+        std::fs::write(&file, "original\n").unwrap();
+
+        let mut session = EpistemicSession::new("test");
+        session.active_mutation_paths.push("victim.txt".to_string());
+        session
+            .mutation_snapshots
+            .insert("victim.txt".to_string(), MutationSnapshot::capture_in(&dir.0, "victim.txt"));
+        std::fs::write(&file, "broken\n").unwrap();
+
+        assert!(CorticalLoop::rollback_active_mutations(&mut session));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "original\n");
+        assert!(session.active_mutation_paths.is_empty());
+        assert!(session.mutation_snapshots.is_empty());
+    }
+
+    #[test]
+    fn missing_snapshot_leaves_file_and_reports_failure() {
+        let dir = Scratch::new();
+        let file = dir.0.join("victim.txt");
+        std::fs::write(&file, "keep me\n").unwrap();
+        let path = file.to_string_lossy().to_string();
+
+        let mut session = EpistemicSession::new("test");
+        session.active_mutation_paths.push(path);
+
+        assert!(!CorticalLoop::rollback_active_mutations(&mut session));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep me\n");
+        assert_eq!(session.active_mutation_paths.len(), 1);
+    }
+}
