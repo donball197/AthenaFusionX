@@ -192,6 +192,12 @@ mod run_dag_tests {
     }
 
     #[test]
+    fn pending_task_failure_halts_as_failed() {
+        // no minion at the test path, so dispatch fails
+        assert_eq!(run(node("a", vec![], TaskStatus::Pending)), RunOutcome::Failed);
+    }
+
+    #[test]
     fn run_dag_reports_failed() {
         assert_eq!(run(node("a", vec![], TaskStatus::Failed)), RunOutcome::Failed);
     }
