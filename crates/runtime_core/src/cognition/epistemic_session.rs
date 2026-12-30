@@ -166,7 +166,6 @@ fn distill_to_proposition(raw: &str) -> (String, Option<EpistemicTuple>) {
 use crate::cognition_graph::{CognitiveGraph, EdgeRelation, NodeKind};
 use crate::cognitive_events::CognitiveEvent;
 use crate::completion_engine::{CognitiveBudget, SubgoalCompletionEngine, SubgoalContract};
-use crate::cortical::path_gate::PathEvidence;
 use crate::epistemic_engine::CriticResponse;
 use crate::epistemic_tuple::EpistemicTuple;
 use serde::{Deserialize, Serialize};
@@ -195,7 +194,6 @@ pub struct EpistemicSession {
     pub budget: CognitiveBudget,
     pub graph: CognitiveGraph,
     pub local_evidence: String,
-    pub path_evidence: PathEvidence,
     #[serde(skip)]
     pub typed_evidence: Vec<crate::evidence_adapter::TypedEvidenceRecord>,
     pub executed_actions: HashMap<String, u32>,
@@ -252,7 +250,6 @@ impl EpistemicSession {
             budget,
             graph: CognitiveGraph::new(),
             local_evidence: String::new(),
-            path_evidence: PathEvidence::default(),
             typed_evidence: Vec::new(),
             coverage: crate::coverage::CoverageLedger::default(),
             executed_actions: HashMap::new(),

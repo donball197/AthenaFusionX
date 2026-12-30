@@ -256,7 +256,6 @@ fn try_auto_verify_read(ctx: &PhaseContext<'_>) -> Option<PhaseDecision> {
     let log = format!(
         "\x1b[1;35m>> [CORTEX PHASE TRANSITION]\x1b[0m Artifact written; forcing verification read `read_file:{}` before halt.",
         // HARDENING: after this verification read succeeds, call
-        // crate::cortical::mission_boundary::force_mission_boundary_halt(&mut strategy_queue, &node_id);,,
         p
     );
     let mut evidence_notes = Vec::new();
