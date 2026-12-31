@@ -169,7 +169,7 @@ fn check_python_stub_body_defects(path: &str, content: &str, defects: &mut Vec<S
 
     if is_short && (is_python_test_file(path) || !has_real_def_body || has_todo_comment) {
         defects.push(format!(
-            "Python deliverable is too short ({} bytes); likely a stub",
+            "Python deliverable looks like a stub or placeholder ({} bytes). Comments, docstrings and padding do not fix this; write the real implementation.",
             trimmed.len()
         ));
         return true;
