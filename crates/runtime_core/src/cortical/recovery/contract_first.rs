@@ -134,6 +134,19 @@ impl crate::cortical_loop::CorticalLoop {
             );
             return;
         }
+        if let Some(strat) = find_unmet_search_marker_strategy(
+            &session.contract.conditions,
+            &session.local_evidence,
+            &stripped_markers,
+        ) {
+            self.apply_forced_recon_hypothesis(
+                session,
+                active_strategy,
+                strat,
+                "Mandatory search outstanding; forcing",
+            );
+            return;
+        }
         if should_skip_contract_first_cmd(&session.contract, active_strategy, &stripped_markers) {
             return;
         }
@@ -292,6 +305,27 @@ fn find_unmet_search_term_strategy(
     })
 }
 
+/// A bare `SearchMarkerAcquired` names no term, so force a default search.
+const DEFAULT_SEARCH: &str =
+    "search_code:crates/runtime_core/src:mission_completion_authorized";
+
+fn find_unmet_search_marker_strategy(
+    conditions: &[crate::completion_engine::CompletionCondition],
+    evidence: &str,
+    stripped_markers: &str,
+) -> Option<String> {
+    use crate::completion_engine::CompletionCondition as CC;
+
+    let searched = crate::evidence_markers::own_evidence(evidence)
+        .lines()
+        .any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::SEARCH_CODE_OK));
+    if searched || !conditions.contains(&CC::SearchMarkerAcquired) {
+        return None;
+    }
+    (count_contract_first_forced(stripped_markers, DEFAULT_SEARCH) < 3)
+        .then(|| DEFAULT_SEARCH.to_string())
+}
+
 fn find_unmet_command_strategy(
     session: &crate::cognition::epistemic_session::EpistemicSession,
     stripped_markers: &str,
@@ -446,5 +480,19 @@ mod contract_first_cmd_guard_tests {
         let c = py_contract();
         let ev = "[WRITE_OK] a.py\n";
         assert!(!should_skip_contract_first_cmd(&c, "read_file:a.py", ev));
+    }
+}
+
+#[cfg(test)]
+mod search_marker_forcing_tests {
+    use super::{find_unmet_search_marker_strategy as find, DEFAULT_SEARCH};
+    use crate::completion_engine::CompletionCondition as CC;
+
+    #[test]
+    fn forces_a_search_only_while_unmet() {
+        let c = vec![CC::SearchMarkerAcquired];
+        assert_eq!(find(&c, "", "").as_deref(), Some(DEFAULT_SEARCH));
+        assert!(find(&c, "[SEARCH_CODE_OK] Path: . | Query: x\n", "").is_none());
+        assert!(find(&[], "", "").is_none());
     }
 }
