@@ -5,6 +5,9 @@ pub(crate) fn check(report: &str, evidence: &str) -> Option<String> {
     let searched = evidence.lines().any(|l| {
         l.starts_with("[SEARCH_CODE_OK]") || l.starts_with("[SEARCH_CHECKED_OK]")
     });
+    if report.trim_start().starts_with('{') {
+        return Some("Report is a JSON object. Write Markdown; halt is a separate action.".into());
+    }
     for line in report.lines() {
         let low = line.to_ascii_lowercase();
         if !searched
@@ -31,8 +34,9 @@ pub(crate) fn check(report: &str, evidence: &str) -> Option<String> {
             // "(L1-Ln)" claims the whole file, so n must match its length.
             let claimed = line
                 .split_once(path)
-                .and_then(|(_, rest)| rest.trim_start_matches('`').strip_prefix(" (L1-L"))
-                .and_then(leading_number);
+                .and_then(|(_, rest)| rest.split(".rs").next())
+                .and_then(|rest| rest.split_once("L1-L"))
+                .and_then(|(_, n)| leading_number(n));
             if let Some(n) = claimed {
                 if n.abs_diff(len) > 1 {
                     return Some(format!("{path} cited as L1-L{n} but has {len} lines."));
@@ -87,6 +91,12 @@ mod tests {
     fn rejects_unnamed_test_claim() {
         assert!(check("(Demonstrated by unit tests in `x.rs`).", "").is_some());
         assert!(check("Demonstrated by test `real_one`.", "fn real_one() {}").is_none());
+    }
+
+    #[test]
+    fn rejects_json_and_worded_ranges() {
+        assert!(check("{\n  \"halt\": true\n}", "").is_some());
+        assert!(check("- src/lib.rs (read in full, L1-L999999)", "").is_some());
     }
 
     #[test]
