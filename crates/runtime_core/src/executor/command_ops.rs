@@ -105,6 +105,15 @@ mod venv_pytest_tests {
 
 impl RoboticExecutor {
     pub(super) async fn execute_command(&mut self, command: String) -> Result<String> {
+        if let Some(t) = crate::executor::detect_shell_write_target(&command) {
+            if t.ends_with(".rs") || t.ends_with(".py") {
+                return Ok(format!(
+                    "[CMD_REJECTED] shell writes to source files are not allowed: {}. Command not run. Use write_file or a patch action.",
+                    t
+                ));
+            }
+        }
+
         let cache_key =
             crate::memory_cortex::ActionCache::generate_key(&command, "v7_workspace_ast");
         {

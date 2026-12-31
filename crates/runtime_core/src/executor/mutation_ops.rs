@@ -135,7 +135,7 @@ impl RoboticExecutor {
                 ));
             }
         }
-        tokio::fs::write(&safe_path, &patched).await?;
+        crate::cortical::stub_gate::write(&safe_path, &patched).await?;
         dist.broadcast_file_shift(&path, "diff_patch");
         *self.action_cache.lock().await = crate::memory_cortex::ActionCache::new();
 
@@ -249,7 +249,7 @@ impl RoboticExecutor {
                 if let Some(parent) = safe_path.parent() {
                     tokio::fs::create_dir_all(parent).await?;
                 }
-                tokio::fs::write(&safe_path, markdown).await?;
+                crate::cortical::stub_gate::write(&safe_path, markdown).await?;
                 dist.broadcast_file_shift(&output_path, "synthesize_report");
                 *self.action_cache.lock().await = crate::memory_cortex::ActionCache::new();
                 Ok(format!(
@@ -345,7 +345,7 @@ impl RoboticExecutor {
                 path
             ));
         }
-        tokio::fs::write(&safe_path, new_content).await?;
+        crate::cortical::stub_gate::write(&safe_path, new_content).await?;
         *self.action_cache.lock().await = crate::memory_cortex::ActionCache::new();
         Ok(format!("[REPLACE_LINES_OK] Replaced lines {}-{} in {}", start_line, end_line, path))
     }
@@ -391,7 +391,7 @@ impl RoboticExecutor {
             if current == original {
                 continue;
             }
-            if let Err(e) = tokio::fs::write(safe_path, current).await {
+            if let Err(e) = crate::cortical::stub_gate::write(safe_path, current).await {
                 for (wp, orig_content) in written.iter().rev() {
                     let _ = tokio::fs::write(wp, orig_content).await;
                 }
@@ -464,7 +464,7 @@ impl RoboticExecutor {
         if let Some(parent) = safe_path.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
-        tokio::fs::write(&safe_path, &content).await?;
+        crate::cortical::stub_gate::write(&safe_path, &content).await?;
         dist.broadcast_file_shift(&path, "write_file");
         *self.action_cache.lock().await = crate::memory_cortex::ActionCache::new();
 
@@ -535,7 +535,7 @@ impl RoboticExecutor {
                 None => patched,
             };
 
-        tokio::fs::write(&safe_path, &final_source).await?;
+        crate::cortical::stub_gate::write(&safe_path, &final_source).await?;
         dist.broadcast_file_shift(&path, "patch_function");
         *self.action_cache.lock().await = crate::memory_cortex::ActionCache::new();
 
@@ -598,7 +598,7 @@ impl RoboticExecutor {
                 ));
             }
         }
-        tokio::fs::write(&safe_path, &new_content)
+        crate::cortical::stub_gate::write(&safe_path, &new_content)
             .await
             .map_err(|e| anyhow!("Failed to write file: {}", e))?;
         dist.broadcast_file_shift(&path, "patch_file");

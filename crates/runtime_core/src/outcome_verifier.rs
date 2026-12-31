@@ -29,29 +29,45 @@ pub(crate) fn write_path_contract_met(local_evidence: &str, path: &str) -> bool 
     // counted, so forged markers inside read bodies or conformance output are
     // ignored. We do NOT use strip_read_bodies_for_markers here because it treats
     // WRITE_CONFORMANCE_FAILED output as a body and strips the subsequent [WRITE_OK] line.
-    let (mut last_ok, mut last_fail) = (None, None);
-    let mut offset = 0usize;
-    for line in local_evidence.split('\n') {
-        if line.starts_with(crate::evidence_markers::tag::WRITE_OK)
-            || line.starts_with(crate::evidence_markers::tag::WRITE_NOOP)
-            || line.starts_with(crate::evidence_markers::tag::DIFF_PATCH_OK)
-            || line.starts_with(crate::evidence_markers::tag::REPLACE_LINES_OK)
-            || line.starts_with(crate::evidence_markers::tag::PATCH_FUNCTION_OK)
-            || line.starts_with(crate::evidence_markers::tag::CONFORMANCE_PASSED)
-        {
-            last_ok = Some(offset);
-        } else if line.starts_with(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)
-            || line.starts_with(">> [WRITE CONFORMANCE]")
-        {
-            last_fail = Some(offset);
-        }
-        offset += line.len() + 1;
-    }
-    let stale = match (last_ok, last_fail) {
-        (Some(ok), Some(fail)) => fail > ok,
-        (None, Some(_)) => true,
-        _ => false,
+    use crate::evidence_markers::tag;
+    let names = |line: &str| {
+        line.split_whitespace().any(|w| {
+            let w = w
+                .trim_matches(|c: char| matches!(c, '`' | ':' | ',' | '"' | '\''))
+                .trim_end_matches('.');
+            let w = w.split(':').next().unwrap_or(w);
+            w == expected || w.ends_with(&format!("/{expected}"))
+        })
     };
+    // A failure belongs to the write just before it.
+    let (mut mine, mut seen_ok, mut stale) = (false, false, false);
+    for line in local_evidence.split('\n') {
+        if line.starts_with(tag::CONFORMANCE_PASSED) {
+            if mine || names(line) {
+                stale = false;
+            }
+        } else if [
+            tag::WRITE_OK,
+            tag::WRITE_NOOP,
+            tag::DIFF_PATCH_OK,
+            tag::REPLACE_LINES_OK,
+            tag::PATCH_FUNCTION_OK,
+        ]
+        .iter()
+        .any(|m| line.starts_with(m))
+        {
+            seen_ok = true;
+            mine = names(line);
+            if mine {
+                stale = false;
+            }
+        } else if (line.starts_with(tag::WRITE_CONFORMANCE_FAILED)
+            || line.starts_with(">> [WRITE CONFORMANCE]"))
+            && (mine || !seen_ok || names(line))
+        {
+            stale = true;
+        }
+    }
     if stale {
         tracing::warn!(
             "[CONFORMANCE_GATE] {} superseded by WRITE_CONFORMANCE_FAILED; blocking completion",
@@ -814,6 +830,17 @@ mod extraction_guards {
         );
 
         assert!(OutcomeVerifier::mission_completion_authorized(evidence, 1.0, &[condition],));
+    }
+
+    #[test]
+    fn other_files_write_does_not_clear_conformance_failure() {
+        use crate::evidence_markers::tag;
+        let ev = format!(
+            "{ok} a.py\n{fail} a.py: 1 failed\n{ok} b.py\n",
+            ok = tag::WRITE_OK,
+            fail = tag::WRITE_CONFORMANCE_FAILED,
+        );
+        assert!(!super::write_path_contract_met(&ev, "a.py"));
     }
 
     #[test]
