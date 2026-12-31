@@ -1,5 +1,6 @@
 pub(crate) mod action_identity;
 pub mod capability;
+pub(crate) mod audit_report_gate;
 pub mod compile_gate;
 pub mod contract_advance;
 pub mod forbidden_removal;

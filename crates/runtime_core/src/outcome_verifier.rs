@@ -9,7 +9,7 @@ pub struct OutcomeAssessment {
     pub lessons: Vec<String>,
 }
 
-fn write_path_contract_met(local_evidence: &str, path: &str) -> bool {
+pub(crate) fn write_path_contract_met(local_evidence: &str, path: &str) -> bool {
     let expected = path.trim();
     // Two emission shapes exist in the executor:
     //   [WRITE_OK] <path>                                  (WriteFile)

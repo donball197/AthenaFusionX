@@ -207,7 +207,7 @@ impl Verifier {
                 .lines()
                 .any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::SEARCH_MEMORY_OK))
         } else if let Some(path) = criterion.strip_prefix("WRITE_OK:") {
-            crate::evidence_markers::write_path_satisfied(own_evidence, path.trim())
+            crate::outcome_verifier::write_path_contract_met(own_evidence, path.trim())
         } else if let Some(cmd) =
             criterion.strip_prefix("CMD_OK:").or_else(|| criterion.strip_prefix("COMMAND_OK:"))
         {
@@ -492,6 +492,16 @@ mod tests {
         );
         let failed = Verifier::verify_contract("task_verify", &tampered, &criteria);
         assert!(matches!(failed, VerificationResult::Retry(_)));
+    }
+
+    #[test]
+    fn write_ok_rejects_failed_conformance() {
+        let criteria = vec!["WRITE_OK:out.py".to_string()];
+        let evidence = "[WRITE_OK] out.py\n[WRITE_CONFORMANCE_FAILED] pytest check failed\n";
+        assert!(matches!(
+            Verifier::verify_contract("t", evidence, &criteria),
+            VerificationResult::Retry(_)
+        ));
     }
 
     #[test]

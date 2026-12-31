@@ -208,6 +208,20 @@ impl CorticalLoop {
         actions: &[AgentAction],
         mission: &str,
     ) -> Option<CortexState> {
+        for action in actions {
+            if let AgentAction::WriteFile { path, content, .. } = action {
+                if !path.ends_with(".md") {
+                    continue;
+                }
+                if let Some(why) =
+                    crate::cortical::audit_report_gate::check(content, &session.local_evidence)
+                {
+                    self.log(format!(">> [AUDIT REPORT GATE] {}", why));
+                    session.local_evidence.push_str(&format!("[CRITIC_VETO] {}\n", why));
+                    return Some(CortexState::Strategize);
+                }
+            }
+        }
         if let Some(state) = self.report_grounding_gate(session, actions, mission) {
             return Some(state);
         }

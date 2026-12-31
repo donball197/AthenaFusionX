@@ -155,6 +155,16 @@ pub(crate) use objective_classifier::{
     structural_analysis_target,
 };
 
+/// True when the mission text itself asks for a code search.
+fn requests_search(text: &str) -> bool {
+    text.lines().any(|line| {
+        let l = line
+            .trim_start_matches(|c: char| !c.is_ascii_alphabetic())
+            .to_ascii_lowercase();
+        l.starts_with("search ") || l.starts_with("search-only")
+    })
+}
+
 impl SubgoalCompletionEngine {
     fn infer_contract_raw(node_id: &str, objective: &str) -> SubgoalContract {
         let scopes = MissionScopes::parse(objective);
@@ -265,6 +275,21 @@ impl SubgoalCompletionEngine {
                     });
                 }
             }
+        }
+        let writes = contract
+            .conditions
+            .iter()
+            .any(|c| matches!(c, CompletionCondition::WritePathAcquired { .. }));
+        let has_search = contract.conditions.iter().any(|c| {
+            matches!(
+                c,
+                CompletionCondition::SearchMarkerAcquired
+                    | CompletionCondition::SearchTermAcquired { .. }
+                    | CompletionCondition::SearchCheckedAcquired { .. }
+            )
+        });
+        if writes && !has_search && requests_search(objective) {
+            contract.conditions.push(CompletionCondition::SearchMarkerAcquired);
         }
         contract
     }
@@ -476,5 +501,23 @@ mod diff_patch_requirement_tests {
             change retries to 5 in both files, read both files, and verify the updated value 5.";
         assert_eq!(patch_count(node), 2);
         assert_eq!(patch_count("Create tmp/x/a.toml with retries = 3. Do not use diff_patch."), 0);
+    }
+}
+
+#[cfg(test)]
+mod search_floor_tests {
+    use super::*;
+
+    fn needs_search(first_line: &str) -> bool {
+        let objective = format!("{first_line}\nSUCCESS CRITERIA:\n- WRITE_OK:report.md\n");
+        SubgoalCompletionEngine::infer_contract("task_1", &objective)
+            .conditions
+            .contains(&CompletionCondition::SearchMarkerAcquired)
+    }
+
+    #[test]
+    fn mission_search_request_becomes_a_condition() {
+        assert!(needs_search("Search-only is acceptable for tests."));
+        assert!(!needs_search("Summarize the module."));
     }
 }

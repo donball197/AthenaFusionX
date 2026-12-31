@@ -53,18 +53,6 @@ fn is_tracked(dir: &Path, spec: &str) -> Result<bool, String> {
     }
 }
 
-/// Returns Ok(()) only when `path` is back to its pre-mutation state.
-#[cfg(test)]
-pub(crate) fn revert_mutation_path(path: &str) -> Result<(), String> {
-    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    revert_in(&cwd, path, &|dir, spec| {
-        let dir_s = dir.to_string_lossy().to_string();
-        crate::podman::PodmanShield::execute_argv("git", &["-C", &dir_s, "checkout", "--", spec])
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-    })
-}
-
 /// `dir` is where relative `path`s resolve and where git runs.
 /// `checkout` restores one tracked pathspec and reports success.
 #[cfg(test)]
