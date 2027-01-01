@@ -364,7 +364,7 @@ mod citation_preflight_tests {
     fn citation_preflight_branch_is_in_source() {
         // Source-presence guard: prevents a future refactor from silently
         // removing the branch and re-introducing the write-draft loop.
-        let source = include_str!("phase_transition.rs");
+        let source = include_str!("phase_transition/mutation_gates.rs");
         assert!(
             source.contains("CITATION PREFLIGHT"),
             "the citation pre-flight evidence marker must be present in source"

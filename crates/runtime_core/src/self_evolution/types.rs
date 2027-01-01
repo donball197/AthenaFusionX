@@ -1,0 +1,80 @@
+use std::collections::BTreeMap;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SemanticDefect {
+    pub path: String,
+    pub line: usize,
+    pub kind: String,
+    pub snippet: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct EpisodeAuditStats {
+    pub total: usize,
+    pub completed: usize,
+    pub stalled: usize,
+    pub vetoed: usize,
+    pub halt_rejected: usize,
+    pub empty_embeddings: usize,
+    pub blank_signatures: usize,
+    pub top_failing_strategies: Vec<(String, usize)>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SelfAuditReport {
+    pub workspace_root: String,
+    pub failure_clusters: BTreeMap<String, usize>,
+    pub sample_failures: Vec<String>,
+    pub episode_stats: EpisodeAuditStats,
+    pub semantic_defects: Vec<SemanticDefect>,
+    pub regression_suggestions: Vec<String>,
+    pub report_path: Option<String>,
+    pub markdown: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepoSymbolItem {
+    pub kind: String,
+    pub name: String,
+    pub file: String,
+    pub line: usize,
+    pub domain: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepoAdoptionReport {
+    pub repo_name: String,
+    pub repo_path: String,
+    pub focus: String,
+    pub files_scanned: usize,
+    pub rust_files: usize,
+    pub python_files: usize,
+    pub test_files: usize,
+    pub dependencies: Vec<String>,
+    pub domain_counts: BTreeMap<String, usize>,
+    pub matched_athena_crates: Vec<String>,
+    pub top_symbols: Vec<RepoSymbolItem>,
+    pub recommended_directive: String,
+    pub report_path: Option<String>,
+    pub markdown: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ShadowVerifyCommand {
+    CargoCheckWorkspace,
+    CargoCheckPackage(String),
+    CargoTestLibPackage(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShadowVerifyResult {
+    pub passed: bool,
+    pub worktree_path: String,
+    pub command_label: String,
+    pub exit_code: i32,
+    pub duration_ms: u128,
+    pub stub_defects: Vec<SemanticDefect>,
+    pub stdout_tail: String,
+    pub stderr_tail: String,
+}
