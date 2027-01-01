@@ -224,6 +224,12 @@ impl CorticalLoop {
         const MIRROR_DELEGATION_TRIGGER: usize = 3;
         let stuck_count = consecutive_loop_vetoes(&session.local_evidence);
 
+        if stuck_count >= 2 {
+            if let Some(reread) = self.try_force_conformance_reread(session) {
+                return reread;
+            }
+        }
+
         if let Some(mirror_outcome) =
             self.try_trigger_mirror_delegation(session, stuck_count, MIRROR_DELEGATION_TRIGGER)
         {
@@ -419,7 +425,7 @@ fn format_loop_veto_observation(vetoed_keys: &[String]) -> String {
     } else if write_repeat {
         format!(
             "[LOOP_VETO] Identical write_file content already attempted ({}). \
-             You MUST rewrite `content` with substantially new, expanded findings from evidence — NEVER repeat the prior text.",
+             Do not resend it. If this is a report, add new findings from evidence. If the file is already written and read back, emit `halt`.",
             vetoed_keys.join(", ")
         )
     } else {

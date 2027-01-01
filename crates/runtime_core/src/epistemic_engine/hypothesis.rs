@@ -59,6 +59,7 @@ pub(crate) fn is_inline_analysis_hypothesis(scoped_problem: &str) -> bool {
         || scoped_problem.contains("enum ")
         || scoped_problem.contains("impl ");
     let has_tool_criterion = scoped_problem.contains("READ_OK:")
+        || scoped_problem.contains("READ_FULL_OK:")
         || scoped_problem.contains("SEARCH_CODE_OK:")
         || scoped_problem.contains("SEARCH_CHECKED_OK:")
         || scoped_problem.contains("WRITE_OK:")
@@ -72,6 +73,7 @@ fn has_explicit_success_marker(problem_lower: &str) -> bool {
     problem_lower.contains("search_memory_ok:")
         || problem_lower.contains("search_code_ok:")
         || problem_lower.contains("read_ok:")
+        || problem_lower.contains("read_full_ok:")
         || problem_lower.contains("write_ok:")
         || problem_lower.contains("read_function_ok:")
         || problem_lower.contains("read_file_chunk_ok:")
@@ -108,10 +110,19 @@ fn try_compile_deterministic_hypotheses(scoped_problem: &str) -> Option<Vec<Stri
             scoped_problem,
         )
         .filter(|_| !has_explicit_success_criterion),
-        read_targets: crate::completion_engine::extract_all_named_targets(
-            scoped_problem,
-            "READ_OK:",
-        ),
+        read_targets: {
+            let mut targets = crate::completion_engine::extract_all_named_targets(
+                scoped_problem,
+                "READ_FULL_OK:",
+            );
+            for t in crate::completion_engine::extract_all_named_targets(scoped_problem, "READ_OK:")
+            {
+                if !targets.iter().any(|existing| existing == &t) {
+                    targets.push(t);
+                }
+            }
+            targets
+        },
         required_command: crate::completion_engine::extract_required_command(scoped_problem),
         lineage_inherit_only: crate::completion_engine::is_lineage_inherit_only_objective(
             scoped_problem,

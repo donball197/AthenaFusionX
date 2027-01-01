@@ -2,30 +2,54 @@
 
 use super::is_num_sec_heading;
 
-fn extract_line_file_citations(line: &str) -> Vec<(String, usize)> {
+fn extract_line_file_citations_with_spans(line: &str) -> Vec<(String, usize, usize, usize)> {
     const EXTS: &[&str] = &[".rs", ".py", ".ts", ".tsx", ".js", ".go", ".c", ".cpp", ".h", ".toml"];
     let mut out = Vec::new();
     let b = line.as_bytes();
     for (i, &ch) in b.iter().enumerate() {
-        if ch != b':' || !b.get(i + 1).is_some_and(u8::is_ascii_digit) {
-            continue;
-        }
-        let mut e = i + 1;
-        while e < b.len() && b[e].is_ascii_digit() {
-            e += 1;
-        }
-        let Ok(lno) = line[i + 1..e].parse::<usize>() else {
-            continue;
-        };
-        let mut s = i;
-        while s > 0
-            && (b[s - 1].is_ascii_alphanumeric() || matches!(b[s - 1], b'_' | b'-' | b'/' | b'.'))
+        if ch == b':' && b.get(i + 1).is_some_and(u8::is_ascii_digit) {
+            let mut e = i + 1;
+            while e < b.len() && b[e].is_ascii_digit() {
+                e += 1;
+            }
+            if let Ok(lno) = line[i + 1..e].parse::<usize>() {
+                let mut s = i;
+                while s > 0
+                    && (b[s - 1].is_ascii_alphanumeric()
+                        || matches!(b[s - 1], b'_' | b'-' | b'/' | b'.'))
+                {
+                    s -= 1;
+                }
+                let path = &line[s..i];
+                if EXTS.iter().any(|ext| path.ends_with(ext)) {
+                    out.push((path.to_string(), lno, s, e));
+                }
+            }
+        } else if ch == b'L'
+            && b.get(i + 1).is_some_and(u8::is_ascii_digit)
+            && (i == 0 || !b[i - 1].is_ascii_alphanumeric())
         {
-            s -= 1;
-        }
-        let path = &line[s..i];
-        if EXTS.iter().any(|ext| path.ends_with(ext)) {
-            out.push((path.to_string(), lno));
+            let mut e = i + 1;
+            while e < b.len() && b[e].is_ascii_digit() {
+                e += 1;
+            }
+            if let Ok(lno) = line[i + 1..e].parse::<usize>() {
+                let mut p_end = i;
+                while p_end > 0 && matches!(b[p_end - 1], b' ' | b'`' | b'(') {
+                    p_end -= 1;
+                }
+                let mut s = p_end;
+                while s > 0
+                    && (b[s - 1].is_ascii_alphanumeric()
+                        || matches!(b[s - 1], b'_' | b'-' | b'/' | b'.'))
+                {
+                    s -= 1;
+                }
+                let path = &line[s..p_end];
+                if p_end < i && EXTS.iter().any(|ext| path.ends_with(ext)) {
+                    out.push((path.to_string(), lno, s, e));
+                }
+            }
         }
     }
     out
@@ -207,28 +231,49 @@ fn line_inside_symbol_block(
     seen_open && depth >= 0
 }
 
-fn check_line_ident_proximity(
-    raw_line: &str,
-    path: &str,
-    resolved_path: &str,
-    lno: usize,
-    flines: &[&str],
-    defects: &mut Vec<String>,
-) {
-    let idents: Vec<String> = line_backtick_idents(raw_line, path)
-        .into_iter()
-        .filter(|sym| {
-            // Skip bare PascalCase type/enum variant names in prose (e.g.
-            // `Pending`, `Failed`, `DagManager`); they are routinely discussed
-            // next to any line inside a function. Explicit `` `sym` (line N) ``
-            // claims are still checked below.
-            let is_pascal =
-                sym.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && !sym.contains('_');
-            !is_pascal
+fn is_defined_pascal_type(flines: &[&str], sym: &str) -> bool {
+    let s_pat = format!("struct {sym}");
+    let e_pat = format!("enum {sym}");
+    let t_pat = format!("trait {sym}");
+    flines.iter().any(|l| {
+        let t = l.trim_start();
+        t.contains(&s_pat) || t.contains(&e_pat) || t.contains(&t_pat)
+    })
+}
+
+fn is_undeclared_file_stem(flines: &[&str], path: &str, sym: &str) -> bool {
+    let is_stem = std::path::Path::new(path).file_stem().and_then(|s| s.to_str()) == Some(sym);
+    if !is_stem {
+        return false;
+    }
+    const KWS: &[&str] = &[
+        "fn ", "struct ", "enum ", "trait ", "type ", "const ", "static ", "mod ", "def ", "class ",
+    ];
+    !flines.iter().any(|l| {
+        let code = l.split("//").next().unwrap_or(l);
+        KWS.iter().any(|kw| {
+            let pat = format!("{kw}{sym}");
+            code.match_indices(&pat).any(|(pos, _)| {
+                let pre_ok = pos == 0 || code[..pos].ends_with(char::is_whitespace);
+                let tail = &code[pos + pat.len()..];
+                let post_ok = !tail.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+                pre_ok && post_ok
+            })
         })
-        .collect();
-    let mut in_file: Vec<(String, Vec<usize>)> = Vec::new();
-    for sym in idents {
+    })
+}
+
+fn filter_checked_idents(segment: &str, path: &str, flines: &[&str]) -> Vec<(String, Vec<usize>)> {
+    let mut in_file = Vec::new();
+    for sym in line_backtick_idents(segment, path) {
+        if is_undeclared_file_stem(flines, path, &sym) {
+            continue;
+        }
+        let is_pascal =
+            sym.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && !sym.contains('_');
+        if is_pascal && !is_defined_pascal_type(flines, &sym) {
+            continue;
+        }
         let hits: Vec<usize> = flines
             .iter()
             .enumerate()
@@ -238,12 +283,32 @@ fn check_line_ident_proximity(
             in_file.push((sym, hits));
         }
     }
+    in_file
+}
+
+fn check_line_ident_proximity(
+    before_cite: &str,
+    full_segment: &str,
+    path: &str,
+    resolved_path: &str,
+    lno: usize,
+    flines: &[&str],
+    defects: &mut Vec<String>,
+) {
+    // Prefer the symbol immediately preceding `(path:lno)` so later symbols in
+    // the same sentence (e.g. `own_evidence`) cannot mask a wrong line number.
+    let before_matches = filter_checked_idents(before_cite, path, flines);
+    let in_file = if let Some(last) = before_matches.into_iter().last() {
+        vec![last]
+    } else {
+        filter_checked_idents(full_segment, path, flines)
+    };
     if in_file.is_empty() {
         return;
     }
     let any_near = in_file.iter().any(|(_, hits)| {
         hits.iter().any(|&h| {
-            h.abs_diff(lno) <= 25 || line_inside_symbol_block(flines, h, lno, resolved_path)
+            h.abs_diff(lno) <= 15 || line_inside_symbol_block(flines, h, lno, resolved_path)
         })
     });
     if !any_near {
@@ -307,15 +372,14 @@ pub(super) fn check_cited_file_lines_on_disk(
 ) {
     let known = extract_known_source_paths(objective, content);
     for raw_line in content.lines() {
-        let line_cites = extract_line_file_citations(raw_line);
-        let multi_file_line = line_cites.len() > 1;
+        let line_cites = extract_line_file_citations_with_spans(raw_line);
         let single_file_line = line_cites.len() == 1;
-        for (path, lno) in line_cites {
-            let Some((resolved_path, text)) = resolve_cited_file_text(&path, &known) else {
+        for (idx, (path, lno, span_start, _span_end)) in line_cites.iter().enumerate() {
+            let Some((resolved_path, text)) = resolve_cited_file_text(path, &known) else {
                 continue;
             };
             let flines: Vec<&str> = text.lines().collect();
-            if lno == 0 || lno > flines.len() {
+            if *lno == 0 || *lno > flines.len() {
                 defects.push(format!(
                     "citation `{}:{}` is out of range ({} lines)",
                     path,
@@ -324,9 +388,26 @@ pub(super) fn check_cited_file_lines_on_disk(
                 ));
                 continue;
             }
-            if !multi_file_line {
-                check_line_ident_proximity(raw_line, &path, &resolved_path, lno, &flines, defects);
+            let mut prev_end = if idx == 0 { 0 } else { line_cites[idx - 1].3 };
+            while matches!(raw_line.as_bytes().get(prev_end), Some(b'`' | b')')) {
+                prev_end += 1;
             }
+            let next_start = if idx + 1 < line_cites.len() {
+                line_cites[idx + 1].2
+            } else {
+                raw_line.len()
+            };
+            let before_cite = &raw_line[prev_end..*span_start];
+            let full_segment = &raw_line[prev_end..next_start];
+            check_line_ident_proximity(
+                before_cite,
+                full_segment,
+                path,
+                &resolved_path,
+                *lno,
+                &flines,
+                defects,
+            );
             if single_file_line {
                 check_explicit_symbol_line_claim(raw_line, &resolved_path, &flines, defects);
             }
@@ -377,6 +458,33 @@ fn required_inspected_sources(objective: &str) -> Vec<String> {
     srcs
 }
 
+fn inspected_source_mentioned(p: &str, body_lower: &str) -> bool {
+    let full = p.to_ascii_lowercase();
+    let base = std::path::Path::new(p)
+        .file_name()
+        .and_then(|f| f.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if body_lower.contains(&full) || (!base.is_empty() && body_lower.contains(&base)) {
+        return true;
+    }
+    if let Some(stem_orig) = p.strip_suffix(".rs") {
+        let dir_prefix = format!("{}/", stem_orig.to_ascii_lowercase());
+        if body_lower.contains(&dir_prefix) {
+            return true;
+        }
+        if !std::path::Path::new(p).is_file() && std::path::Path::new(stem_orig).is_dir() {
+            if let Some(mod_name) = std::path::Path::new(stem_orig).file_name().and_then(|f| f.to_str()) {
+                let seg = format!("{}/", mod_name.to_ascii_lowercase());
+                if body_lower.lines().any(|l| l.contains(&seg) && l.contains(".rs")) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 pub(super) fn check_inspected_source_coverage(
     objective: &str,
     content: &str,
@@ -401,15 +509,7 @@ pub(super) fn check_inspected_source_coverage(
     let body_lower = doc_lines[sec2..].join("\n").to_ascii_lowercase();
     let missing: Vec<String> = req
         .into_iter()
-        .filter(|p| {
-            let full = p.to_ascii_lowercase();
-            let base = std::path::Path::new(p)
-                .file_name()
-                .and_then(|f| f.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            !body_lower.contains(&full) && (base.is_empty() || !body_lower.contains(&base))
-        })
+        .filter(|p| !inspected_source_mentioned(p, &body_lower))
         .collect();
     if !missing.is_empty() {
         defects.push(format!(
@@ -475,6 +575,14 @@ No patch needed.
     }
 
     #[test]
+    fn directory_module_submodules_satisfy_module_file_requirement() {
+        let obj = "Read in full:\n- src/a.rs\n- src/b.rs\n- pkg/planner.rs\n";
+        let report = "1. Inspected\n- a.rs\n2. Mechanism\n- src/a.rs:1\n- src/b.rs:1\n- pkg/planner/mod.rs:1\n3. Scenarios\n- `x`\n";
+        let defs = deliverable_contract_defects(obj, report);
+        assert!(!defs.iter().any(|d| d.contains("planner.rs")), "{defs:?}");
+    }
+
+    #[test]
     fn enforces_diff_from_root_directive_and_rejects_markdown_bullets() {
         let obj = "Write audit.md with proposed patch.\n\nROOT DIRECTIVE CONTEXT:\n5. Proposed patch location and exact minimal diff design.\nLINEAGE CONTEXT:\nnone";
         let bullets_only =
@@ -510,6 +618,69 @@ No patch needed.
         let mut defs = Vec::new();
         check_cited_file_lines_on_disk("Audit", &report, &mut defs);
         let _ = std::fs::remove_file(&tmp);
+        assert!(defs.is_empty(), "{defs:?}");
+    }
+
+    #[test]
+    fn catches_multi_file_adjacent_and_pascal_type_citations() {
+        let f1 = std::env::temp_dir().join("athena_cite_a.rs");
+        let f2 = std::env::temp_dir().join("athena_cite_b.rs");
+        let pad = "
+".repeat(45);
+        std::fs::write(&f1, format!("pub enum CompletionCondition {{ A }}
+{pad}fn other_fn() {{}}
+")).unwrap();
+        std::fs::write(&f2, format!("fn own_evidence() {{}}
+{pad}fn mission_completion_authorized() {{}}
+")).unwrap();
+
+        let report = format!(
+            "- `CompletionCondition` ({}:46)
+- `own_evidence` ({}:2) and `mission_completion_authorized` ({}:2)
+",
+            f1.display(),
+            f2.display(),
+            f2.display()
+        );
+        let mut defs = Vec::new();
+        check_cited_file_lines_on_disk("Audit", &report, &mut defs);
+        let _ = std::fs::remove_file(&f1);
+        let _ = std::fs::remove_file(&f2);
+        assert!(defs.iter().any(|d| d.contains("CompletionCondition")), "{defs:?}");
+        assert!(defs.iter().any(|d| d.contains("mission_completion_authorized")), "{defs:?}");
+    }
+
+    #[test]
+    fn catches_wrapped_backtick_parity_and_l_line_format() {
+        let f = std::env::temp_dir().join("athena_cite_wrap.rs");
+        let pad = "
+".repeat(45);
+        std::fs::write(&f, format!("fn first_fn() {{}}
+{pad}fn second_fn() {{}}
+")).unwrap();
+        let report = format!(
+            "- (`first_fn` at `{}:1`), and (`second_fn` at `{}:2`)
+- `second_fn` `{}` L2
+",
+            f.display(),
+            f.display(),
+            f.display()
+        );
+        let mut defs = Vec::new();
+        check_cited_file_lines_on_disk("Audit", &report, &mut defs);
+        let _ = std::fs::remove_file(&f);
+        assert!(defs.len() >= 2 && defs.iter().all(|d| d.contains("second_fn")), "{defs:?}");
+    }
+
+    #[test]
+    fn proximity_check_ignores_undeclared_module_stem_in_test_strings() {
+        let f = std::env::temp_dir().join("audit_stem_sample.rs");
+        let pad = "\n".repeat(45);
+        std::fs::write(&f, format!("pub fn check() {{}}\n{pad}let s = \"audit_stem_sample\";\n")).unwrap();
+        let report = format!("- `audit_stem_sample` (`{}:1`)\n", f.display());
+        let mut defs = Vec::new();
+        check_cited_file_lines_on_disk("Audit", &report, &mut defs);
+        let _ = std::fs::remove_file(&f);
         assert!(defs.is_empty(), "{defs:?}");
     }
 }

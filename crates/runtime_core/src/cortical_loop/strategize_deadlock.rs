@@ -139,10 +139,12 @@ impl CorticalLoop {
         let (conformance_fails_since_recovery, coder_recovery_count_early) =
             (ledger_facts.conformance_fails_since_recovery, ledger_facts.coder_recovery_count);
         let conformance_stalled = target_path.ends_with(".py")
-            && pytest_failure_unresolved
+            && (pytest_failure_unresolved || (vetoes_since_progress >= 6 && prior_attempt))
             && (conformance_fails_since_recovery >= 3 || vetoes_since_progress >= 6)
             && coder_recovery_count_early < 3
-            && !has_mostly_passing_episode(&cleaned_ev);
+            && (!has_mostly_passing_episode(&cleaned_ev)
+                || next_failing_python_repair_symbol(&session.local_evidence, Some(&target_path))
+                    .is_none());
 
         if reread_stuck {
             return None;

@@ -8,6 +8,25 @@ use super::{
 /// Unlike `extract_named_target` (single first-match), this scans the
 /// entire objective, deduplicates, and returns targets in order of
 /// appearance.
+fn strip_matching_enclosing_wrappers(mut s: &str) -> &str {
+    loop {
+        let t = s.trim();
+        if let Some(inner) = t.strip_prefix('`').and_then(|r| r.strip_suffix('`')) {
+            if !inner.contains('`') {
+                s = inner;
+                continue;
+            }
+        }
+        if let Some(inner) = t.strip_prefix('"').and_then(|r| r.strip_suffix('"')) {
+            if !inner.contains('"') {
+                s = inner;
+                continue;
+            }
+        }
+        return t;
+    }
+}
+
 pub(crate) fn extract_all_named_targets(objective: &str, marker: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut search_from = 0usize;
@@ -34,7 +53,7 @@ pub(crate) fn extract_all_named_targets(objective: &str, marker: &str) -> Vec<St
                         offset = tok_start + tok.len();
                     }
                 }
-                let target = raw_line[..end].trim().trim_matches('`').trim_matches('"');
+                let target = strip_matching_enclosing_wrappers(&raw_line[..end]);
                 if !target.is_empty() && !out.iter().any(|t| t == target) {
                     out.push(target.to_string());
                 }
@@ -117,6 +136,9 @@ fn append_declared_io_and_patch_conditions(
 ) {
     for path in extract_all_named_targets(criteria_text, "READ_OK:") {
         conditions.push(CompletionCondition::ReadPathAcquired { path });
+    }
+    for path in extract_all_named_targets(criteria_text, "READ_FULL_OK:") {
+        conditions.push(CompletionCondition::ReadFullPathAcquired { path });
     }
 
     for path in extract_all_named_targets(criteria_text, "WRITE_OK:") {
@@ -299,6 +321,22 @@ fn append_declared_command_conditions(
     }
 }
 
+#[cfg(test)]
+mod quote_wrapper_tests {
+    use super::extract_all_named_targets;
+
+    #[test]
+    fn preserves_command_argument_closing_quotes() {
+        let criteria = "- CMD_OK:echo \"hello world\"\n- CMD_OK:`grep -rn \"foo\" crates/`\n- READ_OK:\"src/lib.rs\"\n- WRITE_OK:`src/out.rs`";
+        assert_eq!(
+            extract_all_named_targets(criteria, "CMD_OK:"),
+            vec!["echo \"hello world\"", "grep -rn \"foo\" crates/"]
+        );
+        assert_eq!(extract_all_named_targets(criteria, "READ_OK:"), vec!["src/lib.rs"]);
+        assert_eq!(extract_all_named_targets(criteria, "WRITE_OK:"), vec!["src/out.rs"]);
+    }
+}
+
 fn append_belief_analysis_and_halt_conditions(
     criteria_text: &str,
     full_text: &str,
@@ -319,6 +357,7 @@ fn append_belief_analysis_and_halt_conditions(
         matches!(
             c,
             CompletionCondition::ReadPathAcquired { .. }
+                | CompletionCondition::ReadFullPathAcquired { .. }
                 | CompletionCondition::ReadMarkerAcquired
                 | CompletionCondition::ReadFunctionMarkerAcquired { .. }
                 | CompletionCondition::SearchTermAcquired { .. }
@@ -344,6 +383,7 @@ fn append_belief_analysis_and_halt_conditions(
         matches!(
             c,
             CompletionCondition::ReadPathAcquired { .. }
+                | CompletionCondition::ReadFullPathAcquired { .. }
                 | CompletionCondition::ReadMarkerAcquired
                 | CompletionCondition::ReadFunctionMarkerAcquired { .. }
                 | CompletionCondition::SearchTermAcquired { .. }

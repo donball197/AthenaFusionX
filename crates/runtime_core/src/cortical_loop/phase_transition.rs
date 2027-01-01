@@ -280,7 +280,8 @@ fn try_citation_preflight(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) -> Option<Ph
         .first()
         .is_some_and(|a| a.path.ends_with(".md") || a.path.ends_with(".txt"));
     let has_rs_or_dir_read = ctx.contract.conditions.iter().any(|c| match c {
-        crate::completion_engine::CompletionCondition::ReadPathAcquired { path } => {
+        crate::completion_engine::CompletionCondition::ReadPathAcquired { path }
+        | crate::completion_engine::CompletionCondition::ReadFullPathAcquired { path } => {
             path.ends_with(".rs") || fs.is_dir(path)
         }
         _ => false,
@@ -303,7 +304,8 @@ fn try_citation_preflight(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) -> Option<Ph
         .conditions
         .iter()
         .filter_map(|c| match c {
-            crate::completion_engine::CompletionCondition::ReadPathAcquired { path } => {
+            crate::completion_engine::CompletionCondition::ReadPathAcquired { path }
+            | crate::completion_engine::CompletionCondition::ReadFullPathAcquired { path } => {
                 Some(path.clone())
             }
             _ => None,
@@ -379,8 +381,23 @@ fn try_critic_veto_post_progress(ctx: &PhaseContext<'_>) -> Option<PhaseDecision
     None
 }
 
+fn is_structured_config_or_data_path(path: &str) -> bool {
+    let lower = path.trim().trim_matches(['`', '"', '\'']).to_ascii_lowercase();
+    let Some((_, ext)) = lower.rsplit_once('.') else {
+        return false;
+    };
+    matches!(ext, "toml" | "json" | "yaml" | "yml" | "ini" | "cfg" | "csv" | "xml")
+}
+
 fn try_artifact_veto_rewrite(ctx: &PhaseContext<'_>) -> Option<PhaseDecision> {
     let target = ctx.contract.required_artifact_paths.first()?.path.as_str();
+    let has_patch_condition = ctx.contract.conditions.iter().any(|c| {
+        matches!(
+            c,
+            crate::completion_engine::CompletionCondition::PatchMarkerAcquired
+                | crate::completion_engine::CompletionCondition::PatchPathAcquired { .. }
+        )
+    });
     let veto_or_verify_fail = crate::evidence_ledger::EvidenceLedger::from_evidence(ctx.evidence)
         .facts(None)
         .mission_verify_failed_after_last_write
@@ -391,7 +408,9 @@ fn try_artifact_veto_rewrite(ctx: &PhaseContext<'_>) -> Option<PhaseDecision> {
         && ctx.mutation_satisfied
         && veto_or_verify_fail
         && !rejection_requests_more_evidence(ctx.evidence)
+        && !has_patch_condition
         && !crate::cortical::source_ref::is_code_or_test_path(target)
+        && !is_structured_config_or_data_path(target)
         && artifact_rewrite_available(ctx.evidence, target))
     {
         return None;
@@ -812,6 +831,124 @@ pub(super) fn decide_phase_strategy(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
             logs: Vec::new(),
             evidence_notes: Vec::new(),
         })
+}
+
+#[cfg(test)]
+mod a4_phase_guard_tests {
+    use super::{decide_phase_strategy, FsProbe, PhaseContext};
+    use crate::completion_engine::{ArtifactSpec, CompletionCondition as CC, SubgoalContract};
+    use crate::contract_status::ContractStatus;
+
+    struct DummyFs;
+    impl FsProbe for DummyFs {
+        fn is_file(&self, _path: &str) -> bool { true }
+        fn is_dir(&self, _path: &str) -> bool { false }
+        fn read_to_string(&self, _path: &str) -> std::io::Result<String> { Ok(String::new()) }
+    }
+
+    #[test]
+    fn patch_and_config_targets_do_not_trigger_report_rewrite_and_unread_artifact_forces_verify_read() {
+        let contract = SubgoalContract {
+            node_id: "task_1".to_string(),
+            objective: "Create config.toml and config.json, patch both, then read both files and verify".to_string(),
+            conditions: vec![
+                CC::ReadPathAcquired { path: "tmp/stress/a4/config.toml".to_string() },
+                CC::ReadPathAcquired { path: "tmp/stress/a4/config.json".to_string() },
+                CC::WritePathAcquired { path: "tmp/stress/a4/config.toml".to_string() },
+                CC::WritePathAcquired { path: "tmp/stress/a4/config.json".to_string() },
+                CC::PatchPathAcquired {
+                    kind: "ANY_PATCH".to_string(),
+                    path: "tmp/stress/a4/config.toml".to_string(),
+                    function_name: None,
+                },
+                CC::PatchPathAcquired {
+                    kind: "ANY_PATCH".to_string(),
+                    path: "tmp/stress/a4/config.json".to_string(),
+                    function_name: None,
+                },
+            ],
+            is_mutation_task: true,
+            read_only: false,
+            required_artifact_paths: vec![
+                ArtifactSpec { path: "tmp/stress/a4/config.toml".to_string(), reason: "toml".to_string() },
+                ArtifactSpec { path: "tmp/stress/a4/config.json".to_string(), reason: "json".to_string() },
+            ],
+        };
+        let ev = concat!(
+            "[WRITE_OK] tmp/stress/a4/config.toml
+",
+            "[WRITE_OK] tmp/stress/a4/config.json
+",
+            "[DIFF_PATCH_OK] Applied changes to tmp/stress/a4/config.json
+",
+            "[DIFF_PATCH_OK] Applied changes to tmp/stress/a4/config.toml
+",
+            "[READ_OK] tmp/stress/a4/config.toml
+retries = 5
+",
+            "[CRITIC_VETO] no READ_OK for config.json exists yet.
+",
+        );
+        let auto_verify = Some("tmp/stress/a4/config.json".to_string());
+        let decision = decide_phase_strategy(
+            &PhaseContext {
+                contract: &contract,
+                evidence: ev,
+                h_content: "diff_patch:tmp/stress/a4/config.json",
+                status: ContractStatus::PartialEvidence,
+                coverage_complete: true,
+                has_interior_gap: false,
+                has_gap: false,
+                unwritten_targets: &[],
+                recon_ready_for_write: false,
+                has_recon_conditions: true,
+                pytest_inspect_pending: false,
+                pytest_failure_unresolved: false,
+                requires_structured_deliverable_early: false,
+                unread_source_refs: &[],
+                command_only_objective: false,
+                write_phase_ready: false,
+                auto_verify_path: &auto_verify,
+                read_loop_vetoed_since_edit: false,
+                stuck_forced_reread_target: &None,
+                mutation_satisfied: true,
+                pending_verify_cmd: &None,
+                compile_resolved: true,
+            },
+            &DummyFs,
+        );
+        assert_eq!(decision.active_strategy, "read_file:tmp/stress/a4/config.json");
+
+        // Even with auto_verify_path = None, try_artifact_veto_rewrite must NOT force write_file:config.toml.
+        let decision_no_auto = decide_phase_strategy(
+            &PhaseContext {
+                contract: &contract,
+                evidence: ev,
+                h_content: "halt",
+                status: ContractStatus::PartialEvidence,
+                coverage_complete: true,
+                has_interior_gap: false,
+                has_gap: false,
+                unwritten_targets: &[],
+                recon_ready_for_write: false,
+                has_recon_conditions: true,
+                pytest_inspect_pending: false,
+                pytest_failure_unresolved: false,
+                requires_structured_deliverable_early: false,
+                unread_source_refs: &[],
+                command_only_objective: false,
+                write_phase_ready: false,
+                auto_verify_path: &None,
+                read_loop_vetoed_since_edit: false,
+                stuck_forced_reread_target: &None,
+                mutation_satisfied: true,
+                pending_verify_cmd: &None,
+                compile_resolved: true,
+            },
+            &DummyFs,
+        );
+        assert_ne!(decision_no_auto.active_strategy, "write_file:tmp/stress/a4/config.toml");
+    }
 }
 
 #[cfg(test)]

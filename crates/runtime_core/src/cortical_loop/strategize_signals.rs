@@ -5,15 +5,26 @@ pub(super) fn auto_verify_path(session: &EpistemicSession) -> Option<String> {
     let obj_lower = session.contract.objective.to_ascii_lowercase();
     let verify_read_all = (obj_lower.contains("read_file")
         || obj_lower.contains("read both back")
+        || obj_lower.contains("read both files")
+        || obj_lower.contains("read the files")
         || obj_lower.contains("read it back")
-        || obj_lower.contains("read back"))
+        || obj_lower.contains("read back")
+        || obj_lower.contains("read all"))
         && (obj_lower.contains("after writing")
+            || obj_lower.contains("after modification")
             || obj_lower.contains("verify")
             || obj_lower.contains("exist on disk")
             || obj_lower.contains("confirm"));
     session.contract.required_artifact_paths.iter().map(|a| a.path.to_string()).find(|p| {
         let is_report = p.ends_with(".md") || p.ends_with(".txt");
-        if !is_report && !verify_read_all {
+        let contract_requires_read = session.contract.conditions.iter().any(|c| match c {
+            crate::completion_engine::CompletionCondition::ReadPathAcquired { path }
+            | crate::completion_engine::CompletionCondition::ReadFullPathAcquired { path } => {
+                crate::evidence_paths::paths_equivalent(path, p)
+            }
+            _ => false,
+        });
+        if !is_report && !verify_read_all && !contract_requires_read {
             return false;
         }
         if !is_report && !crate::evidence_markers::has_artifact_write(&session.local_evidence, p) {

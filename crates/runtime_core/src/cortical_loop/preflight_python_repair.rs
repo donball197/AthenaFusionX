@@ -161,6 +161,45 @@ pub(in crate::cortical_loop) async fn run_direct_python_test_check(
         }
         combined.push_str(&stderr);
     }
+    if combined.contains("AssertionError") && !combined.contains("AssertionError:") {
+        const DIAG: &str = r##"
+import ast, os, sys
+p = sys.argv[1]
+sys.path.insert(0, os.path.dirname(p))
+src = open(p).read()
+tree = ast.parse(src, filename=p)
+class R(ast.NodeTransformer):
+    def visit_Assert(self, n):
+        if n.msg is None and isinstance(n.test, ast.Compare) and len(n.test.ops) == 1:
+            L, op, C = n.test.left, n.test.ops[0], n.test.comparators[0]
+            n.test = ast.Call(
+                func=ast.Name(id="_af_chk", ctx=ast.Load()),
+                args=[L, ast.Constant(op.__class__.__name__), C],
+                keywords=[],
+            )
+        return n
+def _af_chk(l, op, r):
+    ops = {
+        "Eq": l == r, "NotEq": l != r, "Lt": l < r, "LtE": l <= r,
+        "Gt": l > r, "GtE": l >= r, "Is": l is r, "IsNot": l is not r,
+        "In": l in r, "NotIn": l not in r,
+    }
+    if ops.get(op) is False:
+        raise AssertionError(f"actual LHS={l!r} vs expected RHS={r!r} ({op})")
+    return True
+tree = R().visit(tree)
+ast.fix_missing_locations(tree)
+exec(compile(tree, p, "exec"), {"__name__": "__main__", "__file__": p, "_af_chk": _af_chk})
+"##;
+        let dfut = tokio::process::Command::new(&py_bin).arg("-c").arg(DIAG).arg(&abs_path).output();
+        if let Ok(Ok(dout)) = tokio::time::timeout(std::time::Duration::from_secs(10), dfut).await
+        {
+            let derr = String::from_utf8_lossy(&dout.stderr);
+            if !derr.trim().is_empty() && derr.contains("AssertionError:") {
+                combined = derr.into_owned();
+            }
+        }
+    }
     Some(Err(combined))
 }
 

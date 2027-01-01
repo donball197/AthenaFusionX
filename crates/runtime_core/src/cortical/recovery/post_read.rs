@@ -137,7 +137,22 @@ impl CorticalLoop {
                 } if !crate::cortical::contract_advance::condition_is_met(
                     c,
                     &session.local_evidence,
-                ) =>
+                ) && session.contract.conditions.iter().all(|r| match r {
+                    crate::completion_engine::CompletionCondition::ReadPathAcquired { path: rp }
+                        if crate::evidence_paths::paths_equivalent(rp, path) =>
+                    {
+                        crate::evidence_paths::read_path_satisfied(&session.local_evidence, path)
+                    }
+                    crate::completion_engine::CompletionCondition::ReadFullPathAcquired {
+                        path: rp,
+                    } if crate::evidence_paths::paths_equivalent(rp, path) => {
+                        crate::coverage::CoverageLedger::file_fully_covered(
+                            &session.local_evidence,
+                            path,
+                        )
+                    }
+                    _ => true,
+                }) =>
                 {
                     Some((kind.clone(), path.clone(), function_name.clone()))
                 }
@@ -235,7 +250,14 @@ impl CorticalLoop {
             // pivot has injected a mutation strategy. 0.20 was
             // above the floor and let read_file outrank the
             // mutation on turn boundaries.
-            session.graph.cap_matching(|c| c.starts_with("read_file:"), 0.10);
+            session.graph.cap_matching(
+                |c| {
+                    c.strip_prefix("read_file:").is_some_and(|p| {
+                        crate::evidence_paths::read_path_satisfied(&session.local_evidence, p.trim())
+                    })
+                },
+                0.10,
+            );
 
             cap_completed_patch_targets(session);
         }

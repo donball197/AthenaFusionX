@@ -1,9 +1,10 @@
 //! Python delta-batch merging, test deduplication, and prompt formatting helpers for `preflight`.
 
+use super::latest_pytest_pass_fail;
 #[cfg(test)]
 use super::{
     has_multi_name_or_import_fault, has_shared_pytest_failure_reason, is_deliverable_alias,
-    latest_pytest_pass_fail, next_failing_python_repair_symbol,
+    next_failing_python_repair_symbol,
 };
 
 fn normalized_py_test_signature(block: &str) -> String {
@@ -97,11 +98,13 @@ fn test_clone_base_stem(name: &str) -> &str {
 /// Merge coder_write output with the on-disk file.
 /// Any `def test_*` or `def _ref_*` that exists on disk but was dropped
 /// by the model is re-appended so passing tests are not silently deleted.
-pub(in crate::cortical_loop) fn merge_preserving_passing_tests(
+
+pub(in crate::cortical_loop) fn merge_preserving_passing_tests_with_evidence(
     path: &str,
     new_code: &str,
+    evidence: &str,
 ) -> String {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     fn extract_py_functions(src: &str) -> BTreeMap<String, String> {
         let mut map = BTreeMap::new();
@@ -142,14 +145,40 @@ pub(in crate::cortical_loop) fn merge_preserving_passing_tests(
     let disk_fns = extract_py_functions(&disk);
     let new_fns = extract_py_functions(new_code);
 
-    let new_sigs: std::collections::BTreeSet<String> = new_fns
+    let cleaned = crate::cortical::util::strip_read_bodies_for_markers(evidence);
+    let mut failing_set: BTreeSet<String> = BTreeSet::new();
+    if !evidence.is_empty() {
+        for s in super::failing_python_repair_symbols(evidence, Some(path)) {
+            failing_set.insert(s);
+        }
+        for s in super::stalled_python_repair_symbols(evidence, Some(path)) {
+            failing_set.insert(s);
+        }
+    }
+    let protect_passing = !failing_set.is_empty()
+        && latest_pytest_pass_fail(&cleaned).is_some_and(|(failed, passed)| failed > 0 && passed > 0);
+
+    let mut result = new_code.to_string();
+    if protect_passing {
+        for (name, disk_body) in &disk_fns {
+            if name.starts_with("test_") && !failing_set.contains(name) {
+                if let Some(new_body) = new_fns.get(name) {
+                    if new_body != disk_body && result.matches(new_body).count() == 1 {
+                        result = result.replacen(new_body, disk_body, 1);
+                    }
+                }
+            }
+        }
+    }
+
+    let merged_fns = extract_py_functions(&result);
+    let new_sigs: BTreeSet<String> = merged_fns
         .iter()
         .filter(|(n, _)| n.starts_with("test_"))
         .map(|(_, b)| normalized_py_test_signature(b))
         .collect();
-    let mut result = new_code.to_string();
     for (name, body) in &disk_fns {
-        if !new_fns.contains_key(name) && (name.starts_with("test_") || name.starts_with("_ref_")) {
+        if !merged_fns.contains_key(name) && (name.starts_with("test_") || name.starts_with("_ref_")) {
             if name.starts_with("test_") {
                 let sig = normalized_py_test_signature(body);
                 if !sig.is_empty() && new_sigs.contains(&sig) {
@@ -518,5 +547,24 @@ FAILED tests/test_a.py::test_b - AssertionError
         let nxt = super::next_failing_python_repair_symbol(ev, Some("tests/test_a.py"));
         assert_eq!(nxt.as_deref(), Some("test_b"));
         assert_eq!(super::latest_pytest_pass_fail(ev), Some((2, 91)));
+    }
+
+    #[test]
+    fn merge_with_evidence_keeps_passing_body_over_broken_regeneration() {
+        let p = std::env::temp_dir().join(format!("merge_ev_{}.py", std::process::id()));
+        std::fs::write(
+            &p,
+            "def test_good():\n    assert 1 == 1\n\ndef test_bad():\n    assert False\n",
+        )
+        .unwrap();
+        let p_str = p.to_str().unwrap();
+        let ev = format!(
+            "[WRITE_CONFORMANCE_FAILED] `{p_str}`:\nFAILED {p_str}::test_bad - AssertionError\n====== 1 failed, 1 passed in 0.1s ======\n"
+        );
+        let regen = "def test_good():\n    assert 999 == 1\n\ndef test_bad():\n    assert True\n";
+        let merged = super::merge_preserving_passing_tests_with_evidence(p_str, regen, &ev);
+        assert!(merged.contains("def test_good():\n    assert 1 == 1"));
+        assert!(merged.contains("def test_bad():\n    assert True"));
+        let _ = std::fs::remove_file(&p);
     }
 }

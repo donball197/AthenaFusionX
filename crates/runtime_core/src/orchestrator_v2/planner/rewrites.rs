@@ -182,6 +182,75 @@ pub(super) fn apply_audit_search_rewrite(graph: &mut TaskGraph, directive: &str)
     }
 }
 
+fn is_safe_workspace_source_rel(t: &str) -> bool {
+    !(t.is_empty()
+        || !t.contains('.')
+        || t.starts_with('/')
+        || t.contains("..")
+        || t.ends_with(".md")
+        || t.ends_with(".log")
+        || t.ends_with(".lock")
+        || t.starts_with(".venv/")
+        || t.contains("/.venv/")
+        || t.starts_with("venv/")
+        || t.contains("/venv/")
+        || t.starts_with(".git/")
+        || t.contains("/.git/")
+        || t.starts_with("node_modules/")
+        || t.contains("/node_modules/")
+        || t.starts_with("target/")
+        || t.contains("/target/")
+        || t.contains("/__pycache__/")
+        || t.starts_with("__pycache__/")
+        || t.ends_with("/bin/activate")
+        || t == "bin/activate")
+}
+
+/// Expand `<stem>/` to safe `.rs` files in that module directory (`mod.rs`
+/// first, then sorted), capped at 12 files.
+fn expand_module_dir_rs_files(stem: &str) -> Vec<String> {
+    if !is_safe_workspace_source_rel(&format!("{stem}.rs")) {
+        return Vec::new();
+    }
+    let mod_path = format!("{stem}/mod.rs");
+    if !std::fs::metadata(&mod_path).map(|m| m.is_file()).unwrap_or(false) {
+        return Vec::new();
+    }
+    let mut stack = vec![std::path::PathBuf::from(stem)];
+    let mut found: Vec<String> = Vec::new();
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let raw_s = path.to_string_lossy();
+            let s = raw_s.trim_start_matches("./").to_string();
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_dir() {
+                if is_safe_workspace_source_rel(&format!("{s}/.probe")) {
+                    stack.push(path);
+                }
+            } else if ft.is_file()
+                && s.ends_with(".rs")
+                && is_safe_workspace_source_rel(&s)
+                && entry.metadata().map(|m| m.len() <= 524_288).unwrap_or(false)
+            {
+                found.push(s);
+            }
+        }
+    }
+    found.sort();
+    if let Some(pos) = found.iter().position(|x| x == &mod_path) {
+        let m = found.remove(pos);
+        found.insert(0, m);
+    }
+    found.truncate(12);
+    found
+}
+
 /// Files the directive names that exist in the workspace and are small enough to
 /// read whole. Relative paths only; reports, logs and lockfiles are skipped.
 fn named_workspace_files(directive: &str) -> Vec<String> {
@@ -190,44 +259,130 @@ fn named_workspace_files(directive: &str) -> Vec<String> {
         let t = raw.trim_matches(|c: char| {
             !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
         });
-        if t.is_empty()
-            || !t.contains('.')
-            || t.starts_with('/')
-            || t.contains("..")
-            || t.ends_with(".md")
-            || t.ends_with(".log")
-            || t.ends_with(".lock")
-            || t.starts_with(".venv/")
-            || t.contains("/.venv/")
-            || t.starts_with("venv/")
-            || t.contains("/venv/")
-            || t.starts_with(".git/")
-            || t.contains("/.git/")
-            || t.starts_with("node_modules/")
-            || t.contains("/node_modules/")
-            || t.starts_with("target/")
-            || t.contains("/target/")
-            || t.contains("/__pycache__/")
-            || t.starts_with("__pycache__/")
-            || t.ends_with("/bin/activate")
-            || t == "bin/activate"
-        {
+        if !is_safe_workspace_source_rel(t) {
             continue;
         }
         let path = std::path::Path::new(t);
-        let small =
-            std::fs::metadata(path).map(|m| m.is_file() && m.len() <= 524_288).unwrap_or(false);
-        if !small {
-            continue;
-        }
-        if !out.iter().any(|e| e == t) {
-            out.push(t.to_string());
-        }
-        if out.len() >= 12 {
-            break;
+        let resolved: Vec<String> = if std::fs::metadata(path)
+            .map(|m| m.is_file() && m.len() <= 524_288)
+            .unwrap_or(false)
+        {
+            vec![t.to_string()]
+        } else if let Some(stem) = t.strip_suffix(".rs") {
+            expand_module_dir_rs_files(stem)
+        } else {
+            Vec::new()
+        };
+        for item in resolved {
+            if !out.iter().any(|e| e == &item) {
+                out.push(item);
+            }
+            if out.len() >= 12 {
+                return out;
+            }
         }
     }
     out
+}
+
+pub(super) fn normalize_module_dir_read_criteria(graph: &mut TaskGraph) {
+    normalize_module_dir_read_criteria_with(
+        graph,
+        |p| std::path::Path::new(p).is_file(),
+        expand_module_dir_rs_files,
+    );
+}
+
+fn normalize_module_dir_read_criteria_with(
+    graph: &mut TaskGraph,
+    is_file: impl Fn(&str) -> bool,
+    list_module_files: impl Fn(&str) -> Vec<String>,
+) {
+    for node in graph.nodes.values_mut() {
+        let mut updated = Vec::with_capacity(node.success_criteria.len());
+        for c in &node.success_criteria {
+            let trimmed = c.trim();
+            let parsed = trimmed
+                .strip_prefix("READ_FULL_OK:")
+                .map(|p| ("READ_FULL_OK:", p))
+                .or_else(|| trimmed.strip_prefix("READ_OK:").map(|p| ("READ_OK:", p)));
+            if let Some((prefix, raw_path)) = parsed {
+                let path_s = raw_path.trim();
+                if let Some(stem) = path_s.strip_suffix(".rs") {
+                    let mod_path = format!("{stem}/mod.rs");
+                    if !is_file(path_s) && is_file(&mod_path) {
+                        let expanded = list_module_files(stem);
+                        let files = if expanded.is_empty() { vec![mod_path] } else { expanded };
+                        for f in files.into_iter().take(12) {
+                            let next = format!("{prefix}{f}");
+                            if !updated.contains(&next) {
+                                updated.push(next);
+                            }
+                        }
+                        continue;
+                    }
+                }
+            }
+            if !updated.contains(c) {
+                updated.push(c.clone());
+            }
+        }
+        node.success_criteria = updated;
+    }
+}
+
+fn is_placeholder_or_unrunnable_search(criterion: &str, directive: &str, is_audit: bool) -> bool {
+    let t = criterion.trim();
+    let Some(target) =
+        t.strip_prefix("SEARCH_CODE_OK:").or_else(|| t.strip_prefix("SEARCH_CHECKED_OK:"))
+    else {
+        return false;
+    };
+    let target = target.trim();
+    let prefix = target.split_once(':').map(|(p, _)| p.trim()).unwrap_or("");
+    let synthetic = [
+        "/abs/path",
+        "abs/path",
+        "/apps/external_repo",
+        "apps/external_repo",
+        "<target-path>",
+        "<external-dir>",
+    ];
+    if !prefix.is_empty()
+        && synthetic.iter().any(|s| prefix == *s || prefix.starts_with(&format!("{s}/")))
+        && !directive.contains(prefix)
+    {
+        return true;
+    }
+    if is_audit && !directive_requires_positive_match(directive) {
+        let term = target.split_once(':').map(|(_, r)| r.trim()).unwrap_or(target);
+        if term.contains('*') || term.contains('?') || term.ends_with('/') {
+            return true;
+        }
+    }
+    false
+}
+
+/// Drop planner-hallucinated placeholder search paths (e.g. `/abs/path:...`
+/// copied from prompt examples) and unrunnable glob/dir audit search terms
+/// whenever the node still retains at least one remaining criterion.
+pub(super) fn drop_placeholder_search_criteria(graph: &mut TaskGraph, directive: &str) {
+    let is_audit = directive_has_audit_intent(directive);
+    for node in graph.nodes.values_mut() {
+        let is_mut = node.success_criteria.iter().any(|c| criterion_is_source_mutation(c));
+        if is_mut {
+            continue;
+        }
+        let kept: Vec<String> = node
+            .success_criteria
+            .iter()
+            .filter(|c| !is_placeholder_or_unrunnable_search(c, directive, is_audit))
+            .cloned()
+            .collect();
+        if !kept.is_empty() {
+            node.success_criteria = kept;
+        }
+    }
 }
 
 /// Audit missions that write a report file must carry an inspection criterion.
@@ -235,12 +390,23 @@ fn named_workspace_files(directive: &str) -> Vec<String> {
 /// per-directory search criteria and once produced none, which let a template
 /// report be written before any evidence existed. Floor: read the files the
 /// directive names (see `named_workspace_files`) before the report is written.
+fn directive_requests_full_reads(directive: &str) -> bool {
+    directive.to_lowercase().split([';', '\n']).any(|clause| {
+        (clause.contains("read") || clause.contains("inspect"))
+            && (clause.contains("in full")
+                || clause.contains("completely")
+                || clause.contains("entire file")
+                || clause.contains("whole file")
+                || clause.contains("full content"))
+    })
+}
+
 pub(super) fn apply_audit_recon_floor(graph: &mut TaskGraph, directive: &str) {
     let lower = directive.to_lowercase();
-    let explicit_reads = lower.contains("read these")
+    let require_full_reads = directive_requests_full_reads(directive);
+    let explicit_reads = require_full_reads
+        || lower.contains("read these")
         || lower.contains("read all")
-        || lower.contains("read completely")
-        || lower.contains("read in full")
         || lower.contains("inspect these")
         || lower.contains("before writing");
     let is_audit = directive_has_audit_intent(directive);
@@ -251,17 +417,43 @@ pub(super) fn apply_audit_recon_floor(graph: &mut TaskGraph, directive: &str) {
     if named.is_empty() {
         return;
     }
-    let existing_reads: std::collections::HashSet<String> = graph
-        .nodes
-        .values()
-        .flat_map(|n| n.success_criteria.iter())
-        .filter_map(|c| c.trim().strip_prefix("READ_OK:").map(|rest| rest.trim().to_string()))
-        .collect();
     let write_targets: Vec<String> = graph
         .nodes
         .values()
         .flat_map(|n| n.success_criteria.iter())
         .filter_map(|c| c.trim().strip_prefix("WRITE_OK:").map(|s| s.trim().to_string()))
+        .collect();
+    if require_full_reads {
+        let named_set: std::collections::HashSet<&str> = named.iter().map(String::as_str).collect();
+        for node in graph.nodes.values_mut() {
+            for c in &mut node.success_criteria {
+                if let Some(rest) = c.trim().strip_prefix("READ_OK:") {
+                    let f = rest.trim();
+                    let is_write_target =
+                        write_targets.iter().any(|w| f == w || f.ends_with(w) || w.ends_with(f));
+                    if !is_write_target && named_set.contains(f) {
+                        *c = format!("READ_FULL_OK:{}", f);
+                    }
+                }
+            }
+        }
+    }
+    let existing_full_reads: std::collections::HashSet<String> = graph
+        .nodes
+        .values()
+        .flat_map(|n| n.success_criteria.iter())
+        .filter_map(|c| c.trim().strip_prefix("READ_FULL_OK:").map(|rest| rest.trim().to_string()))
+        .collect();
+    let existing_any_reads: std::collections::HashSet<String> = graph
+        .nodes
+        .values()
+        .flat_map(|n| n.success_criteria.iter())
+        .filter_map(|c| {
+            let t = c.trim();
+            t.strip_prefix("READ_FULL_OK:")
+                .or_else(|| t.strip_prefix("READ_OK:"))
+                .map(|rest| rest.trim().to_string())
+        })
         .collect();
     for node in graph.nodes.values_mut() {
         let qualifies = if is_audit {
@@ -278,8 +470,21 @@ pub(super) fn apply_audit_recon_floor(graph: &mut TaskGraph, directive: &str) {
         for file in &named {
             let is_write_target =
                 write_targets.iter().any(|w| file == w || file.ends_with(w) || w.ends_with(file));
-            if !is_write_target && !existing_reads.contains(file) {
-                node.success_criteria.push(format!("READ_OK:{}", file));
+            if is_write_target {
+                continue;
+            }
+            if require_full_reads {
+                if !existing_full_reads.contains(file) {
+                    let crit = format!("READ_FULL_OK:{}", file);
+                    if !node.success_criteria.contains(&crit) {
+                        node.success_criteria.push(crit);
+                    }
+                }
+            } else if !existing_any_reads.contains(file) {
+                let crit = format!("READ_OK:{}", file);
+                if !node.success_criteria.contains(&crit) {
+                    node.success_criteria.push(crit);
+                }
             }
         }
     }
@@ -335,6 +540,7 @@ fn directive_delivers_report_inline(directive: &str) -> bool {
 fn criterion_is_inspection_only(criterion: &str) -> bool {
     let t = criterion.trim();
     t.starts_with("READ_OK:")
+        || t.starts_with("READ_FULL_OK:")
         || t.starts_with("READ_FUNCTION_OK:")
         || t.starts_with("SEARCH_CODE_OK:")
         || t.starts_with("SEARCH_CHECKED_OK:")
@@ -1197,5 +1403,155 @@ mod normalize_patch_tests {
             ]
         );
         assert_eq!(g.nodes["t2"].success_criteria, vec!["DIFF_PATCH_OK:__absent_dir__/new.rs"]);
+    }
+}
+
+#[cfg(test)]
+mod planner_hygiene_tests {
+    use super::{
+        drop_placeholder_search_criteria, normalize_module_dir_read_criteria_with, TaskGraph,
+    };
+    use crate::orchestrator_v2::task_graph::{TaskExecutionState, TaskNode, TaskStatus};
+    use std::collections::HashMap;
+
+    fn mk(sc: Vec<&str>) -> TaskGraph {
+        let mut nodes = HashMap::new();
+        nodes.insert(
+            "t1".to_string(),
+            TaskNode {
+                id: "t1".to_string(),
+                deps: vec![],
+                required_agent: "CodeAnalyzer".to_string(),
+                status: TaskStatus::Pending,
+                objective: "audit".to_string(),
+                success_criteria: sc.into_iter().map(str::to_string).collect(),
+                execution_state: TaskExecutionState::default(),
+                output_evidence: None,
+                priority: 1,
+            },
+        );
+        TaskGraph { nodes }
+    }
+
+    #[test]
+    fn module_dir_read_criterion_expands_to_module_source_files_without_duplication() {
+        let mut g = mk(vec![
+            "READ_FULL_OK:crates/runtime_core/src/orchestrator_v2/planner.rs",
+            "READ_FULL_OK:crates/runtime_core/src/orchestrator_v2/planner/mod.rs",
+            "READ_FULL_OK:crates/runtime_core/src/outcome_verifier.rs",
+        ]);
+        normalize_module_dir_read_criteria_with(
+            &mut g,
+            |p| {
+                p == "crates/runtime_core/src/orchestrator_v2/planner/mod.rs"
+                    || p == "crates/runtime_core/src/outcome_verifier.rs"
+            },
+            |stem| {
+                if stem == "crates/runtime_core/src/orchestrator_v2/planner" {
+                    vec![
+                        "crates/runtime_core/src/orchestrator_v2/planner/mod.rs".into(),
+                        "crates/runtime_core/src/orchestrator_v2/planner/deliverables.rs".into(),
+                        "crates/runtime_core/src/orchestrator_v2/planner/rewrites.rs".into(),
+                    ]
+                } else {
+                    Vec::new()
+                }
+            },
+        );
+        assert_eq!(
+            g.nodes["t1"].success_criteria,
+            vec![
+                "READ_FULL_OK:crates/runtime_core/src/orchestrator_v2/planner/mod.rs",
+                "READ_FULL_OK:crates/runtime_core/src/orchestrator_v2/planner/deliverables.rs",
+                "READ_FULL_OK:crates/runtime_core/src/orchestrator_v2/planner/rewrites.rs",
+                "READ_FULL_OK:crates/runtime_core/src/outcome_verifier.rs",
+            ]
+        );
+    }
+
+    #[test]
+    fn audit_floor_uses_read_full_ok_only_when_full_read_explicitly_requested() {
+        let mut normal = mk(vec![
+            "READ_OK:src/coverage.rs",
+            "WRITE_OK:audit_report.md",
+        ]);
+        super::apply_audit_recon_floor(
+            &mut normal,
+            "Audit src/coverage.rs and src/outcome_verifier.rs and write audit_report.md.",
+        );
+        assert_eq!(
+            normal.nodes["t1"].success_criteria,
+            vec![
+                "READ_OK:src/coverage.rs",
+                "WRITE_OK:audit_report.md",
+                "READ_OK:src/outcome_verifier.rs",
+            ]
+        );
+
+        let mut full = mk(vec![
+            "READ_OK:src/coverage.rs",
+            "WRITE_OK:audit_report.md",
+        ]);
+        super::apply_audit_recon_floor(
+            &mut full,
+            "Read src/coverage.rs and src/outcome_verifier.rs in full before writing audit_report.md.",
+        );
+        assert_eq!(
+            full.nodes["t1"].success_criteria,
+            vec![
+                "READ_FULL_OK:src/coverage.rs",
+                "WRITE_OK:audit_report.md",
+                "READ_FULL_OK:src/outcome_verifier.rs",
+            ]
+        );
+    }
+
+    #[test]
+    fn drops_unrequested_noop_echo_criterion_when_other_criteria_remain() {
+        let mut g = mk(vec![
+            "WRITE_OK:out/lib.rs",
+            "CMD_OK:rustc --test out/lib.rs -o /tmp/t && /tmp/t",
+            "CMD_OK:echo \"Test pass count: 3\"",
+        ]);
+        super::super::deliverables::drop_planner_noop_echo_criteria(
+            &mut g,
+            "Create out/lib.rs, compile with rustc --test, run it, and report the pass count.",
+        );
+        assert_eq!(
+            g.nodes["t1"].success_criteria,
+            vec![
+                "WRITE_OK:out/lib.rs",
+                "CMD_OK:rustc --test out/lib.rs -o /tmp/t && /tmp/t",
+            ]
+        );
+
+        let mut g2 = mk(vec!["CMD_OK:echo \"hello\""]);
+        super::super::deliverables::drop_planner_noop_echo_criteria(
+            &mut g2,
+            "Run `echo \"hello\"` and report stdout.",
+        );
+        assert_eq!(g2.nodes["t1"].success_criteria, vec!["CMD_OK:echo \"hello\""]);
+    }
+
+    #[test]
+    fn strips_hallucinated_abs_path_and_glob_searches_on_audit_node() {
+        let mut g = mk(vec![
+            "READ_OK:crates/runtime_core/src/completion_engine.rs",
+            "WRITE_OK:audit_report.md",
+            "SEARCH_CODE_OK:/abs/path:report_*.md",
+            "SEARCH_CODE_OK:/abs/path:test_evidence/",
+            "SEARCH_CHECKED_OK:crates:report_*.md",
+        ]);
+        drop_placeholder_search_criteria(
+            &mut g,
+            "Audit runtime completion; write audit_report.md",
+        );
+        assert_eq!(
+            g.nodes["t1"].success_criteria,
+            vec![
+                "READ_OK:crates/runtime_core/src/completion_engine.rs",
+                "WRITE_OK:audit_report.md",
+            ]
+        );
     }
 }

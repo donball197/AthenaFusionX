@@ -68,10 +68,19 @@ impl CorticalLoop {
         let (raw_proposal, actions, extract_failed) =
             match (direct_coder_py_path, direct_coder_code, direct_conformance_halt) {
                 (Some(dpath), Some(code), _) => {
+                    let content = if dpath.ends_with(".py") && std::path::Path::new(&dpath).is_file() {
+                        merge_preserving_passing_tests_with_evidence(
+                            &dpath,
+                            &code,
+                            &session.local_evidence,
+                        )
+                    } else {
+                        code
+                    };
                     let synth = vec![AgentAction::WriteFile {
                         _thought_process: None,
                         path: dpath,
-                        content: code,
+                        content,
                         reasoning: "Direct coder generation for code deliverable.".to_string(),
                         confidence: 0.9,
                     }];
@@ -318,8 +327,12 @@ later line fails; batch `diff_patch` or use `patch_function`."
         // loop on prose-only (unparseable) proposals until PARSE_LOOP kills the node.
         // Regenerate the whole file via the coder path with the latest failure and the
         // current file as feedback. Bounded to 3 per node.
-        let used_coder_recovery = self
-            .recover_via_coder(
+        let used_coder_recovery = if raw_proposal == "[direct coder_write]"
+            && phase.deadlock_coder_target.is_some()
+        {
+            true
+        } else {
+            self.recover_via_coder(
                 session,
                 mission,
                 &phase.deadlock_coder_target,
@@ -328,7 +341,8 @@ later line fails; batch `diff_patch` or use `patch_function`."
                 &mut phase.active_strategy,
                 &mut actions,
             )
-            .await;
+            .await
+        };
 
         self.try_coverage_parse_fault_fallback(session, phase, &mut actions);
 

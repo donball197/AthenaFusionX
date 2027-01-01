@@ -729,7 +729,7 @@ pub(crate) fn python_test_coverage_defects(
         defects.push(format!(
             concat!(
                 "imported project symbol(s) never exercised in any test or ",
-                "helper: {}; write unit tests exercising each one"
+                "helper: {}; either remove unused/redundant imports from lines 1-45 via diff_patch or write unit tests exercising each one"
             ),
             dead_imports.join(", ")
         ));

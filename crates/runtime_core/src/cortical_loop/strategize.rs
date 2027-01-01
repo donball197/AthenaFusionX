@@ -64,32 +64,100 @@ mod strategize_source_ref;
 #[path = "strategize_unread.rs"]
 mod strategize_unread;
 
+/// Files a shell strategy only creates. `None` if it runs anything else.
+fn scaffold_write_targets(content: &str) -> Option<Vec<&str>> {
+    let cmd = content
+        .strip_prefix("execute_command")?
+        .trim_start_matches([':', ' '])
+        .trim_matches(['\'', '`']);
+    if cmd.contains([';', '|', '\n']) || cmd.contains("$(") {
+        return None;
+    }
+    let mut targets = Vec::new();
+    for segment in cmd.split("&&") {
+        let mut words = segment.split_whitespace();
+        if !matches!(words.next()?, "mkdir" | "echo" | "printf" | "cat") {
+            return None;
+        }
+        while let Some(word) = words.next() {
+            if word == ">" {
+                targets.push(words.next()?.trim_matches(['"', '\'']));
+            }
+        }
+    }
+    (!targets.is_empty()).then_some(targets)
+}
+
 impl CorticalLoop {
     fn retire_completed_hypotheses(&self, session: &mut EpistemicSession) {
         let conditions = &session.contract.conditions;
         let evidence = &session.local_evidence;
+        let allow_retire_mutations = !session.compile_remediation.is_active()
+            && !artifact_vetoed_after_last_write(evidence)
+            && !unresolved_pytest_conformance_failure(evidence);
         let retired = session.graph.retire_spent(|content| {
             use crate::completion_engine::CompletionCondition as C;
-            let Some(path) =
-                content.strip_prefix("read_file:").or_else(|| content.strip_prefix("write_file:"))
-            else {
-                return false;
+            let all_met = |conds: &[&C]| {
+                !conds.is_empty()
+                    && conds.iter().all(|c| {
+                        crate::outcome_verifier::OutcomeVerifier::mission_completion_authorized(
+                            evidence,
+                            1.0,
+                            std::slice::from_ref(*c),
+                        )
+                    })
             };
-            let mut mine = conditions
-                .iter()
-                .filter(|c| {
-                    matches!(c, C::ReadPathAcquired { path: p } | C::WritePathAcquired { path: p }
-                        if p.as_str() == path)
-                })
-                .peekable();
-            mine.peek().is_some()
-                && mine.all(|c| {
-                    crate::outcome_verifier::OutcomeVerifier::mission_completion_authorized(
-                        evidence,
-                        1.0,
-                        std::slice::from_ref(c),
-                    )
-                })
+            if let Some(path) = content
+                .strip_prefix("read_file:")
+                .or_else(|| content.strip_prefix("read_file_chunk:"))
+            {
+                let matching: Vec<&C> = conditions
+                    .iter()
+                    .filter(|c| {
+                        matches!(
+                            c,
+                            C::ReadPathAcquired { path: p } | C::ReadFullPathAcquired { path: p }
+                                if crate::evidence_paths::paths_equivalent(p, path)
+                        )
+                    })
+                    .collect();
+                return all_met(&matching);
+            }
+            if !allow_retire_mutations {
+                return false;
+            }
+            if let Some(targets) = scaffold_write_targets(content) {
+                return targets.iter().all(|t| {
+                    let matching: Vec<&C> = conditions
+                        .iter()
+                        .filter(|c| matches!(c, C::WritePathAcquired { path: p } if crate::evidence_paths::paths_equivalent(p, t)))
+                        .collect();
+                    all_met(&matching)
+                });
+            }
+            if let Some(path) = content.strip_prefix("write_file:") {
+                let matching: Vec<&C> = conditions
+                    .iter()
+                    .filter(|c| matches!(c, C::WritePathAcquired { path: p } if crate::evidence_paths::paths_equivalent(p, path)))
+                    .collect();
+                return all_met(&matching);
+            }
+            let patch_path = content
+                .strip_prefix("diff_patch:")
+                .or_else(|| content.strip_prefix("replace_lines:"))
+                .or_else(|| {
+                    content
+                        .strip_prefix("patch_function:")
+                        .and_then(|rest| rest.split_once(':').map(|(p, _)| p).or(Some(rest)))
+                });
+            if let Some(path) = patch_path {
+                let matching: Vec<&C> = conditions
+                    .iter()
+                    .filter(|c| matches!(c, C::PatchPathAcquired { path: p, .. } if crate::evidence_paths::paths_equivalent(p, path)))
+                    .collect();
+                return all_met(&matching);
+            }
+            false
         });
         if retired > 0 {
             self.log(format!(">> [CORTEX] Retired {} finished hypotheses.", retired));
@@ -782,5 +850,18 @@ mod post_write_command_tests {
         assert!(!super::has_actionable_cmd_failure(e127));
         let e1 = "[ACTION FAILED] exit status: 1\nerror[E0308]";
         assert!(super::has_actionable_cmd_failure(e1));
+    }
+}
+
+#[cfg(test)]
+mod scaffold_retire_tests {
+    use super::scaffold_write_targets as targets;
+
+    #[test]
+    fn finds_targets_only_for_pure_scaffolds() {
+        let a4 = r#"execute_command 'mkdir -p d && echo "r = 3" > d/a.toml && echo "{\"r\": 3}" > d/a.json'"#;
+        assert_eq!(targets(a4), Some(vec!["d/a.toml", "d/a.json"]));
+        assert_eq!(targets("execute_command:python3 x.py > out.txt"), None);
+        assert_eq!(targets("execute_command:mkdir -p d"), None);
     }
 }

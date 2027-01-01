@@ -15,6 +15,9 @@ pub enum CompletionCondition {
     ReadPathAcquired {
         path: String,
     },
+    ReadFullPathAcquired {
+        path: String,
+    },
     SearchMarkerAcquired,
     /// Term-bound search requirement: evidence must contain a
     /// [SEARCH_CODE_OK] marker whose recorded query matches `term`
@@ -165,6 +168,101 @@ fn requests_search(text: &str) -> bool {
     })
 }
 
+/// Extract explicit `search_code [inside <dir>] to locate/for <sym1, sym2...>` targets.
+pub(crate) fn extract_requested_code_searches(text: &str) -> Vec<String> {
+    let low = text.to_ascii_lowercase();
+    let mut out = Vec::new();
+    for (idx, _) in low.match_indices("search_code") {
+        let prev_ok = idx == 0 || !low.as_bytes()[idx - 1].is_ascii_alphanumeric() && low.as_bytes()[idx - 1] != b'_';
+        let after_idx = idx + "search_code".len();
+        let next_ok = after_idx >= low.len()
+            || (!low.as_bytes()[after_idx].is_ascii_alphanumeric() && low.as_bytes()[after_idx] != b'_');
+        if !prev_ok || !next_ok {
+            continue;
+        }
+        let clause_pre = low[..idx].rsplit(['.', ';', '\n']).next().unwrap_or("").trim_end_matches([' ', '`', '"', '\'']);
+        if ["not", "don't", "do not", "never", "without", "avoid", "instead of", "not use", "don't use", "do not use", "without using"]
+            .iter()
+            .any(|n| clause_pre.ends_with(n) || clause_pre.contains("not use search_code"))
+        {
+            continue;
+        }
+        let pre_words: Vec<&str> = clause_pre.split_whitespace().collect();
+        if !pre_words.is_empty()
+            && !matches!(pre_words.last().copied(), Some("use" | "run" | "call" | "via" | "using" | "with" | "invoke"))
+        {
+            continue;
+        }
+        let rest = &text[after_idx..];
+        let end = rest
+            .char_indices()
+            .find(|&(i, c)| c == ';' || c == '\n' || (c == '.' && rest[i + 1..].chars().next().is_none_or(char::is_whitespace)))
+            .map(|(i, _)| i)
+            .unwrap_or(rest.len());
+        let sent = &rest[..end];
+        let sent_low = sent.to_ascii_lowercase();
+        let words: Vec<&str> = sent.split_whitespace().collect();
+        let dir = words.windows(2).find_map(|w| {
+            let prep = w[0].trim_matches(|c: char| !c.is_ascii_alphabetic()).to_ascii_lowercase();
+            let cand = w[1].trim_matches(|c: char| "`'\",.;:)".contains(c));
+            (matches!(prep.as_str(), "inside" | "in" | "under" | "within" | "on")
+                && (crate::evidence_markers::looks_like_workspace_path(cand) || matches!(cand, "src" | "crates")))
+            .then(|| cand.trim_end_matches('/').to_string())
+        });
+        let Some((intro_pos, intro_len)) = ["to locate ", "to find ", "to search for ", "to search ", "for "]
+            .iter()
+            .filter_map(|kw| sent_low.find(kw).map(|p| (p, kw.len())))
+            .min_by_key(|x| x.0)
+        else {
+            continue;
+        };
+        let mut tail = &sent[intro_pos + intro_len..];
+        let tail_low = tail.to_ascii_lowercase();
+        let cut = [
+            ", and read ", ", and inspect ", ", and open ", ", and write ", ", and verify ", ", and check ",
+            ", and return ", ", and cite ", ", and edit ", ", and patch ", " and read ", " and inspect ",
+            " and open ", " and write ", " and verify ", " and return ", " before ", " then ", " after ", " until ",
+        ]
+        .iter()
+        .filter_map(|stop| tail_low.find(stop))
+        .min();
+        if let Some(c) = cut {
+            tail = &tail[..c];
+        }
+        let mut chunks: Vec<&str> = Vec::new();
+        for seg in tail.split(',') {
+            for part in seg.split(" and ") {
+                chunks.push(part);
+            }
+        }
+        for raw in chunks {
+            let trimmed = raw.trim();
+            let trimmed = trimmed.strip_prefix("and ").or_else(|| trimmed.strip_prefix("or ")).unwrap_or(trimmed).trim();
+            let was_bt = trimmed.starts_with('`') && trimmed.ends_with('`');
+            let tok = trimmed.trim_matches(|c: char| "`'\",.;:()[]".contains(c));
+            let tl = tok.to_ascii_lowercase();
+            if tok.len() < 2
+                || tok.contains(char::is_whitespace)
+                || matches!(tl.as_str(), "inside" | "in" | "under" | "within" | "the" | "all" | "any" | "each" | "matching" | "files" | "file" | "code" | "symbols" | "them")
+                || dir.as_deref().is_some_and(|d| d == tok)
+            {
+                continue;
+            }
+            if !(was_bt || tok.contains('_') || tok.contains("::") || tok.contains('.') || tok.chars().any(|c| c.is_ascii_uppercase())) {
+                continue;
+            }
+            let target = match &dir {
+                Some(d) => format!("{d}:{tok}"),
+                None => tok.to_string(),
+            };
+            if !out.contains(&target) {
+                out.push(target);
+            }
+        }
+    }
+    out
+}
+
 impl SubgoalCompletionEngine {
     fn infer_contract_raw(node_id: &str, objective: &str) -> SubgoalContract {
         let scopes = MissionScopes::parse(objective);
@@ -288,8 +386,18 @@ impl SubgoalCompletionEngine {
                     | CompletionCondition::SearchCheckedAcquired { .. }
             )
         });
-        if writes && !has_search && requests_search(objective) {
-            contract.conditions.push(CompletionCondition::SearchMarkerAcquired);
+        if writes && !has_search {
+            let requested = extract_requested_code_searches(scopes.objective);
+            if !requested.is_empty() {
+                for target in requested {
+                    let cond = CompletionCondition::SearchCheckedAcquired { target };
+                    if !contract.conditions.contains(&cond) {
+                        contract.conditions.push(cond);
+                    }
+                }
+            } else if requests_search(objective) {
+                contract.conditions.push(CompletionCondition::SearchMarkerAcquired);
+            }
         }
         contract
     }
@@ -313,13 +421,23 @@ impl SubgoalCompletionEngine {
                     CompletionCondition::WritePathAcquired { path }
                         if *path == art.path)
             });
-            let bare_dup = !art.path.contains('/')
+            let norm_art = art.path.trim_start_matches("./");
+            let root_dir_missing = art
+                .path
+                .split('/')
+                .next()
+                .is_some_and(|top| !std::path::Path::new(top).is_dir());
+            let bare_dup = (!art.path.contains('/') || root_dir_missing)
                 && contract.conditions.iter().any(|c| {
                     matches!(c,
                         CompletionCondition::WritePathAcquired { path }
-                            if path.contains('/')
-                            && path.rsplit('/').next()
-                                == Some(art.path.as_str()))
+                            if {
+                                let np = path.trim_start_matches("./");
+                                np.contains('/')
+                                    && (np.ends_with(&format!("/{}", norm_art))
+                                        || (!art.path.contains('/')
+                                            && np.rsplit('/').next() == Some(norm_art)))
+                            })
                 });
             let read_src = !contract.conditions.iter().any(|c| {
                 matches!(
@@ -330,6 +448,7 @@ impl SubgoalCompletionEngine {
             }) && contract.conditions.iter().any(|c| {
                 matches!(c,
                     CompletionCondition::ReadPathAcquired { path }
+                        | CompletionCondition::ReadFullPathAcquired { path }
                         if crate::evidence_paths::paths_equivalent(
                             path, &art.path))
             });
@@ -519,5 +638,19 @@ mod search_floor_tests {
     fn mission_search_request_becomes_a_condition() {
         assert!(needs_search("Search-only is acceptable for tests."));
         assert!(!needs_search("Summarize the module."));
+    }
+
+    #[test]
+    fn extracts_explicit_search_code_targets_and_ignores_negations() {
+        let prompt = "Also use search_code inside crates/runtime_core/src to locate audit_report_gate, report_grounding_gate, declared_criteria_contract, and apply_audit_search_rewrite, and read the matching .rs files you find in full before writing the report.\nSUCCESS CRITERIA:\n- WRITE_OK:report.md\n";
+        let conds = SubgoalCompletionEngine::infer_contract("t1", prompt).conditions;
+        for sym in ["audit_report_gate", "report_grounding_gate", "declared_criteria_contract", "apply_audit_search_rewrite"] {
+            assert!(conds.contains(&CompletionCondition::SearchCheckedAcquired {
+                target: format!("crates/runtime_core/src:{sym}"),
+            }), "missing {sym}");
+        }
+        let neg = "Read via read_file (not search alone). Do not use search_code to locate foo_bar.\nSUCCESS CRITERIA:\n- WRITE_OK:report.md\n";
+        let neg_conds = SubgoalCompletionEngine::infer_contract("t2", neg).conditions;
+        assert!(!neg_conds.iter().any(|c| matches!(c, CompletionCondition::SearchCheckedAcquired { .. })));
     }
 }

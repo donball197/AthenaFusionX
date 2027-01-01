@@ -133,7 +133,7 @@ pub fn is_marker_line(line: &str) -> bool {
 /// line-anchored (trimmed) `[CMD_OK]` whose record carries
 /// `Status: exit status: 0`, either inline or on a following line bounded
 /// by the next marker line.
-fn is_noop_echo_command(cmd: &str) -> bool {
+pub(crate) fn is_noop_echo_command(cmd: &str) -> bool {
     let mut s = cmd.trim();
     while let Some(rest) = s.strip_prefix("cd ") {
         let Some(idx) = rest.find("&&") else {

@@ -105,7 +105,7 @@ fn clean_reflection_evidence(evidence: &str) -> String {
     out
 }
 
-async fn store_reflection_lessons(
+pub(super) async fn store_reflection_lessons(
     ctx: &TaskContext,
     plan_id: &str,
     task_id: &str,
@@ -178,7 +178,7 @@ pub(super) async fn execute_node_cortex(
     combined_mission: &str,
     task_outputs: &HashMap<String, String>,
     mission_had_failures: &mut bool,
-) -> (bool, String) {
+) -> (bool, String, Option<MissionOutcome>) {
     let mut loop_cortex = CorticalLoop::new(
         ctx.api_key.clone(),
         world_model.clone(),
@@ -232,13 +232,13 @@ pub(super) async fn execute_node_cortex(
                 raw_telemetry: String::new(),
                 failed_strategy_id: None,
             };
-            store_reflection_lessons(ctx, plan_id, task_id, &node.objective, &outcome, true).await;
             (
                 true,
                 format!(
                     "[DAG NODE COMPLETE] Objective: {}\nBelief: {:.2}\nEvidence:\n{}",
                     node.objective, belief, evidence
                 ),
+                Some(outcome),
             )
         }
         Ok(CortexOutcome::TurnsExhausted { best_belief, evidence }) => {
@@ -268,6 +268,7 @@ pub(super) async fn execute_node_cortex(
                     "[DAG NODE INCOMPLETE] Objective: {}\nBest belief: {:.2}\nPartial evidence:\n{}",
                     node.objective, best_belief, evidence
                 ),
+                None,
             )
         }
         Err(e) => {
@@ -279,7 +280,11 @@ pub(super) async fn execute_node_cortex(
                 })
                 .to_string(),
             );
-            (false, format!("[DAG NODE FAILED] Ancestor node '{}' failed: {}", node.objective, e))
+            (
+                false,
+                format!("[DAG NODE FAILED] Ancestor node '{}' failed: {}", node.objective, e),
+                None,
+            )
         }
     }
 }

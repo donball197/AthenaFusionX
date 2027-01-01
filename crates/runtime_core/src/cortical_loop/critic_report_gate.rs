@@ -19,6 +19,7 @@ impl CorticalLoop {
                         c,
                         CC::ReadMarkerAcquired
                             | CC::ReadPathAcquired { .. }
+                            | CC::ReadFullPathAcquired { .. }
                             | CC::ReadFunctionMarkerAcquired { .. }
                             | CC::SearchMarkerAcquired
                             | CC::SearchTermAcquired { .. }

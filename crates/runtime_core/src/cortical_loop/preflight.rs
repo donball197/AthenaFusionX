@@ -10,7 +10,7 @@ mod preflight_python_repair;
 
 #[allow(unused_imports)]
 pub(super) use preflight_python_merge::{
-    extract_min_test_target, extract_py_preamble_and_names, merge_preserving_passing_tests,
+    extract_min_test_target, extract_py_preamble_and_names, merge_preserving_passing_tests_with_evidence,
     merge_python_delta_batch, strip_output_format_rules,
 };
 #[allow(unused_imports)]
@@ -170,16 +170,51 @@ pub(super) fn format_deliverable_evidence(raw: &str, max_chars: usize) -> String
     if total <= max_chars {
         return blocks.concat();
     }
-    let per_block = (max_chars / blocks.len().max(1)).max(2_000);
+    let mut caps = vec![0usize; blocks.len()];
+    let mut rem = max_chars;
+    let mut active: Vec<usize> = (0..blocks.len()).collect();
+    while !active.is_empty() {
+        let share = (rem / active.len()).max(2_000);
+        let mut next_active = Vec::new();
+        let mut took_small = false;
+        for idx in active {
+            let len = blocks[idx].len();
+            if len <= share {
+                caps[idx] = len;
+                rem = rem.saturating_sub(len);
+                took_small = true;
+            } else {
+                next_active.push(idx);
+            }
+        }
+        if !took_small {
+            let even = rem / next_active.len().max(1);
+            for idx in next_active {
+                caps[idx] = even.max(2_000);
+            }
+            break;
+        }
+        active = next_active;
+    }
     let mut out = String::with_capacity(max_chars.min(total));
-    for b in blocks {
+    for (b, cap) in blocks.into_iter().zip(caps) {
         if out.len() >= max_chars {
             break;
         }
-        let room = max_chars - out.len();
-        let cap = per_block.min(room);
-        for c in b.chars().take(cap) {
-            out.push(c);
+        let cap = cap.min(max_chars - out.len());
+        if b.len() <= cap {
+            out.push_str(&b);
+        } else {
+            let marker = "\n[... MIDDLE TRUNCATED ...]\n";
+            let keep = cap.saturating_sub(marker.len());
+            let head_chars = (keep * 7) / 10;
+            let tail_chars = keep - head_chars;
+            let head_s: String = b.chars().take(head_chars).collect();
+            let tail_rev: String = b.chars().rev().take(tail_chars).collect();
+            let tail_s: String = tail_rev.chars().rev().collect();
+            out.push_str(&head_s);
+            out.push_str(marker);
+            out.push_str(&tail_s);
         }
     }
     out

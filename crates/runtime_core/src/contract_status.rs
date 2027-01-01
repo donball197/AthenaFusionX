@@ -124,6 +124,10 @@ fn action_would_satisfy_with_evidence(
                     && crate::evidence_paths::is_module_dir_in_evidence(local_evidence, want)
                     && crate::evidence_paths::path_inside_module_dir(path, want))
         }
+        (A::ReadFile { path, .. }, C::ReadFullPathAcquired { path: want })
+        | (A::ReadFileChunk { path, .. }, C::ReadFullPathAcquired { path: want }) => {
+            crate::cortical::contract_advance::same_workspace_path(path, want)
+        }
         (
             A::ReadFunction { path, function_name, .. },
             C::ReadFunctionMarkerAcquired { path: want, function_name: wf },

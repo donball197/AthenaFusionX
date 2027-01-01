@@ -188,26 +188,27 @@ impl CorticalLoop {
 
         let (latest_rejection, prior_target_bodies, evidence) =
             prepare_deliverable_evidence(&session.local_evidence, path);
+        let mut init_defects = first_defects.to_vec();
+        if path.ends_with(".md") {
+            if let Some(why) = crate::cortical::audit_report_gate::check(draft, &session.local_evidence) {
+                if !init_defects.iter().any(|d| d == &why) {
+                    init_defects.push(why);
+                }
+            }
+        }
         let mut feedback =
-            initial_deliverable_feedback(first_defects, latest_rejection.as_deref(), draft);
+            initial_deliverable_feedback(&init_defects, latest_rejection.as_deref(), draft);
+        let init_count = init_defects.len();
+        let mut best = (draft.to_string(), init_defects);
 
-        for attempt in 0..3usize {
-            let slice = &models[attempt.min(models.len() - 1)..];
-            let prompt = format!(
-                "Write the COMPLETE contents of `{path}` in clean multi-line Markdown/plain text.\n\
-                 OUTPUT RULES:\n\
-                 - Output ONLY the file body itself starting with the first heading/line.\n\
-                 - Use REAL multi-line newlines (NEVER collapse onto one line and NEVER emit `#n`).\n\
-                 - Include EVERY required section heading in exact order and the exact terminator requested in OBJECTIVE.\n\
-                 - For `file:line` citations, strip `L` and write `path/file.ext:<number>` from the `L<number>:` line in EVIDENCE.\n\
-                 - Distinguish verified STRENGTHS (existing safeguards and passing `#[test]` invariants) from verified DEFECTS. Never reclassify an intentional, unit-tested invariant (or propose rewriting a passing test) as a defect.\n\
-                 - If OBJECTIVE asks to find a defect/bug/flaw: report the strongest genuinely verified defect with exact `file:line`, trigger path, and minimal diff. If every evaluated candidate is mitigated and no genuine defect exists in the inspected code, report `NO_DEFECT` with exact `file:line` and passing `#[test]` proof ruling out each candidate, plus verified strengths/observations.\n\
-                 - Cite ONLY facts, numbers, paths, and outputs physically present in EVIDENCE.\n\n\
-                 OBJECTIVE:\n{obj}\n\n{feedback}\nEVIDENCE:\n{evidence}\n",
-                path = path,
-                obj = session.contract.objective,
-                feedback = feedback,
-                evidence = evidence,
+        for attempt in 0..4usize {
+            let slice = &models[attempt.saturating_sub(1).min(models.len() - 1)..];
+            let prompt = build_deliverable_prompt(
+                path,
+                &session.contract.objective,
+                &evidence,
+                &feedback,
+                attempt > 0,
             );
             let raw = match EpistemicEngine::coder_complete(
                 &self.client,
@@ -229,12 +230,18 @@ impl CorticalLoop {
                 }
             };
 
-            let (doc, defects) = validate_deliverable_doc(
+            let (doc, mut defects) = validate_deliverable_doc(
                 &session.contract.objective,
                 &raw,
                 semantic,
                 &prior_target_bodies,
             );
+            if path.ends_with(".md") {
+                defects.extend(crate::cortical::audit_report_gate::check(
+                    &doc,
+                    &session.local_evidence,
+                ));
+            }
             if defects.is_empty() {
                 self.log(format!(
                     "\x1b[1;32m>> [DELIVERABLE PATH]\x1b[0m attempt {} synthesized clean deliverable ({} bytes, {} lines).",
@@ -245,14 +252,41 @@ impl CorticalLoop {
                 return Some(doc);
             }
             self.log(format!(
-                "\x1b[1;33m>> [DELIVERABLE PATH]\x1b[0m attempt {} rejected: {}",
+                "\x1b[1;33m>> [DELIVERABLE PATH]\x1b[0m attempt {} rejected: {} (first model {:?}, {} bytes, head: {:?})",
                 attempt + 1,
-                defects.join("; ")
+                defects.join("; "),
+                slice.first(),
+                doc.len(),
+                doc.chars().take(120).collect::<String>()
             ));
+            let prefer_rich_first = attempt == 0
+                && doc.len() > best.0.len().saturating_mul(2)
+                && defects.len() <= best.1.len() + 2
+                && !defects.iter().any(|d| {
+                    d.contains("too short") || d.contains("mid-structure") || d.contains("unclosed")
+                });
+            if defects.len() < best.1.len()
+                || (defects.len() == best.1.len() && doc.len() >= best.0.len())
+                || prefer_rich_first
+            {
+                best = (doc, defects);
+            }
             feedback = format!(
-                "Your previous output FAILED validation:\n- {}\nFix ALL listed defects.\n",
-                defects.join("\n- ")
+                "This draft FAILED validation:\n- {}\nApply EVERY fix above (replace flagged line numbers with the exact `nearest is line ...` numbers and name a real backticked `#[test]` fn or write `source-traced only`). Return the COMPLETE corrected file.\nDRAFT:\n{}\n",
+                best.1.join("\n- "),
+                best.0
             );
+        }
+        let best_ok = best.0 != draft
+            && !best.0.trim().is_empty()
+            && !best.1.iter().any(|d| {
+                d.contains("too short")
+                    || d.contains("mid-structure")
+                    || d.contains("unclosed")
+                    || d.contains("duplicates a previously rejected")
+            });
+        if best_ok && (best.1.len() < init_count || best.0.len() > draft.len().saturating_mul(2)) {
+            return Some(best.0);
         }
         None
     }
@@ -740,6 +774,50 @@ fn build_coder_rejection_feedback(
     format!("Your previous output FAILED validation:\n- {}\n{}", defects.join("\n- "), draft_ctx)
 }
 
+fn build_deliverable_prompt(
+    path: &str,
+    objective: &str,
+    evidence: &str,
+    feedback: &str,
+    is_retry: bool,
+) -> String {
+    let rules = "OUTPUT RULES:
+         - Output ONLY the file body itself starting with the first heading/line.
+         - Use REAL multi-line newlines (NEVER collapse onto one line and NEVER emit `#n`).
+         - Include EVERY required section heading in exact order and the exact terminator requested in OBJECTIVE.
+         - For `file:line` citations, strip `L` and write `path/file.ext:<number>` from the `L<number>:` line in EVIDENCE.
+         - Distinguish verified STRENGTHS (existing safeguards and passing `#[test]` invariants) from verified DEFECTS. Never reclassify an intentional, unit-tested invariant (or propose rewriting a passing test) as a defect.
+         - If OBJECTIVE asks to find a defect/bug/flaw: report the strongest genuinely verified defect with exact `file:line`, trigger path, and minimal diff. If every evaluated candidate is mitigated and no genuine defect exists in the inspected code, report `NO_DEFECT` with exact `file:line` and passing `#[test]` proof ruling out each candidate, plus verified strengths/observations.
+         - Cite ONLY facts, numbers, paths, and outputs physically present in EVIDENCE.";
+    if is_retry || !feedback.trim().is_empty() {
+        format!(
+            "Write the COMPLETE contents of `{path}` in clean multi-line Markdown/plain text.
+             {rules}
+
+OBJECTIVE:
+{objective}
+
+EVIDENCE:
+{evidence}
+
+{feedback}
+"
+        )
+    } else {
+        format!(
+            "Write the COMPLETE contents of `{path}` in clean multi-line Markdown/plain text.
+             {rules}
+
+OBJECTIVE:
+{objective}
+
+EVIDENCE:
+{evidence}
+"
+        )
+    }
+}
+
 fn resolve_deliverable_models() -> Vec<String> {
     let mut models = crate::model_config::get_heavy_models();
     for env_key in ["NEXUS_HEAVY_CASCADE", "NEXUS_PLANNER_CASCADE", "NEXUS_PLANNER_MODEL"] {
@@ -820,7 +898,7 @@ fn prepare_deliverable_evidence(
     } else {
         local_evidence.to_string()
     };
-    let evidence = format_deliverable_evidence(&ev_for_synth, 450_000);
+    let evidence = format_deliverable_evidence(&ev_for_synth, 950_000);
     (latest_rejection, prior_target_bodies, evidence)
 }
 
@@ -989,5 +1067,29 @@ mod tool_wrapper_tests {
     fn leaves_source_that_mentions_the_tag() {
         let raw = "x = \"<function=write_file>\"\n";
         assert_eq!(strip_coder_output_tails(raw), raw);
+    }
+}
+
+#[cfg(test)]
+mod deliverable_prompt_tests {
+    use super::build_deliverable_prompt;
+
+    #[test]
+    fn retry_places_feedback_and_draft_after_evidence() {
+        let p = build_deliverable_prompt("out.md", "OBJ", "EV_BODY", "FIX_LINE_329", true);
+        let ev_pos = p.find("EV_BODY").unwrap();
+        let fb_pos = p.find("FIX_LINE_329").unwrap();
+        assert!(fb_pos > ev_pos, "retry feedback must appear after evidence");
+    }
+
+    #[test]
+    fn water_fill_allocates_slack_and_keeps_tail() {
+        let small = "[READ_OK] a.rs\nFULL FILE CONTENT:\nfn small() {}\n";
+        let mid: String = (1..=400).map(|i| format!("let v_{i} = {i};\n")).collect();
+        let big = format!("[READ_OK] b.rs\nFULL FILE CONTENT:\n{mid}fn tail_fn_marker() {{}}\n");
+        let raw = format!("{small}{big}");
+        let out = super::super::preflight::format_deliverable_evidence(&raw, 4_500);
+        assert!(out.contains("fn small()"), "small block preserved");
+        assert!(out.contains("fn tail_fn_marker()"), "tail of capped block preserved");
     }
 }

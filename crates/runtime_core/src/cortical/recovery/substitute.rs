@@ -40,6 +40,9 @@ pub(crate) fn substitute_forced_read(
     if crate::cortical::contract_advance::condition_is_met(
         &CC::ReadPathAcquired { path: expected.to_string() },
         evidence,
+    ) || crate::cortical::contract_advance::condition_is_met(
+        &CC::ReadFullPathAcquired { path: expected.to_string() },
+        evidence,
     ) || evidence.lines().filter(|l| l.trim() == last).count() >= 3
     {
         return (actions, None);
@@ -63,23 +66,51 @@ pub(crate) fn substitute_bound_command(
     actions: &mut [crate::agent_protocol::AgentAction],
 ) -> Option<String> {
     use crate::completion_engine::CompletionCondition as C;
-    let want = conditions.iter().find_map(|c| match c {
-        C::CommandExecutionVerified { command } => Some(command.as_str()),
-        _ => None,
+    let bound_cmd = conditions
+        .iter()
+        .filter_map(|c| match c {
+            C::CommandExecutionVerified { command } => Some(command.as_str()),
+            _ => None,
+        })
+        .filter(|cmd| {
+            *cmd != crate::contract_status::UNBINDABLE_EFFECTFUL_COMMAND
+                && !evidence.lines().any(|l| l.trim_end().ends_with(&format!("] Command: {cmd}")))
+        })
+        .filter_map(|cmd| {
+            let phase = format!("[VERIFY_CMD_PHASE] {cmd} (");
+            evidence.lines().enumerate().filter(|(_, l)| l.starts_with(&phase)).map(|(pos, _)| (pos, cmd)).last()
+        })
+        .max_by_key(|(pos, _)| *pos)
+        .map(|(_, cmd)| cmd);
+    let want: String = bound_cmd.map(str::to_string).or_else(|| {
+        if conditions.iter().any(|c| matches!(c, C::ExpectedFailureEvidenced))
+            && !crate::cortical::contract_advance::condition_is_met(
+                &C::ExpectedFailureEvidenced,
+                evidence,
+            )
+        {
+            crate::evidence_ledger::EvidenceLedger::from_evidence(evidence)
+                .events()
+                .iter()
+                .rev()
+                .find_map(|ev| match ev {
+                    crate::evidence_ledger::EvidenceEvent::NodePhase { message } => message
+                        .strip_prefix("ExpectedFailureEvidenced is unmet. Run `")
+                        .and_then(|rest| rest.split('`').next())
+                        .map(str::trim)
+                        .filter(|cmd| !cmd.is_empty())
+                        .map(str::to_string),
+                    _ => None,
+                })
+        } else {
+            None
+        }
     })?;
-    let phase = format!("[VERIFY_CMD_PHASE] {want} (");
-    let ran = format!("] Command: {want}");
-    if want == crate::contract_status::UNBINDABLE_EFFECTFUL_COMMAND
-        || !evidence.lines().any(|l| l.starts_with(&phase))
-        || evidence.lines().any(|l| l.trim_end().ends_with(&ran))
-    {
-        return None;
-    }
     let mut replaced = false;
     for a in actions {
         if let crate::agent_protocol::AgentAction::ExecuteCommand { command, .. } = a {
-            if command.as_str() != want {
-                *command = want.to_string();
+            if command.as_str() != want.as_str() {
+                *command = want.clone();
                 replaced = true;
             }
         }
@@ -107,6 +138,30 @@ mod bound_command_tests {
         let ran = format!("{ev}[CMD_ERR] Command: make t\n");
         assert!(substitute_bound_command(&c, &ran, &mut a).is_none());
         assert!(substitute_bound_command(&c, ev, &mut a).is_some());
+    }
+
+    #[test]
+    fn substitutes_second_bound_command_after_first_runs() {
+        let c = [
+            CompletionCondition::CommandExecutionVerified { command: "rustc --test a.rs".into() },
+            CompletionCondition::CommandExecutionVerified { command: "./fib_test".into() },
+        ];
+        let mut a = [AgentAction::ExecuteCommand {
+            command: "rustc --test wrong.rs".into(),
+            _thought_process: None,
+            reasoning: String::new(),
+            confidence: 1.0,
+        }];
+        let ev = concat!(
+            "[VERIFY_CMD_PHASE] rustc --test a.rs (run)\n",
+            "[CMD_OK] Command: rustc --test a.rs\n",
+            "[VERIFY_CMD_PHASE] ./fib_test (run)\n",
+        );
+        assert!(substitute_bound_command(&c, ev, &mut a).is_some());
+        match &a[0] {
+            AgentAction::ExecuteCommand { command, .. } => assert_eq!(command, "./fib_test"),
+            _ => panic!("expected ExecuteCommand"),
+        }
     }
 }
 

@@ -161,6 +161,8 @@ pub mod tag {
     pub const VERIFY_OK: &str = "[VERIFY_OK]";
     pub const VERIFY_PREFIX: &str = "[VERIFY_";
     pub const VERIFY_READ_PENDING: &str = "[VERIFY_READ_PENDING]";
+    pub const VERIFY_CMD_PHASE: &str = "[VERIFY_CMD_PHASE]";
+    pub const VERIFY_CMD_PHASE_TAG: &str = "VERIFY_CMD_PHASE";
     pub const VERIFY_READ_PREFIX: &str = "[VERIFY_READ";
     pub const WRITE_ACCEPTED: &str = "[WRITE_ACCEPTED]";
     pub const WRITE_CONFORMANCE_FAILED: &str = "[WRITE_CONFORMANCE_FAILED]";

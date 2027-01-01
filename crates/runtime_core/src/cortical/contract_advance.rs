@@ -60,6 +60,11 @@ fn condition_advances_action(
                         && crate::evidence_paths::is_module_dir_in_evidence(local_evidence, target)
                         && crate::evidence_paths::path_inside_module_dir(path, target))
         ),
+        CC::ReadFullPathAcquired { path: target } => matches!(
+            action,
+            AgentAction::ReadFile { path, .. } | AgentAction::ReadFileChunk { path, .. }
+                if same_workspace_path(path, target)
+        ),
         CC::SearchMarkerAcquired => matches!(action, AgentAction::SearchCode { .. }),
         CC::SearchTermAcquired { term } => search_term_advances_action(action, term),
         CC::SearchCheckedAcquired { target } => search_action_matches_target(action, target),

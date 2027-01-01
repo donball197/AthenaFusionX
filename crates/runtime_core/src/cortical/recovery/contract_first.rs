@@ -31,38 +31,85 @@ fn next_unread_module_dir_child(path_rs: &str, evidence: &str) -> Option<String>
     })
 }
 
-/// First `ReadPathAcquired` path, in contract order, that the evidence has not
-/// yet satisfied.
+fn forced_attempts_since_last_read(evidence: &str, marker: &str) -> usize {
+    let clean = crate::cortical::util::strip_read_bodies_for_markers(evidence);
+    let lines: Vec<&str> = clean.lines().collect();
+    let last_read = lines
+        .iter()
+        .rposition(|l| {
+            let t = l.trim_start();
+            t.starts_with(crate::evidence_markers::tag::READ_OK)
+                || t.starts_with(crate::evidence_markers::tag::READ_CHUNK_OK)
+        })
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    lines.iter().skip(last_read).filter(|l| l.contains(marker)).count()
+}
+
+fn next_unmet_read_with_verb(
+    conditions: &[crate::completion_engine::CompletionCondition],
+    evidence: &str,
+) -> Option<(&'static str, String)> {
+    use crate::completion_engine::CompletionCondition as CC;
+    conditions.iter().find_map(|c| {
+        let (path, is_full) = match c {
+            CC::ReadPathAcquired { path }
+                if !crate::cortical::contract_advance::condition_is_met(c, evidence) =>
+            {
+                (path, false)
+            }
+            CC::ReadFullPathAcquired { path }
+                if !crate::cortical::contract_advance::condition_is_met(c, evidence) =>
+            {
+                (path, true)
+            }
+            _ => return None,
+        };
+        let pending_new_deliverable = conditions.iter().any(|other| match other {
+            CC::WritePathAcquired { path: w } => {
+                crate::evidence_paths::paths_equivalent(path, w)
+                    && !crate::evidence_markers::write_path_satisfied(evidence, w)
+                    && !std::path::Path::new(path).exists()
+            }
+            _ => false,
+        });
+        if pending_new_deliverable {
+            return None;
+        }
+        let target = if !is_full && crate::evidence_paths::is_module_dir_in_evidence(evidence, path) {
+            next_unread_module_dir_child(path, evidence)?
+        } else {
+            path.clone()
+        };
+        let verb = if is_full && crate::coverage::CoverageLedger::file_has_gap(evidence, &target) {
+            "read_file_chunk"
+        } else {
+            "read_file"
+        };
+        let strat = format!("{}:{}", verb, target);
+        let marker = format!("[RECON_REQUESTED] {} (strategy", strat);
+        let stalled = if verb == "read_file_chunk" {
+            forced_attempts_since_last_read(evidence, &marker) >= 3
+        } else {
+            evidence.matches(&marker).count() >= 3
+        };
+        (!stalled).then_some((verb, target))
+    })
+}
+
+#[cfg(test)]
 pub(crate) fn next_unmet_read(
     conditions: &[crate::completion_engine::CompletionCondition],
     evidence: &str,
 ) -> Option<String> {
-    use crate::completion_engine::CompletionCondition as CC;
-    conditions.iter().find_map(|c| match c {
-        CC::ReadPathAcquired { path }
-            if !crate::cortical::contract_advance::condition_is_met(c, evidence) =>
-        {
-            let pending_new_deliverable = conditions.iter().any(|other| match other {
-                CC::WritePathAcquired { path: w } => {
-                    crate::evidence_paths::paths_equivalent(path, w)
-                        && !crate::evidence_markers::write_path_satisfied(evidence, w)
-                        && !std::path::Path::new(path).exists()
-                }
-                _ => false,
-            });
-            if pending_new_deliverable {
-                return None;
-            }
-            let target = if crate::evidence_paths::is_module_dir_in_evidence(evidence, path) {
-                next_unread_module_dir_child(path, evidence)?
-            } else {
-                path.clone()
-            };
-            let marker = format!("[RECON_REQUESTED] read_file:{} (strategy", target);
-            (evidence.matches(&marker).count() < 3).then_some(target)
-        }
-        _ => None,
-    })
+    next_unmet_read_with_verb(conditions, evidence).map(|(_, target)| target)
+}
+
+fn next_unmet_read_strategy(
+    conditions: &[crate::completion_engine::CompletionCondition],
+    evidence: &str,
+) -> Option<String> {
+    next_unmet_read_with_verb(conditions, evidence).map(|(verb, target)| format!("{verb}:{target}"))
 }
 
 impl crate::cortical_loop::CorticalLoop {
@@ -76,20 +123,18 @@ impl crate::cortical_loop::CorticalLoop {
             return;
         }
 
-        let Some(path) = next_unmet_read(&session.contract.conditions, &session.local_evidence)
+        let Some(strat) = next_unmet_read_strategy(&session.contract.conditions, &session.local_evidence)
         else {
             self.force_contract_first_non_read_recon(session, active_strategy);
             return;
         };
 
-        let strat = format!("read_file:{}", path);
-        // A read that keeps failing must not pin the node forever.
-        // Count the marker this branch actually writes. Anchoring on the
-        // " (strategy" suffix keeps read_file:a.rs from matching a.rs.bak.
-        let forced = session
-            .local_evidence
-            .matches(&format!("[RECON_REQUESTED] {} (strategy", strat))
-            .count();
+        let marker = format!("[RECON_REQUESTED] {} (strategy", strat);
+        let forced = if strat.starts_with("read_file_chunk:") {
+            forced_attempts_since_last_read(&session.local_evidence, &marker)
+        } else {
+            session.local_evidence.matches(&marker).count()
+        };
         if forced >= 3 {
             self.log(format!(
                 "\x1b[1;31m>> [CORTEX RECON STUCK]\x1b[0m Mandatory read `{}` issued 3x without completion; escalating.",
@@ -237,11 +282,14 @@ fn has_in_flight_mandated_action(
             return true;
         }
     }
-    if let Some(in_flight) = active_strategy.strip_prefix("read_file:") {
+    if let Some(in_flight) = active_strategy
+        .strip_prefix("read_file:")
+        .or_else(|| active_strategy.strip_prefix("read_file_chunk:"))
+    {
         let mandated_unmet = session.contract.conditions.iter().any(|c| {
             matches!(
                 c,
-                CC::ReadPathAcquired { path }
+                CC::ReadPathAcquired { path } | CC::ReadFullPathAcquired { path }
                     if crate::evidence_paths::paths_equivalent(path, in_flight)
             ) && !crate::cortical::contract_advance::condition_is_met(c, &session.local_evidence)
         });

@@ -351,6 +351,21 @@ impl CorticalLoop {
                 {
                     Some(format!("read_file:{}", path.trim()))
                 }
+                CC::ReadFullPathAcquired { path }
+                    if !crate::coverage::CoverageLedger::file_fully_covered(
+                        &session.local_evidence,
+                        path.trim(),
+                    ) =>
+                {
+                    if crate::coverage::CoverageLedger::file_has_gap(
+                        &session.local_evidence,
+                        path.trim(),
+                    ) {
+                        Some(format!("read_file_chunk:{}", path.trim()))
+                    } else {
+                        Some(format!("read_file:{}", path.trim()))
+                    }
+                }
                 _ => None,
             };
             if let Some(c) = candidate {

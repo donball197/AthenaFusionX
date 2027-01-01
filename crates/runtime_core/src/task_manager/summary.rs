@@ -30,6 +30,7 @@ fn is_criteria_checklist_line(line: &str) -> bool {
     let s = s.trim_start_matches(['*', '`']);
     [
         "READ_OK:",
+        "READ_FULL_OK:",
         "READ_OK]",
         "READ_CHUNK_OK",
         "READ_FUNCTION_OK:",
@@ -122,9 +123,35 @@ fn pick_halt_answer(halt_lines: &[String]) -> Option<String> {
         }
     }
 
-    halt_lines.iter().find(|l| !is_skippable_halt_line(l)).cloned().or_else(|| {
-        halt_lines.iter().find(|l| !l.starts_with('#') && l.as_str() != "ANALYSIS_OK").cloned()
-    })
+    let normalize = |raw: &str| -> String {
+        let mut s = raw.trim().trim_start_matches('\u{2060}').trim();
+        loop {
+            let next = s
+                .strip_prefix(crate::evidence_markers::tag::HALT)
+                .or_else(|| s.strip_prefix(crate::evidence_markers::tag::WRITE_OK))
+                .or_else(|| s.strip_prefix("ANALYSIS_OK:"))
+                .map(|r| r.trim().trim_start_matches('\u{2060}').trim());
+            match next {
+                Some(n) => s = n,
+                None => break,
+            }
+        }
+        s.to_string()
+    };
+    halt_lines
+        .iter()
+        .map(|l| normalize(l))
+        .find(|l| !l.is_empty() && !l.ends_with(':') && !is_skippable_halt_line(l))
+        .or_else(|| {
+            halt_lines
+                .iter()
+                .map(|l| normalize(l))
+                .find(|l| !l.is_empty() && !l.starts_with('#') && !l.ends_with(':') && l.as_str() != "ANALYSIS_OK")
+        })
+        .or_else(|| halt_lines.iter().find(|l| !is_skippable_halt_line(l)).cloned())
+        .or_else(|| {
+            halt_lines.iter().find(|l| !l.starts_with('#') && l.as_str() != "ANALYSIS_OK").cloned()
+        })
 }
 
 fn extract_node_answer(ev: &str) -> Option<String> {

@@ -162,12 +162,36 @@ fn strip_workspace_prefix(tok: &str, workspace: &Path) -> Option<String> {
     None
 }
 
+fn is_skipped_dir_name(name: &str) -> bool {
+    SKIP_DIRS.contains(&name)
+        || name.starts_with('.')
+        || name.ends_with(".bak")
+        || name.contains(".bak-")
+}
+
+fn is_readable_text_file(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut buf = [0u8; 1024];
+    let Ok(n) = file.read(&mut buf) else {
+        return false;
+    };
+    let slice = &buf[..n];
+    if slice.contains(&0) {
+        return false;
+    }
+    match std::str::from_utf8(slice) {
+        Ok(_) => true,
+        Err(e) => e.error_len().is_none(),
+    }
+}
+
 fn has_skipped_dir_component(rel_path: &Path) -> bool {
     rel_path.parent().is_some_and(|parent| {
         parent.components().any(|c| match c {
-            Component::Normal(s) => {
-                s.to_str().is_some_and(|n| SKIP_DIRS.contains(&n) || n.starts_with('.'))
-            }
+            Component::Normal(s) => s.to_str().is_some_and(is_skipped_dir_name),
             _ => false,
         })
     })
@@ -194,9 +218,11 @@ fn is_safe_workspace_file(workspace: &Path, rel: &str) -> bool {
         let Ok(target_canon) = full.canonicalize() else {
             return false;
         };
-        return target_canon.starts_with(&ws_canon) && target_canon.is_file();
+        return target_canon.starts_with(&ws_canon)
+            && target_canon.is_file()
+            && is_readable_text_file(&target_canon);
     }
-    meta.is_file()
+    meta.is_file() && is_readable_text_file(&full)
 }
 
 fn collect_workspace_files(workspace: &Path, max_depth: usize) -> Vec<String> {
@@ -215,7 +241,7 @@ fn collect_workspace_files(workspace: &Path, max_depth: usize) -> Vec<String> {
                 continue;
             };
             if ft.is_dir() {
-                if depth < max_depth && !SKIP_DIRS.contains(&name) && !name.starts_with('.') {
+                if depth < max_depth && !is_skipped_dir_name(name) {
                     stack.push((entry.path(), depth + 1));
                 }
             } else if ft.is_file() {
@@ -590,6 +616,27 @@ fn extract_one_hop_local_imports(
                 }
             } else if mod_spec.contains('.') {
                 if let Some(hit) = resolve_token(mod_spec, workspace, files, context_roots) {
+                    if !out.contains(&hit) {
+                        out.push(hit);
+                    }
+                }
+            } else if !mod_spec.is_empty()
+                && mod_spec.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                let suffix = format!("/{}/__init__.py", mod_spec);
+                let exact = format!("{}/__init__.py", mod_spec);
+                let hit = context_roots
+                    .iter()
+                    .map(|r| format!("{}/{}/__init__.py", r.trim_end_matches('/'), mod_spec))
+                    .find(|c| is_safe_workspace_file(workspace, c))
+                    .or_else(|| {
+                        files
+                            .iter()
+                            .find(|f| *f == &exact || f.ends_with(&suffix))
+                            .filter(|c| is_safe_workspace_file(workspace, c))
+                            .cloned()
+                    });
+                if let Some(hit) = hit {
                     if !out.contains(&hit) {
                         out.push(hit);
                     }

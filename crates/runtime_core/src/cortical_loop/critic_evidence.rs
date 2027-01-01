@@ -332,6 +332,8 @@ pub(crate) fn condense_critic_evidence(evidence: &str) -> String {
     let lines: Vec<&str> = evidence.lines().collect();
     let mut reads: Vec<Span> = Vec::new();
     let mut vetoes: Vec<Span> = Vec::new();
+    let mut cmd_errs: Vec<Span> = Vec::new();
+    let mut cmd_oks: Vec<(usize, String)> = Vec::new();
     let mut notices: Vec<usize> = Vec::new();
     let mut last_write: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
 
@@ -340,6 +342,9 @@ pub(crate) fn condense_critic_evidence(evidence: &str) -> String {
         let line = lines[i];
         if let Some(mp) = crate::evidence_paths::mutation_marker_path(line) {
             last_write.insert(mp.to_string(), i);
+        }
+        if let Some(ok_cmd) = crate::evidence_markers::parse_cmd_ok_command(line) {
+            cmd_oks.push((i, ok_cmd.to_string()));
         }
         if line
             .strip_prefix(crate::evidence_markers::tag::NODE_PHASE)
@@ -354,6 +359,10 @@ pub(crate) fn condense_critic_evidence(evidence: &str) -> String {
             .is_some_and(|r| r.starts_with(' '));
         let is_veto = line.starts_with(crate::evidence_markers::tag::CRITIC_VETO)
             || line.starts_with(crate::evidence_markers::tag::HALT_REJECTED_PREFIX);
+        let cmd_err_cmd = line
+            .strip_prefix(crate::evidence_markers::tag::CMD_ERR)
+            .and_then(|r| r.trim_start().strip_prefix("Command:"))
+            .map(str::trim);
         if is_read || is_veto {
             let mut j = i + 1;
             while j < lines.len() && !critic_marker_line(lines[j]) {
@@ -370,6 +379,16 @@ pub(crate) fn condense_critic_evidence(evidence: &str) -> String {
             } else {
                 vetoes.push(span);
             }
+            i = j;
+        } else if let Some(err_cmd) = cmd_err_cmd {
+            let mut j = i + 1;
+            while j < lines.len()
+                && (!critic_marker_line(lines[j])
+                    || lines[j].starts_with(crate::evidence_markers::tag::ACTION_FAILED))
+            {
+                j += 1;
+            }
+            cmd_errs.push(Span { start: i, end: j, key: err_cmd.to_string() });
             i = j;
         } else {
             i += 1;
@@ -423,6 +442,28 @@ pub(crate) fn condense_critic_evidence(evidence: &str) -> String {
             elide.insert(
                 *line_no,
                 (*line_no + 1, "[NODE PHASE] (older rejection notice elided)".to_string()),
+            );
+        }
+    }
+    for span in &cmd_errs {
+        let err_norm = normalize_cmd(&span.key);
+        let superseded = cmd_oks.iter().any(|(ok_line, ok_cmd)| {
+            if *ok_line <= span.start {
+                return false;
+            }
+            let ok_norm = normalize_cmd(ok_cmd);
+            ok_norm == err_norm || err_norm.ends_with(&format!("&& {ok_norm}"))
+        });
+        if superseded {
+            elide.insert(
+                span.start,
+                (
+                    span.end,
+                    format!(
+                        "[CMD_ERR] Command: {} (older failure superseded by later [CMD_OK])",
+                        span.key
+                    ),
+                ),
             );
         }
     }
@@ -901,5 +942,33 @@ mod critic_condense_tests {
 
         let ev_conf = "[WRITE_OK] glm/tests/test_vision_unit.py\n[WRITE_CONFORMANCE_FAILED] The file `glm/tests/test_vision_unit.py`: syntax error\n";
         assert!(super::post_failure_code_repair_pending(ev_conf, "glm/tests/test_vision_unit.py"));
+    }
+
+    #[test]
+    fn stale_cmd_err_is_elided_after_later_matching_cmd_ok() {
+        let ev = concat!(
+            "[CMD_ERR] Command: cd /repo && python3 test_slugify.py
+",
+            "Status: exit status: 1
+",
+            "[ACTION FAILED] Command execution completed with status: exit status: 1
+",
+            "STDERR:
+ModuleNotFoundError: No module named 'tmp'
+",
+            "[WRITE_OK] test_slugify.py
+",
+            "[CMD_OK] Command: python3 test_slugify.py
+",
+            "Status: exit status: 0
+",
+            "STDOUT:
+All 4 assertions passed.
+",
+        );
+        let out = condense_critic_evidence(ev);
+        assert!(!out.contains("ModuleNotFoundError"), "{out}");
+        assert!(out.contains("older failure superseded by later [CMD_OK]"), "{out}");
+        assert!(out.contains("All 4 assertions passed."), "{out}");
     }
 }

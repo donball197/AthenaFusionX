@@ -242,7 +242,11 @@ impl CorticalLoop {
                 cpath, sum
             ));
             if let Some(code) = self.coder_write(session, mission, &cpath, &defects).await {
-                let merged = merge_preserving_passing_tests(&cpath, &code);
+                let merged = merge_preserving_passing_tests_with_evidence(
+                    &cpath,
+                    &code,
+                    &session.local_evidence,
+                );
                 if let Some(AgentAction::WriteFile { content, .. }) = actions.first_mut() {
                     *content = merged;
                 }
@@ -279,13 +283,19 @@ impl CorticalLoop {
         let prior = prior_write_reject_count(&session.local_evidence, path, false);
         let collapsed_single_line = contract_defects.iter().any(|d| d.contains("collapsed onto"));
 
+        let citation_stall = missing_contract
+            && prior >= 1
+            && contract_defects
+                .iter()
+                .any(|d| d.starts_with("citation ") || d.contains("`file:line`"));
         if should_synthesize_fallback(
             incomplete,
             tiny,
             missing_contract,
             prior,
             collapsed_single_line,
-        ) {
+        ) || citation_stall
+        {
             let mut initial_reasons: Vec<String> = Vec::new();
             if unclosed_fence {
                 initial_reasons.push("ends inside an unclosed ``` code fence".to_string());
@@ -322,7 +332,7 @@ impl CorticalLoop {
             }
         }
 
-        let max_rejects = if incomplete || tiny { 3 } else { 5 };
+        let max_rejects = if incomplete || tiny { 3 } else { 8 };
         let Some(AgentAction::WriteFile { path, content, .. }) = actions.first() else {
             return None;
         };
@@ -350,9 +360,11 @@ impl CorticalLoop {
             let obs = crate::cortical_loop::write_gate::build_rejection_observation(
                 path, content, &reason, &size_hint,
             );
+            let tag = if incomplete || tiny { "WRITE_TRUNCATION" } else { "WRITE_CONTRACT" };
+            let kind = if incomplete || tiny { "incomplete deliverable" } else { "deliverable" };
             self.log(format!(
-                "\x1b[1;31m>> [WRITE_TRUNCATION]\x1b[0m Rejecting incomplete deliverable `{}` ({} bytes, unclosed_fence={}, truncated_ending={}, missing_contract={}, prior_rejects={})",
-                path, content.len(), unclosed_fence, truncated_ending, missing_contract, prior
+                "\x1b[1;31m>> [{}]\x1b[0m Rejecting {} `{}` ({} bytes, unclosed_fence={}, truncated_ending={}, missing_contract={}, prior_rejects={}{})",
+                tag, kind, path, content.len(), unclosed_fence, truncated_ending, missing_contract, prior, reason
             ));
             session.local_evidence.push_str(&obs);
             if let Some(h_id) = session.best_hypothesis_id {

@@ -3,8 +3,18 @@ use super::rewrites::{
 };
 use crate::orchestrator_v2::task_graph::TaskGraph;
 
-fn extract_directive_dir_prefix(directive: &str) -> Option<String> {
-    let tokens: Vec<&str> = directive.split_whitespace().collect();
+fn clause_dir_prefix(clause: &str) -> Option<String> {
+    let lower = clause.to_ascii_lowercase();
+    let has_search_or_read = lower
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|w| matches!(w, "search" | "search_code" | "read" | "read_file" | "locate" | "grep"));
+    let has_write = lower
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|w| matches!(w, "write" | "create" | "save" | "generate" | "draft" | "produce" | "put" | "store" | "output" | "synthesize"));
+    if has_search_or_read && !has_write {
+        return None;
+    }
+    let tokens: Vec<&str> = clause.split_whitespace().collect();
     for pair in tokens.windows(2) {
         let prep = pair[0].trim_matches(|c: char| !c.is_ascii_alphanumeric()).to_ascii_lowercase();
         if matches!(prep.as_str(), "in" | "under" | "inside") {
@@ -21,14 +31,39 @@ fn extract_directive_dir_prefix(directive: &str) -> Option<String> {
     None
 }
 
+fn dir_prefix_for_bare_target(directive: &str, raw_t: &str) -> Option<String> {
+    let bytes = directive.as_bytes();
+    let mut start = 0usize;
+    let mut clauses = Vec::new();
+    for (i, &b) in bytes.iter().enumerate() {
+        let is_sep = b == b'\n'
+            || b == b';'
+            || (b == b'.' && bytes.get(i + 1).is_none_or(|n| n.is_ascii_whitespace()));
+        if is_sep {
+            clauses.push(&directive[start..i]);
+            start = i + 1;
+        }
+    }
+    if start < directive.len() {
+        clauses.push(&directive[start..]);
+    }
+    for clause in clauses {
+        if clause.contains(raw_t) {
+            if let Some(dir) = clause_dir_prefix(clause) {
+                return Some(dir);
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn extract_write_targets_from_directive(directive: &str) -> Vec<String> {
-    let dir_prefix = extract_directive_dir_prefix(directive);
     let mut out: Vec<String> = Vec::new();
     for spec in crate::completion_engine::extract_required_artifact_paths(directive) {
         let raw_t = spec.path.trim();
         let resolved;
         let t = if !raw_t.contains('/') {
-            if let Some(ref dir) = dir_prefix {
+            if let Some(dir) = dir_prefix_for_bare_target(directive, raw_t) {
                 resolved = format!("{dir}/{raw_t}");
                 resolved.as_str()
             } else {
@@ -198,6 +233,67 @@ fn normalize_planner_rustc_test_criteria(graph: &mut TaskGraph, directive: &str)
                 }
             }
         }
+        // The canonical command already runs the binary; a bare path can be a stale file.
+        if node.success_criteria.iter().any(|c| c.trim().ends_with(&canonical)) {
+            node.success_criteria.retain(|c| {
+                let t = c.trim();
+                let Some(cmd) = t.strip_prefix("CMD_OK:").or_else(|| t.strip_prefix("COMMAND_OK:"))
+                else {
+                    return true;
+                };
+                let cmd = cmd.trim();
+                let bare_binary = cmd.contains('/') && !cmd.contains(char::is_whitespace);
+                !bare_binary || node.objective.contains(cmd) || directive.contains(cmd)
+            });
+        }
+    }
+}
+
+fn command_head_word(cmd: &str) -> &str {
+    let mut s = cmd.trim();
+    while let Some(rest) = s.strip_prefix("cd ") {
+        let Some(idx) = rest.find("&&") else {
+            break;
+        };
+        s = rest[idx + 2..].trim_start();
+    }
+    s.split_whitespace().next().unwrap_or("")
+}
+
+fn directive_mentions_command_word(directive: &str, cmd: &str) -> bool {
+    let head = command_head_word(cmd);
+    if head.is_empty() {
+        return false;
+    }
+    if head == ":" {
+        return directive.contains(cmd.trim());
+    }
+    let lower = directive.to_ascii_lowercase();
+    let needle = head.to_ascii_lowercase();
+    lower.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|w| w == needle)
+}
+
+pub(super) fn drop_planner_noop_echo_criteria(graph: &mut TaskGraph, directive: &str) {
+    for node in graph.nodes.values_mut() {
+        let kept: Vec<String> = node
+            .success_criteria
+            .iter()
+            .filter(|c| {
+                let t = c.trim();
+                let Some(cmd) =
+                    t.strip_prefix("CMD_OK:").or_else(|| t.strip_prefix("COMMAND_OK:"))
+                else {
+                    return true;
+                };
+                let cmd = cmd.trim().trim_matches('`');
+                !(crate::evidence_paths::is_noop_echo_command(cmd)
+                    && !directive_mentions_command_word(directive, cmd))
+            })
+            .cloned()
+            .collect();
+        if !kept.is_empty() {
+            node.success_criteria = kept;
+        }
     }
 }
 
@@ -220,6 +316,7 @@ pub(super) fn apply_command_deliverable_criterion(graph: &mut TaskGraph, directi
         }
         return;
     }
+    drop_planner_noop_echo_criteria(graph, directive);
     if directive_is_read_only(directive) && directive_has_audit_intent(directive) {
         return;
     }
@@ -317,7 +414,11 @@ pub(super) fn apply_directive_constraints_to_writers(graph: &mut TaskGraph, dire
             let t = l.trim();
             t.contains('(') && t.contains(',') && t.contains(')')
         });
-    let has_method_constraint = has_ref || dl.contains("zero unit coverage") || has_behavior_list;
+    let has_report_spec = dl.contains("end of report")
+        || dl.contains("file:line")
+        || (directive.contains("1. ") && directive.contains("2. ") && directive.contains("3. "));
+    let has_method_constraint =
+        has_ref || dl.contains("zero unit coverage") || has_behavior_list || has_report_spec;
     if !has_method_constraint {
         return;
     }
@@ -344,8 +445,17 @@ pub(super) fn apply_directive_constraints_to_writers(graph: &mut TaskGraph, dire
                         && t.contains(',')
                         && !n.objective.contains(t)
                 }));
+        let missing_report_spec = !is_code_writer
+            && has_report_spec
+            && ((dl.contains("end of report") && !nl.contains("end of report"))
+                || (dl.contains("file:line") && !nl.contains("file:line"))
+                || (directive.contains("1. ")
+                    && directive.contains("2. ")
+                    && !(n.objective.contains("1. ") && n.objective.contains("2. "))));
         let marker = "DELIVERABLE SPECIFICATION FROM DIRECTIVE";
-        if (missing_ref || missing_details) && !n.objective.contains(marker) {
+        if (missing_ref || missing_details || missing_report_spec)
+            && !n.objective.contains(marker)
+        {
             n.objective.push_str(&format!("\n\n{}:\n{}", marker, spec));
         }
     }
@@ -490,6 +600,20 @@ mod write_deliverable_tests {
             "Do not write `ignored.md`. The only file you may write is `report.md`.",
         );
         assert_eq!(out, vec!["report.md".to_string()]);
+    }
+
+    #[test]
+    fn search_inside_dir_does_not_prefix_bare_report_deliverable() {
+        let out = extract_write_targets_from_directive(
+            "Also use search_code inside crates/runtime_core/src to locate foo.
+Write mission_02b_success_vs_completion.md.",
+        );
+        assert_eq!(out, vec!["mission_02b_success_vs_completion.md".to_string()]);
+
+        let scoped = extract_write_targets_from_directive(
+            "Create add.rs and add.py inside tmp/stress/a1/.",
+        );
+        assert_eq!(scoped, vec!["tmp/stress/a1/add.rs".to_string(), "tmp/stress/a1/add.py".to_string()]);
     }
 }
 
@@ -646,6 +770,20 @@ mod planner_rustc_binding_tests {
             c,
             CompletionCondition::CommandExecutionVerified { command } if command == expected_cmd
         )));
+    }
+
+    #[test]
+    fn drops_planner_invented_bare_binary_beside_rustc_test() {
+        let directive = "Create a/lib.rs. Compile it with `rustc --test` and run the test binary.";
+        let mut graph = mk_node(
+            directive,
+            vec!["CMD_OK: rustc --test a/lib.rs -o a/t && ./a/t", "CMD_OK: /tmp/a/fib_test"],
+        );
+        apply_command_deliverable_criterion(&mut graph, directive);
+        assert_eq!(
+            graph.nodes["task_1"].success_criteria,
+            vec!["CMD_OK:rustc --test a/lib.rs -o /tmp/nexus_rtest && /tmp/nexus_rtest".to_string()]
+        );
     }
 
     #[test]

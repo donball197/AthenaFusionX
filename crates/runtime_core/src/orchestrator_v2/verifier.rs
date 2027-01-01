@@ -163,6 +163,7 @@ impl Verifier {
         }
         [
             "READ_OK:",
+            "READ_FULL_OK:",
             "READ_FUNCTION_OK:",
             "SEARCH_CODE_OK:",
             "SEARCH_CHECKED_OK:",
@@ -186,6 +187,8 @@ impl Verifier {
             false
         } else if let Some(path) = criterion.strip_prefix("READ_OK:") {
             crate::evidence_paths::read_path_satisfied(evidence, path.trim())
+        } else if let Some(path) = criterion.strip_prefix("READ_FULL_OK:") {
+            crate::coverage::CoverageLedger::file_fully_covered(own_evidence, path.trim())
         } else if let Some(target) = criterion.strip_prefix("READ_FUNCTION_OK:") {
             let mut parts = target.splitn(2, ':');
             let path = parts.next().unwrap_or("").trim();
@@ -772,6 +775,45 @@ mod cmd_fail_tests {
 }
 
 #[cfg(test)]
+mod read_full_ok_verifier_tests {
+    use super::{VerificationResult, Verifier};
+
+    #[test]
+    fn read_full_ok_requires_complete_own_evidence_coverage() {
+        let truncated = concat!(
+            "[READ_OK] src/lib.rs\nFULL FILE CONTENT:\nfn a() {}\n",
+            "[CONTENT TRUNCATED TO SAVE TOKENS. TOTAL LINES: 4.]\n",
+        );
+        assert!(matches!(
+            Verifier::verify_contract("n1", truncated, &["READ_FULL_OK:src/lib.rs".into()]),
+            VerificationResult::Retry(_)
+        ));
+        assert!(matches!(
+            Verifier::verify_contract("n1", truncated, &["READ_OK:src/lib.rs".into()]),
+            VerificationResult::Success
+        ));
+        let completed = format!("{truncated}[READ_CHUNK_OK] File: src/lib.rs | Lines 2-4 of 4\n");
+        assert!(matches!(
+            Verifier::verify_contract("n1", &completed, &["READ_FULL_OK:src/lib.rs".into()]),
+            VerificationResult::Success
+        ));
+        let dir_only = "[READ_OK] src/planner\nDIRECTORY LISTING:\nmod.rs\n";
+        assert!(matches!(
+            Verifier::verify_contract("n1", dir_only, &["READ_FULL_OK:src/planner".into()]),
+            VerificationResult::Retry(_)
+        ));
+        let inherited_only = concat!(
+            "[DAG LINEAGE INHERITED EVIDENCE]\n",
+            "[READ_OK] src/lib.rs\nFULL FILE CONTENT:\nfn a() {}\n[DAG LINEAGE COMPLETE]\n[HALT] done\n",
+        );
+        assert!(matches!(
+            Verifier::verify_contract("n1", inherited_only, &["READ_FULL_OK:src/lib.rs".into()]),
+            VerificationResult::Retry(_)
+        ));
+    }
+}
+
+#[cfg(test)]
 mod criterion_known_tests {
     use super::Verifier;
 
@@ -787,6 +829,7 @@ mod criterion_known_tests {
             "REPLACE_LINES_OK",
             "DAG_LINEAGE_OK",
             "READ_OK:src/lib.rs",
+            "READ_FULL_OK:src/lib.rs",
             "READ_FUNCTION_OK:src/lib.rs:foo",
             "SEARCH_CODE_OK:foo",
             "SEARCH_CHECKED_OK:foo",

@@ -296,6 +296,7 @@ fn assess_strategy_compatibility(
     // A surgical-repair lock must still allow running the failing test
     // to read its output; otherwise the lock deadlocks the repair.
     let surgical_pytest_run_ok = active_strategy.starts_with("surgical_edit")
+        && !unresolved_pytest_conformance_failure(&session.local_evidence)
         && matches!(
             first_action,
             AgentAction::ExecuteCommand { command, .. } if command.contains("pytest")
@@ -390,6 +391,7 @@ fn is_mandatory_or_audit_read_pivot(
         .iter()
         .filter_map(|condition| match condition {
             crate::completion_engine::CompletionCondition::ReadPathAcquired { path }
+            | crate::completion_engine::CompletionCondition::ReadFullPathAcquired { path }
                 if !crate::cortical::contract_advance::condition_is_met(
                     condition,
                     &session.local_evidence,

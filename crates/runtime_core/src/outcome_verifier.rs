@@ -160,6 +160,9 @@ fn contract_condition_met(
                     == nexus_evidence_requirements::assessment::Assessment::SC;
             typed_sc || crate::evidence_paths::read_path_satisfied(local_evidence, expected)
         }
+        CompletionCondition::ReadFullPathAcquired { path } => {
+            crate::coverage::CoverageLedger::file_fully_covered(own_evidence, path.trim())
+        }
         CompletionCondition::SearchMarkerAcquired => own_evidence
             .lines()
             .any(|l| l.trim_start().starts_with(crate::evidence_markers::tag::SEARCH_CODE_OK)),

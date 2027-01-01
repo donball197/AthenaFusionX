@@ -18,7 +18,8 @@ use reqwest::Client;
 use rewrites::{
     apply_audit_recon_floor, apply_audit_search_rewrite, apply_patch_criterion_normalization,
     apply_read_only_search_rewrite, apply_report_deliverable_criterion,
-    drop_abstract_checked_criteria,
+    drop_abstract_checked_criteria, drop_placeholder_search_criteria,
+    normalize_module_dir_read_criteria,
 };
 use std::collections::HashMap;
 
@@ -43,7 +44,7 @@ CRITICAL RULE [GRANULARITY]: Create exactly as many nodes as necessary. If the d
 CRITICAL RULE [SUCCESS CONTRACT]: EVERY real work node MUST contain a non-empty 'success_criteria' array. Each criterion MUST be deterministic and physically checkable from execution evidence. Use exact forms such as:
 - "READ_OK:crates/runtime_core/src/router.rs"
 - "READ_FUNCTION_OK:crates/runtime_core/src/router.rs:route"
-- "SEARCH_CODE_OK:crates/runtime_core/src:ModelConfig" for a self-audit, or "SEARCH_CODE_OK:/abs/path:term" for an external repository (e.g. "SEARCH_CODE_OK:/apps/external_repo:wasm"). For audit-style searches where a no-match is a valid finding, use the SEARCH_CHECKED_OK: form of either criterion (see [AUDIT SEARCH USES CHECKED FORM])
+- "SEARCH_CODE_OK:crates/runtime_core/src:ModelConfig" for a self-audit, or "SEARCH_CODE_OK:<external-dir>:<term>" only when the DIRECTIVE explicitly names that external path (never invent "/abs/path" or "/apps/external_repo"). For audit-style searches where a no-match is a valid finding, use the SEARCH_CHECKED_OK: form of either criterion (see [AUDIT SEARCH USES CHECKED FORM])
 - "WRITE_OK:model_routing_analysis.md"
 - "CMD_OK" only when the node objective explicitly requires executing a command
 - "PATCH_FUNCTION_OK:path/to/file.rs:function_name"
@@ -102,6 +103,7 @@ CRITICAL RULE [TARGET-PATH BINDING FOR CODE SEARCHES]: This rule governs the <ta
     pub(super) fn is_explicit_search_memory_directive(directive: &str) -> bool {
         let lower_directive = directive.to_lowercase();
         let has_structured_criteria = directive.contains("READ_OK:")
+            || directive.contains("READ_FULL_OK:")
             || directive.contains("WRITE_OK:")
             || directive.contains("SEARCH_CODE_OK:")
             || directive.contains("SEARCH_CHECKED_OK:")
@@ -185,7 +187,9 @@ OUTPUT ONLY VALID JSON with this exact structure:
     }
 
     pub(super) fn normalize_generated_graph(mut graph: TaskGraph, directive: &str) -> TaskGraph {
+        normalize_module_dir_read_criteria(&mut graph);
         apply_patch_criterion_normalization(&mut graph, directive);
+        drop_placeholder_search_criteria(&mut graph, directive);
         apply_read_only_search_rewrite(&mut graph, directive);
         apply_audit_search_rewrite(&mut graph, directive);
         drop_abstract_checked_criteria(&mut graph);
@@ -194,6 +198,7 @@ OUTPUT ONLY VALID JSON with this exact structure:
         apply_directive_constraints_to_writers(&mut graph, directive);
         apply_audit_recon_floor(&mut graph, directive);
         apply_report_deliverable_criterion(&mut graph, directive);
+        Self::infer_write_before_consume_deps(&mut graph);
         graph
     }
 
@@ -507,5 +512,183 @@ OUTPUT ONLY VALID JSON with this exact structure:
         for id in terminal_ids {
             graph.nodes.remove(&id);
         }
+    }
+
+    /// Ensure any node consuming or patching a path (`READ_OK`, `READ_FUNCTION_OK`,
+    /// `DIFF_PATCH_OK`, `PATCH_FUNCTION_OK`, `REPLACE_LINES_OK`) depends on
+    /// sibling nodes that create/write that path (`WRITE_OK`), unless doing so
+    /// would introduce a dependency cycle.
+    pub(super) fn infer_write_before_consume_deps(graph: &mut TaskGraph) {
+        fn write_ok_path(c: &str) -> Option<&str> {
+            c.trim().strip_prefix("WRITE_OK:").map(str::trim).filter(|s| !s.is_empty())
+        }
+
+        fn consumed_path(c: &str) -> Option<&str> {
+            let t = c.trim();
+            if let Some(p) = t
+                .strip_prefix("READ_OK:")
+                .or_else(|| t.strip_prefix("READ_FULL_OK:"))
+                .or_else(|| t.strip_prefix("READ_CHUNK_OK:"))
+                .or_else(|| t.strip_prefix("DIFF_PATCH_OK:"))
+                .or_else(|| t.strip_prefix("REPLACE_LINES_OK:"))
+            {
+                let p = p.trim();
+                return (!p.is_empty()).then_some(p);
+            }
+            if let Some(rest) =
+                t.strip_prefix("READ_FUNCTION_OK:").or_else(|| t.strip_prefix("PATCH_FUNCTION_OK:"))
+            {
+                return rest.rsplit_once(':').map(|(p, _)| p.trim()).filter(|s| !s.is_empty());
+            }
+            None
+        }
+
+        fn reaches(graph: &TaskGraph, start: &str, target: &str) -> bool {
+            let mut visited = std::collections::HashSet::new();
+            let mut stack = vec![start.to_string()];
+            while let Some(cur) = stack.pop() {
+                if cur == target {
+                    return true;
+                }
+                if !visited.insert(cur.clone()) {
+                    continue;
+                }
+                if let Some(node) = graph.nodes.get(&cur) {
+                    for dep in &node.deps {
+                        stack.push(dep.clone());
+                    }
+                }
+            }
+            false
+        }
+
+        let mut ids: Vec<String> = graph.nodes.keys().cloned().collect();
+        ids.sort();
+
+        let writers: Vec<(String, Vec<String>)> = ids
+            .iter()
+            .filter_map(|id| {
+                let node = graph.nodes.get(id)?;
+                let paths: Vec<String> = node
+                    .success_criteria
+                    .iter()
+                    .filter_map(|c| write_ok_path(c).map(ToString::to_string))
+                    .collect();
+                (!paths.is_empty()).then(|| (id.clone(), paths))
+            })
+            .collect();
+
+        for consumer_id in &ids {
+            let Some(consumer) = graph.nodes.get(consumer_id) else { continue };
+            let consumer_writes: Vec<String> = consumer
+                .success_criteria
+                .iter()
+                .filter_map(|c| write_ok_path(c).map(ToString::to_string))
+                .collect();
+            let consumer_reads: Vec<String> = consumer
+                .success_criteria
+                .iter()
+                .filter_map(|c| consumed_path(c).map(ToString::to_string))
+                .collect();
+            if consumer_reads.is_empty() {
+                continue;
+            }
+
+            let mut to_add = Vec::new();
+            for (producer_id, producer_writes) in &writers {
+                if producer_id == consumer_id {
+                    continue;
+                }
+                let matches_path = producer_writes.iter().any(|wp| {
+                    !consumer_writes
+                        .iter()
+                        .any(|cw| crate::evidence_paths::paths_equivalent(wp, cw))
+                        && consumer_reads
+                            .iter()
+                            .any(|cr| crate::evidence_paths::paths_equivalent(wp, cr))
+                });
+                if matches_path
+                    && !consumer.deps.contains(producer_id)
+                    && !reaches(graph, producer_id, consumer_id)
+                {
+                    to_add.push(producer_id.clone());
+                }
+            }
+
+            if !to_add.is_empty() {
+                if let Some(c_mut) = graph.nodes.get_mut(consumer_id) {
+                    c_mut.deps.extend(to_add);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod dep_inference_tests {
+    use super::*;
+    use crate::orchestrator_v2::scheduler::Scheduler;
+
+    #[test]
+    fn verify_read_node_depends_on_sibling_write_nodes() {
+        let mut nodes = HashMap::new();
+        for (i, path) in [
+            "tmp/stress/a1/add.rs",
+            "tmp/stress/a1/add.py",
+            "tmp/stress/a1/add.ts",
+            "tmp/stress/a1/add.go",
+            "tmp/stress/a1/Add.svelte",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let id = format!("task_{}", i + 1);
+            nodes.insert(
+                id.clone(),
+                TaskNode {
+                    id,
+                    deps: vec![],
+                    required_agent: "CodeAnalyzer".into(),
+                    status: TaskStatus::Pending,
+                    objective: format!("Create {path}"),
+                    success_criteria: vec![format!("WRITE_OK:{path}")],
+                    execution_state: TaskExecutionState::default(),
+                    output_evidence: None,
+                    priority: i + 1,
+                },
+            );
+        }
+        nodes.insert(
+            "task_6".into(),
+            TaskNode {
+                id: "task_6".into(),
+                deps: vec![],
+                required_agent: "CodeAnalyzer".into(),
+                status: TaskStatus::Pending,
+                objective: "Verify all five files exist on disk using read_file.".into(),
+                success_criteria: vec![
+                    "READ_OK:tmp/stress/a1/add.rs".into(),
+                    "READ_OK:tmp/stress/a1/add.py".into(),
+                    "READ_OK:tmp/stress/a1/add.ts".into(),
+                    "READ_OK:tmp/stress/a1/add.go".into(),
+                    "READ_OK:tmp/stress/a1/Add.svelte".into(),
+                ],
+                execution_state: TaskExecutionState::default(),
+                output_evidence: None,
+                priority: 6,
+            },
+        );
+
+        let mut graph = PlannerAgent::normalize_generated_graph(
+            TaskGraph { nodes },
+            "Create and verify all five files.",
+        );
+        let ready = Scheduler::prepare_ready_tasks(&mut graph);
+        assert!(!ready.contains(&"task_6".to_string()));
+        assert_eq!(ready.len(), 5);
+        assert_eq!(
+            graph.nodes["task_6"].deps,
+            vec!["task_1", "task_2", "task_3", "task_4", "task_5"]
+        );
     }
 }

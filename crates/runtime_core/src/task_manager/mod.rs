@@ -15,12 +15,34 @@ use crate::{
 };
 use lifecycle::{finalize_mission, persist_initial_plan, plan_and_preflight};
 use node_exec::{
-    build_node_mission, execute_node_cortex, record_node_and_checkpoint, verify_node_outcome,
+    build_node_mission, execute_node_cortex, record_node_and_checkpoint,
+    store_reflection_lessons, verify_node_outcome,
 };
 use reqwest::Client;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{broadcast, Mutex};
+
+async fn checkpoint_then_reflect<C, R, E>(
+    checkpoint: C,
+    verification_succeeded: bool,
+    reflection: Option<R>,
+) -> Result<(), E>
+where
+    C: std::future::Future<Output = Result<(), E>>,
+    R: std::future::Future<Output = ()>,
+{
+    checkpoint.await?;
+
+    if verification_succeeded {
+        if let Some(reflection) = reflection {
+            reflection.await;
+        }
+    }
+
+    Ok(())
+}
+
 
 #[derive(Debug)]
 pub enum TaskError {
@@ -194,7 +216,8 @@ async fn send_task_inner(
         let (combined_mission, verification_criteria) =
             build_node_mission(&node, &task_outputs, raw_directive);
 
-        let (cortex_proposed_completion, execution_evidence) = execute_node_cortex(
+        let (cortex_proposed_completion, execution_evidence, success_reflection) =
+            execute_node_cortex(
             &ctx,
             &world_model,
             &plan_id,
@@ -217,7 +240,12 @@ async fn send_task_inner(
             &verification_criteria,
         );
 
-        record_node_and_checkpoint(
+        let verification_succeeded = matches!(
+            &node_verification,
+            crate::orchestrator_v2::verifier::VerificationResult::Success
+        );
+
+        let checkpoint = record_node_and_checkpoint(
             &ctx,
             &plan_id,
             &task_id,
@@ -229,6 +257,20 @@ async fn send_task_inner(
             &mut completed_node_count,
             &mut failed_nodes,
             &mut mission_had_failures,
+        );
+
+        // This future is lazy: it is polled only after checkpoint success.
+        let reflection = success_reflection.as_ref().map(|outcome| async {
+            store_reflection_lessons(
+                &ctx, &plan_id, &task_id, &node.objective, outcome, true,
+            )
+            .await;
+        });
+
+        checkpoint_then_reflect(
+            checkpoint,
+            verification_succeeded,
+            reflection,
         )
         .await?;
     }
@@ -243,4 +285,96 @@ async fn send_task_inner(
         mission_had_failures,
     )
     .await
+}
+
+
+#[cfg(test)]
+mod reflection_checkpoint_tests {
+    use super::checkpoint_then_reflect;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    #[tokio::test]
+    async fn successful_checkpoint_then_verified_reflection() {
+        let events = Rc::new(RefCell::new(Vec::new()));
+
+        let checkpoint_events = Rc::clone(&events);
+        let checkpoint = async move {
+            checkpoint_events.borrow_mut().push("checkpoint");
+            Ok::<(), &'static str>(())
+        };
+
+        let reflection_events = Rc::clone(&events);
+        let reflection = Some(async move {
+            reflection_events.borrow_mut().push("reflection");
+        });
+
+        checkpoint_then_reflect(checkpoint, true, reflection)
+            .await
+            .unwrap();
+
+        assert_eq!(&*events.borrow(), &["checkpoint", "reflection"]);
+    }
+
+    #[tokio::test]
+    async fn failed_verification_skips_reflection() {
+        let events = Rc::new(RefCell::new(Vec::new()));
+
+        let checkpoint_events = Rc::clone(&events);
+        let checkpoint = async move {
+            checkpoint_events.borrow_mut().push("checkpoint");
+            Ok::<(), &'static str>(())
+        };
+
+        let reflection_events = Rc::clone(&events);
+        let reflection = Some(async move {
+            reflection_events.borrow_mut().push("reflection");
+        });
+
+        checkpoint_then_reflect(checkpoint, false, reflection)
+            .await
+            .unwrap();
+
+        assert_eq!(&*events.borrow(), &["checkpoint"]);
+    }
+
+    #[tokio::test]
+    async fn checkpoint_error_skips_reflection() {
+        let events = Rc::new(RefCell::new(Vec::new()));
+
+        let checkpoint_events = Rc::clone(&events);
+        let checkpoint = async move {
+            checkpoint_events.borrow_mut().push("checkpoint");
+            Err::<(), _>("checkpoint failed")
+        };
+
+        let reflection_events = Rc::clone(&events);
+        let reflection = Some(async move {
+            reflection_events.borrow_mut().push("reflection");
+        });
+
+        let result = checkpoint_then_reflect(checkpoint, true, reflection).await;
+
+        assert_eq!(result, Err("checkpoint failed"));
+        assert_eq!(&*events.borrow(), &["checkpoint"]);
+    }
+
+    #[tokio::test]
+    async fn missing_success_outcome_skips_reflection() {
+        let events = Rc::new(RefCell::new(Vec::new()));
+
+        let checkpoint_events = Rc::clone(&events);
+        let checkpoint = async move {
+            checkpoint_events.borrow_mut().push("checkpoint");
+            Ok::<(), &'static str>(())
+        };
+
+        let reflection = None::<std::future::Ready<()>>;
+
+        checkpoint_then_reflect(checkpoint, true, reflection)
+            .await
+            .unwrap();
+
+        assert_eq!(&*events.borrow(), &["checkpoint"]);
+    }
 }

@@ -278,6 +278,36 @@ impl CoverageLedger {
     pub fn covers(&self, start: u32, end: u32) -> bool {
         (start..=end).all(|l| self.covered.contains(&l))
     }
+
+    pub fn is_complete(&self) -> bool {
+        self.total_lines.is_some() && self.largest_gap().is_none()
+    }
+
+    pub fn file_fully_covered(evidence: &str, expected: &str) -> bool {
+        let expected_norm = expected.trim();
+        if expected_norm.is_empty() {
+            return false;
+        }
+        Self::ingest_all_files(evidence).into_iter().any(|ledger| {
+            ledger
+                .current_path()
+                .is_some_and(|p| crate::evidence_paths::paths_equivalent(p, expected_norm))
+                && ledger.is_complete()
+        })
+    }
+
+    pub fn file_has_gap(evidence: &str, expected: &str) -> bool {
+        let expected_norm = expected.trim();
+        if expected_norm.is_empty() {
+            return false;
+        }
+        Self::ingest_all_files(evidence).into_iter().any(|ledger| {
+            ledger
+                .current_path()
+                .is_some_and(|p| crate::evidence_paths::paths_equivalent(p, expected_norm))
+                && ledger.largest_gap().is_some()
+        })
+    }
 }
 
 /// Parses: `[READ_CHUNK_OK] File: <path> | Lines 100-150 of 2415`
@@ -366,6 +396,21 @@ mod tests {
     fn rejects_malformed_marker() {
         assert_eq!(parse_chunk_line("[READ_CHUNK_OK] Lines 5-1 of 10"), None); // s > e
         assert_eq!(parse_chunk_line("[READ_CHUNK_OK] Lines 1-99 of 10"), None); // e > total
+    }
+
+    #[test]
+    fn file_fully_covered_requires_complete_line_coverage() {
+        assert!(!CoverageLedger::file_fully_covered("", "src/lib.rs"));
+        let dir_listing = "[READ_OK] src/planner\nDIRECTORY LISTING:\nmod.rs\n";
+        assert!(!CoverageLedger::file_fully_covered(dir_listing, "src/planner"));
+        let truncated = "[READ_OK] src/lib.rs\nFULL FILE CONTENT:\nline1\nline2\n[CONTENT TRUNCATED TO SAVE TOKENS. TOTAL LINES: 5.]\n";
+        assert!(!CoverageLedger::file_fully_covered(truncated, "src/lib.rs"));
+        assert!(CoverageLedger::file_has_gap(truncated, "src/lib.rs"));
+        let closed = format!("{truncated}[READ_CHUNK_OK] File: src/lib.rs | Lines 3-5 of 5\n");
+        assert!(CoverageLedger::file_fully_covered(&closed, "src/lib.rs"));
+        assert!(!CoverageLedger::file_has_gap(&closed, "src/lib.rs"));
+        let untruncated = "[READ_OK] src/lib.rs\nFULL FILE CONTENT:\na\nb\nc\n";
+        assert!(CoverageLedger::file_fully_covered(untruncated, "src/lib.rs"));
     }
 }
 

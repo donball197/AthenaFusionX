@@ -15,6 +15,7 @@ struct CompoundIntents {
 
 struct CompoundCriteria {
     read_targets: Vec<String>,
+    read_full_targets: Vec<String>,
     write_targets: Vec<String>,
     search_code_terms: Vec<String>,
     search_checked_targets: Vec<String>,
@@ -75,6 +76,7 @@ fn classify_compound_intents(classify_text: &str) -> CompoundIntents {
 
 fn has_explicit_path_bound_criteria(criteria: &str) -> bool {
     criteria.contains("READ_OK:")
+        || criteria.contains("READ_FULL_OK:")
         || criteria.contains("WRITE_OK:")
         || criteria.contains("SEARCH_CODE_OK:")
         || criteria.contains("SEARCH_CHECKED_OK:")
@@ -86,6 +88,7 @@ fn has_explicit_path_bound_criteria(criteria: &str) -> bool {
 fn extract_compound_criteria(criteria: &str) -> CompoundCriteria {
     CompoundCriteria {
         read_targets: extract_all_named_targets(criteria, "READ_OK:"),
+        read_full_targets: extract_all_named_targets(criteria, "READ_FULL_OK:"),
         write_targets: extract_all_named_targets(criteria, "WRITE_OK:"),
         search_code_terms: extract_all_named_targets(criteria, "SEARCH_CODE_OK:"),
         search_checked_targets: extract_all_named_targets(criteria, "SEARCH_CHECKED_OK:"),
@@ -102,7 +105,8 @@ fn assemble_compound_conditions(
     let mut conditions = Vec::new();
     let mut is_mutation_task = false;
 
-    let has_path_bound_reads = !criteria.read_targets.is_empty();
+    let has_path_bound_reads =
+        !criteria.read_targets.is_empty() || !criteria.read_full_targets.is_empty();
     let has_path_bound_writes = !criteria.write_targets.is_empty();
     let has_search_code_marker = !criteria.search_code_terms.is_empty();
     let has_search_checked_marker = !criteria.search_checked_targets.is_empty();
@@ -141,6 +145,9 @@ fn assemble_compound_conditions(
     if has_path_bound_reads {
         for path in &criteria.read_targets {
             conditions.push(CompletionCondition::ReadPathAcquired { path: path.clone() });
+        }
+        for path in &criteria.read_full_targets {
+            conditions.push(CompletionCondition::ReadFullPathAcquired { path: path.clone() });
         }
     } else if intents.has_read_intent && !has_search_code_marker && !structural_search_contract {
         conditions.push(CompletionCondition::ReadMarkerAcquired);
@@ -184,7 +191,8 @@ fn append_recon_or_command_conditions(
     criteria: &CompoundCriteria,
     conditions: &mut Vec<CompletionCondition>,
 ) {
-    let has_path_bound_reads = !criteria.read_targets.is_empty();
+    let has_path_bound_reads =
+        !criteria.read_targets.is_empty() || !criteria.read_full_targets.is_empty();
     let has_path_bound_writes = !criteria.write_targets.is_empty();
     let has_search_checked_marker = !criteria.search_checked_targets.is_empty();
     let has_search_memory_marker = !criteria.search_memory_terms.is_empty();

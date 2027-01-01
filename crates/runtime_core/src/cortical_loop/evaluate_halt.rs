@@ -178,10 +178,10 @@ impl CorticalLoop {
             );
         }
 
-        let eval_unresolved =
-            ["must verify", "not verified", "unverified", "cannot confirm", "unable to verify"]
-                .iter()
-                .any(|p| eval.critique.to_ascii_lowercase().contains(p));
+        let eval_unresolved = critique_claims_unresolved_work(
+            &eval.critique,
+            session.contract.read_only && !session.contract.required_artifact_paths.is_empty(),
+        );
 
         if is_halt_action
             && !eval_unresolved
@@ -221,6 +221,33 @@ impl CorticalLoop {
                 current_belief,
                 eval_after,
                 eval.confidence_modifier,
+            ));
+        }
+
+        if is_halt_action {
+            let reason = if eval_unresolved {
+                format!("evaluator flagged unresolved verification: {}", eval.critique)
+            } else {
+                format!(
+                    "evaluator confidence below threshold ({:.2}): {}",
+                    eval.confidence_modifier, eval.critique
+                )
+            };
+            self.log(format!(
+                "\x1b[1;33m>> [CORTEX] HALT rejected before mission verification: {}\x1b[0m",
+                reason
+            ));
+            let marker = format!("\n[HALT_REJECTED] {}\n", reason);
+            return Some(reject_halt_to_strategize(
+                session,
+                h_content,
+                "halt_rejected:eval_gate",
+                evidence,
+                &marker,
+                belief,
+                eval_after,
+                eval.confidence_modifier,
+                true,
             ));
         }
 
@@ -936,4 +963,31 @@ fn build_halt_verification_evidence(
     }
     let _ = halt_summary_mismatch;
     v
+}
+
+fn critique_claims_unresolved_work(critique: &str, read_only_with_artifact: bool) -> bool {
+    if read_only_with_artifact {
+        return false;
+    }
+    let masked = critique
+        .to_ascii_lowercase()
+        .replace("unverified areas", "")
+        .replace("unverified area", "")
+        .replace("unverified gaps", "")
+        .replace("unverified gap", "");
+    ["must verify", "not verified", "unverified", "cannot confirm", "unable to verify"]
+        .iter()
+        .any(|p| masked.contains(p))
+}
+
+#[cfg(test)]
+mod evaluate_halt_tests {
+    use super::critique_claims_unresolved_work;
+
+    #[test]
+    fn read_only_artifact_and_section_names_do_not_trip_eval_unresolved() {
+        assert!(!critique_claims_unresolved_work("Covers unverified areas.", true));
+        assert!(!critique_claims_unresolved_work("Summarizes unverified areas cleanly.", false));
+        assert!(critique_claims_unresolved_work("Tests are still not verified.", false));
+    }
 }

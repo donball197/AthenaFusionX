@@ -469,6 +469,8 @@ fn format_conformance_failure_message(
         } else {
             " Fix failing top-level checks directly via `diff_patch`, `replace_lines`, or `write_file` (do NOT use `patch_function` — this script has no `def` functions). Only inspect an UNREAD defining module via `read_file` / `search_code` if pytest failed with ImportError, ModuleNotFoundError, or AttributeError on an unread symbol."
         }
+    } else if joined_failures.contains("imported project symbol(s) never exercised") {
+        " Unused or aliased project symbol(s) remain in the top-level imports. Fix the TOP-LEVEL import block (lines 1-45) via `diff_patch` to remove redundant/unused imports (do NOT keep re-patching passing test functions)."
     } else {
         ""
     };

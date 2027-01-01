@@ -32,6 +32,13 @@ pub(super) fn evaluator_strategy_label(
         "halt: deliver the complete read-only audit findings in the halt reasoning".to_string()
     } else if !is_halt_action
         && is_read
+        && graph_h_content
+            .strip_prefix("read_file:")
+            .is_some_and(|p| crate::cortical::halt_claims::is_report_artifact(p.trim()))
+    {
+        "read_file: verify the newly written report artifact on disk before halting".to_string()
+    } else if !is_halt_action
+        && is_read
         && (graph_h_content.starts_with("read_file:") || unresolved_pytest)
     {
         "read_file / read_file_chunk: acquire complete source evidence for the contract targets"
@@ -53,7 +60,10 @@ pub(super) fn evaluator_strategy_label(
 pub(super) fn truncate_action_for_evaluator(action: &str, max_chars: usize) -> String {
     let mut iter = action.char_indices();
     if let Some((byte_end, _)) = iter.nth(max_chars) {
-        format!("{}\n[... ACTION PAYLOAD ELIDED FOR EVALUATOR ...]", &action[..byte_end])
+        format!(
+            "{}\n[... ACTION PAYLOAD ELIDED FOR EVALUATOR CONTEXT ONLY; FULL PAYLOAD WAS WRITTEN TO DISK ...]",
+            &action[..byte_end]
+        )
     } else {
         action.to_string()
     }
@@ -186,6 +196,12 @@ impl CorticalLoop {
             matches!(c, crate::completion_engine::CompletionCondition::ExpectedFailureEvidenced)
         });
         if expects_failure
+            && !current_evidence_has_conformance_failure(evidence)
+            && ev_trim.starts_with(crate::evidence_markers::tag::CMD_ERR)
+            && crate::orchestrator_v2::verifier::expected_failure_evidenced(evidence)
+        {
+            eval.confidence_modifier = eval.confidence_modifier.max(0.15);
+        } else if expects_failure
             && eval.confidence_modifier < 0.0
             && !current_evidence_has_conformance_failure(evidence)
             && (ev_trim.starts_with(crate::evidence_markers::tag::CMD_ERR)

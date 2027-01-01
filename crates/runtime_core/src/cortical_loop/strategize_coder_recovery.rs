@@ -62,11 +62,20 @@ impl CorticalLoop {
                         target, trigger_why
                     ));
                     used_coder_recovery = true;
+                    let merged = if target.ends_with(".py") {
+                        merge_preserving_passing_tests_with_evidence(
+                            &target,
+                            &code,
+                            &session.local_evidence,
+                        )
+                    } else {
+                        code
+                    };
                     *active_strategy = format!("write_file:{}", target);
                     *actions = vec![AgentAction::WriteFile {
                         _thought_process: None,
                         path: target,
-                        content: code,
+                        content: merged,
                         reasoning: "Coder-path regeneration after surgical repair deadlock or unparseable proposals."
                             .to_string(),
                         confidence: 0.9,

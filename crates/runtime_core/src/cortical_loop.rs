@@ -448,6 +448,7 @@ fn extract_claimed_targets(
     for cond in conditions {
         match cond {
             CC::ReadPathAcquired { path }
+            | CC::ReadFullPathAcquired { path }
             | CC::WritePathAcquired { path }
             | CC::PatchPathAcquired { path, .. }
             | CC::ReadFunctionMarkerAcquired { path, .. } => claimed_paths.push(path.clone()),
@@ -595,6 +596,7 @@ pub(crate) fn filter_claim_bound_lineage(
             matches!(
                 c,
                 CC::ReadPathAcquired { .. }
+                    | CC::ReadFullPathAcquired { .. }
                     | CC::ReadFunctionMarkerAcquired { .. }
                     | CC::CommandExecutionVerified { .. }
                     | CC::MathematicalExecutionVerified { .. }
