@@ -23,6 +23,7 @@ pub(crate) use super::recovery_gates::{
 
 #[path = "strategize_codegen.rs"]
 mod strategize_codegen;
+pub(super) use strategize_codegen::python_test_file_defects;
 
 #[path = "strategize_boundary.rs"]
 mod strategize_boundary;

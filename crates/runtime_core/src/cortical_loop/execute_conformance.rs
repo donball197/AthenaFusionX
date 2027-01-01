@@ -71,6 +71,11 @@ impl CorticalLoop {
                 if let Some(err) = python_syntax_error(p).await {
                     defects.push(format!("syntax error: {}", err));
                 }
+                if crate::cortical::python_conformance::is_python_test_file(p) {
+                    defects.extend(super::strategize::python_test_file_defects(
+                        objective, p, &content,
+                    ));
+                }
                 defects.extend(crate::cortical::python_conformance::python_test_reference_defects(
                     objective, p, &content,
                 ));

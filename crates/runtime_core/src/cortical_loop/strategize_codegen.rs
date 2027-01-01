@@ -708,7 +708,7 @@ fn has_js_ts_construct(eval_code: &str) -> bool {
         || eval_code.contains("return ")
 }
 
-fn python_test_file_defects(mission_scope: &str, path: &str, eval_code: &str) -> Vec<String> {
+pub(in crate::cortical_loop) fn python_test_file_defects(mission_scope: &str, path: &str, eval_code: &str) -> Vec<String> {
     if !path.contains("test") {
         return Vec::new();
     }
