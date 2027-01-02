@@ -13,6 +13,7 @@ pub(crate) enum AntiLoopOutcome {
 struct AntiLoopBatchState {
     filtered_actions: Vec<AgentAction>,
     vetoed_keys: Vec<String>,
+    satisfied_keys: Vec<String>,
     condition_satisfied_seen: bool,
     refused_cmds: Vec<String>,
 }
@@ -22,10 +23,28 @@ impl AntiLoopBatchState {
         Self {
             filtered_actions: Vec::with_capacity(capacity),
             vetoed_keys: Vec::new(),
+            satisfied_keys: Vec::new(),
             condition_satisfied_seen: false,
             refused_cmds: Vec::new(),
         }
     }
+}
+
+fn resolved_hint_already_pending(evidence: &str) -> bool {
+    let clean = crate::cortical::util::strip_read_bodies_for_markers(evidence);
+    for line in clean.lines().rev() {
+        let tag = line
+            .trim_start()
+            .strip_prefix('[')
+            .and_then(|r| r.split(']').next());
+        if tag == Some("ANTI_LOOP_RESOLVED_HINT") {
+            return true;
+        }
+        if tag.is_some_and(|m| m.ends_with("_OK")) {
+            return false;
+        }
+    }
+    false
 }
 
 impl CorticalLoop {
@@ -46,11 +65,18 @@ impl CorticalLoop {
                 return halt;
             }
             if state.condition_satisfied_seen && state.vetoed_keys.is_empty() {
-                self.log(
-                    "[ANTI-LOOP RESOLVED] All proposed actions already satisfy their required command condition; returning to Strategize for any remaining verification or remediation."
-                        .to_string(),
-                );
-                return AntiLoopOutcome::NeedsStrategize;
+                if !resolved_hint_already_pending(&session.local_evidence) {
+                    session.local_evidence.push_str(&format!(
+                        "\n[ANTI_LOOP_RESOLVED_HINT] Action(s) already satisfied their contract condition: {}; do NOT repeat them — proceed to any remaining unmet criterion or halt.\n",
+                        state.satisfied_keys.join(", ")
+                    ));
+                    self.log(
+                        "[ANTI-LOOP RESOLVED] All proposed actions already satisfy their required command condition; returning to Strategize for any remaining verification or remediation."
+                            .to_string(),
+                    );
+                    return AntiLoopOutcome::NeedsStrategize;
+                }
+                return self.handle_empty_filtered_batch(session, &state.satisfied_keys);
             }
             return self.handle_empty_filtered_batch(session, &state.vetoed_keys);
         }
@@ -147,6 +173,7 @@ impl CorticalLoop {
                         .to_string(),
                 );
                 state.condition_satisfied_seen = true;
+                state.satisfied_keys.push(action_key);
             }
             crate::anti_loop::FilterOutcome::AllowRetry => {
                 if attempt_count >= 3
@@ -317,6 +344,27 @@ impl CorticalLoop {
         if let Some(reread) = self.try_force_conformance_reread(session) {
             return reread;
         }
+
+        // Soft escape for the a4 class of failure:
+        // repeated DiffPatch rejects where the file already contains the
+        // desired end state. Do not kill the node; let the next strategize
+        // turn see the idempotent success (or force a halt evaluation).
+        let evidence = crate::cortical::util::strip_read_bodies_for_markers(&session.local_evidence);
+        if evidence.contains(crate::evidence_markers::tag::DIFF_PATCH_REJECTED)
+            && (evidence.contains(crate::evidence_markers::tag::CURRENT_FILE_STATE)
+                || evidence.contains(crate::evidence_markers::tag::DIFF_PATCH_OK))
+            && stuck_count >= 3
+        {
+            self.log(
+                "\x1b[1;33m>> [STUCK NODE] DiffPatch rejects appear satisfied by current file state;                  forcing strategize instead of failing node.\x1b[0m"
+                    .to_string(),
+            );
+            session.local_evidence.push_str(
+                "[STUCK_NODE_SOFT] DiffPatch already matches desired end state; continuing.\n",
+            );
+            return AntiLoopOutcome::NeedsStrategize;
+        }
+
         self.log(format!(
             "\x1b[1;31m>> [STUCK NODE] {} all-duplicate proposal batches with no new evidence. Failing node early.\x1b[0m",
             stuck_count
@@ -810,5 +858,13 @@ mod halt_retry_tests {
         let ev = format!("{REJ}[CMD_OK] Command: ls\n");
         assert!(is_retryable_rejected_halt(&halt(), 3, &ev));
         assert!(!is_retryable_rejected_halt(&halt(), 4, &ev));
+    }
+
+    #[test]
+    fn resolved_hint_pending_resets_after_new_ok_evidence() {
+        let pending = "[CMD_OK] ls\n[ANTI_LOOP_RESOLVED_HINT] Action(s) already satisfied\n";
+        assert!(super::resolved_hint_already_pending(pending));
+        let cleared = format!("{pending}[READ_OK] foo.rs\n");
+        assert!(!super::resolved_hint_already_pending(&cleared));
     }
 }

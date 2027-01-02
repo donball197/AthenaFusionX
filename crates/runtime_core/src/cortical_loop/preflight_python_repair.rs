@@ -49,7 +49,7 @@ pub(in crate::cortical_loop) fn should_use_pytest_last_failed(evidence: &str) ->
 pub(in crate::cortical_loop) async fn run_delegated_python_test_check_with_lf(
     path: &str,
     use_lf: bool,
-) -> Option<Result<(), String>> {
+) -> Option<Result<String, String>> {
     if !is_python_test_file(path) {
         return None;
     }
@@ -104,7 +104,15 @@ pub(in crate::cortical_loop) async fn run_delegated_python_test_check_with_lf(
         .output();
     let output = tokio::time::timeout(std::time::Duration::from_secs(90), fut).await.ok()?.ok()?;
     if output.status.success() {
-        return Some(Ok(()));
+        let mut combined = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !stderr.trim().is_empty() {
+            if !combined.is_empty() && !combined.ends_with('\n') {
+                combined.push('\n');
+            }
+            combined.push_str(&stderr);
+        }
+        return Some(Ok(combined));
     }
     let mut combined = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr);

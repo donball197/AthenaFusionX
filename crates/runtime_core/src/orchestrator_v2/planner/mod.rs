@@ -12,7 +12,8 @@ use crate::orchestrator_v2::task_graph::{TaskExecutionState, TaskGraph, TaskNode
 use anyhow::Result;
 use deliverables::{
     apply_command_deliverable_criterion, apply_directive_constraints_to_writers,
-    apply_write_deliverable_criterion, is_short_plain_directive,
+    apply_post_write_read_and_report_criterion, apply_write_deliverable_criterion,
+    is_short_plain_directive,
 };
 use reqwest::Client;
 use rewrites::{
@@ -46,14 +47,14 @@ CRITICAL RULE [SUCCESS CONTRACT]: EVERY real work node MUST contain a non-empty 
 - "READ_FUNCTION_OK:crates/runtime_core/src/router.rs:route"
 - "SEARCH_CODE_OK:crates/runtime_core/src:ModelConfig" for a self-audit, or "SEARCH_CODE_OK:<external-dir>:<term>" only when the DIRECTIVE explicitly names that external path (never invent "/abs/path" or "/apps/external_repo"). For audit-style searches where a no-match is a valid finding, use the SEARCH_CHECKED_OK: form of either criterion (see [AUDIT SEARCH USES CHECKED FORM])
 - "WRITE_OK:model_routing_analysis.md"
-- "CMD_OK" only when the node objective explicitly requires executing a command
+- "CMD_OK" (or "CMD_OK:<exact shell command>") only when the node objective explicitly requires executing a command. NEVER put English prose sentences inside CMD_OK: (e.g. NEVER write "CMD_OK:/tmp/bin exists and exits with status 0")
 - "PATCH_FUNCTION_OK:path/to/file.rs:function_name"
 - "DIFF_PATCH_OK:path/to/file.rs"
 - For non-code files (.toml, .json, .yaml, .yml, .md, .txt, .ini, .cfg) ALWAYS use "DIFF_PATCH_OK:<path>" for a targeted edit. NEVER use PATCH_FUNCTION_OK for a config key or document section: it applies only to a real function in a source file.
 - Use "WRITE_OK:<path>" when creating a new file; NEVER use "DIFF_PATCH_OK:", "REPLACE_LINES_OK:", or "PATCH_FUNCTION_OK:" for a file that does not yet exist unless an upstream dependency node creates it first.
 - "ANALYSIS_OK" ONLY when the directive supplies the code or data to analyze inline, names no file to read or search, and asks for a written answer (audit, review, explanation). The answer must be delivered via halt.
 Never use vague criteria such as "analysis complete", "understand the code", or "agent is satisfied".
-CRITICAL RULE [DELIVERABLE PRESERVATION]: If the directive asks to read or search something AND then report, identify, audit or explain, keep that as ONE node whose objective states the full reporting requirement and required output format verbatim, with criteria ["READ_OK:<path>", "ANALYSIS_OK"]. Never reduce such a node to only the read step.
+CRITICAL RULE [DELIVERABLE PRESERVATION]: If the directive asks to read or search something AND then report, identify, audit or explain, keep that as ONE node whose objective states the full reporting requirement and required output format verbatim, with criteria ["READ_OK:<path>", "ANALYSIS_OK"]. Never reduce such a node to only the read step. Similarly, if the directive asks to create/write/modify files AND then read them back and report or compare findings inline, preserve the full read-back and reporting requirements verbatim in the node objective (or a dependent verify/report node) with READ_OK:<path> for every written file plus ANALYSIS_OK when no separate report file is written.
 CRITICAL RULE [INLINE ANALYSIS]: When the directive contains the code to audit inline and does not name a file to read, use exactly ["ANALYSIS_OK"]. Never add READ_OK or SEARCH_CODE_OK for files the directive does not name.
 CRITICAL RULE [CRITERION-ACTION CONSISTENCY]: Every success criterion MUST correspond to an action the node actually requires. NEVER add "CMD_OK" unless the node objective explicitly requires executing a command. NEVER add "WRITE_OK", "PATCH_FUNCTION_OK", "DIFF_PATCH_OK", or another mutation criterion unless the node explicitly requires that mutation. NEVER add a criterion merely because it appears in these examples.
 CRITICAL RULE [READ-ONLY MISSIONS]: If the DIRECTIVE declares READ-ONLY, read only, audit only, or explicitly says not to modify source files, READ-ONLY intent is absolute. NEVER emit WRITE_OK, PATCH_FUNCTION_OK, DIFF_PATCH_OK, or any other mutation success criterion for that mission. This remains true even when the directive asks to synthesize, summarize, document, export, or report findings. The final audit/report must be delivered in the response rather than written to disk.
@@ -196,6 +197,7 @@ OUTPUT ONLY VALID JSON with this exact structure:
         apply_write_deliverable_criterion(&mut graph, directive);
         apply_command_deliverable_criterion(&mut graph, directive);
         apply_directive_constraints_to_writers(&mut graph, directive);
+        apply_post_write_read_and_report_criterion(&mut graph, directive);
         apply_audit_recon_floor(&mut graph, directive);
         apply_report_deliverable_criterion(&mut graph, directive);
         Self::infer_write_before_consume_deps(&mut graph);

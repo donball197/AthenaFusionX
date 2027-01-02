@@ -101,6 +101,50 @@ pub fn rewrites_patch_target(
     evidence.rfind(&written).is_some_and(|i| !evidence[i..].contains("WRITE_CONFORMANCE_FAILED"))
 }
 
+/// Fenced block listed for `path` under "Initial contents" in the objective.
+fn declared_initial(objective: &str, path: &str) -> Option<String> {
+    let label = format!("`{}`", path.rsplit('/').next()?);
+    let (_, after) = objective.split_once("Initial contents")?;
+    let mut lines = after.lines();
+    lines.find(|l| l.trim() == label)?;
+    let mut lines = lines.skip_while(|l| l.trim().is_empty());
+    if !lines.next()?.trim_start().starts_with("```") {
+        return None;
+    }
+    let mut body = Vec::new();
+    for line in lines {
+        if line.trim_start().starts_with("```") {
+            return Some(body.join("\n"));
+        }
+        body.push(line);
+    }
+    None
+}
+
+/// The required content, when the first write of a patch target differs from it.
+pub fn wrong_initial_content(
+    conditions: &[crate::completion_engine::CompletionCondition],
+    evidence: &str,
+    objective: &str,
+    path: &str,
+    content: &str,
+) -> Option<String> {
+    use crate::completion_engine::CompletionCondition as C;
+    let target = conditions.iter().find_map(|c| match c {
+        C::PatchPathAcquired { path: p, .. }
+            if crate::evidence_paths::paths_equivalent(p, path) =>
+        {
+            Some(p)
+        }
+        _ => None,
+    })?;
+    let written = format!("{} {target}", crate::evidence_markers::tag::WRITE_OK);
+    if evidence.contains(&written) {
+        return None;
+    }
+    declared_initial(objective, path).filter(|want| want.trim() != content.trim())
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -155,5 +199,26 @@ mod tests {
     fn healthy_write_still_reviewed() {
         let p = Proposal::Write { parses: true, changed: true };
         assert_eq!(compile_gate(false, p), Gate::AskCritic);
+    }
+}
+
+#[cfg(test)]
+mod initial_content_tests {
+    use super::wrong_initial_content;
+
+    #[test]
+    fn first_write_must_match_initial_block() {
+        let conds = [crate::completion_engine::CompletionCondition::PatchPathAcquired {
+            kind: "ANY_PATCH".to_string(),
+            path: "a/config.json".to_string(),
+            function_name: None,
+        }];
+        let obj = "Initial contents:\n\n`config.json`\n```json\n{\"retries\": 3}\n```\n";
+        let check = |ev: &str, body: &str| {
+            wrong_initial_content(&conds, ev, obj, "a/config.json", body)
+        };
+        assert!(check("", "{\"retries\": 5}").is_some());
+        assert!(check("", "{\"retries\": 3}\n").is_none());
+        assert!(check("[WRITE_OK] a/config.json\n", "{\"retries\": 5}").is_none());
     }
 }

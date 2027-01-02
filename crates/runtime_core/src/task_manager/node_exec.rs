@@ -311,23 +311,34 @@ pub(super) fn verify_node_outcome(
             execution_evidence,
             verification_criteria,
         );
-        // Bare CMD_OK proves only that SOME command succeeded. If the node
+        // Bare CMD_OK proves only that SOME command succeeded. If no explicit
+        // CMD_OK:<cmd> / COMMAND_OK:<cmd> criterion was present and the node
         // objective names a command, require evidence for that command.
         if matches!(result, crate::orchestrator_v2::verifier::VerificationResult::Success) {
-            if let Some(cmd) = crate::completion_engine::extract_required_command(&node.objective) {
-                let expected_fail = verification_criteria.iter().any(|c| c.contains("CMD_FAIL_OK"))
-                    && execution_evidence
-                        .lines()
-                        .any(|l| l.trim_end() == format!("[CMD_ERR] Command: {cmd}"));
-                if !expected_fail
-                    && !crate::orchestrator_v2::verifier::Verifier::command_ok_for(
-                        execution_evidence,
-                        &cmd,
-                    )
+            let has_explicit_cmd_criterion = verification_criteria
+                .iter()
+                .any(|c| c.starts_with("CMD_OK:") || c.starts_with("COMMAND_OK:"));
+            if !has_explicit_cmd_criterion {
+                if let Some(cmd) =
+                    crate::completion_engine::extract_required_command(&node.objective)
                 {
-                    result = crate::orchestrator_v2::verifier::VerificationResult::Failure(
-                        format!("Required command was never executed successfully: {}", cmd),
-                    );
+                    let expected_fail = verification_criteria
+                        .iter()
+                        .any(|c| c.contains("CMD_FAIL_OK"))
+                        && execution_evidence.lines().any(|l| {
+                            l.trim_end()
+                                == format!("{} Command: {cmd}", crate::evidence_markers::tag::CMD_ERR)
+                        });
+                    if !expected_fail
+                        && !crate::orchestrator_v2::verifier::Verifier::command_ok_for(
+                            execution_evidence,
+                            &cmd,
+                        )
+                    {
+                        result = crate::orchestrator_v2::verifier::VerificationResult::Failure(
+                            format!("Required command was never executed successfully: {}", cmd),
+                        );
+                    }
                 }
             }
         }
@@ -476,4 +487,83 @@ pub(super) async fn record_node_and_checkpoint(
         );
     }
     Ok(())
+}
+
+
+#[cfg(test)]
+mod verify_node_outcome_tests {
+    use super::verify_node_outcome;
+    use crate::orchestrator_v2::task_graph::{TaskExecutionState, TaskNode, TaskStatus};
+    use crate::orchestrator_v2::verifier::VerificationResult;
+
+    fn node_with_objective(objective: &str, criteria: Vec<String>) -> TaskNode {
+        TaskNode {
+            id: "task_1".to_string(),
+            objective: objective.to_string(),
+            required_agent: "CodeAnalyzer".to_string(),
+            deps: vec![],
+            status: TaskStatus::Running,
+            success_criteria: criteria,
+            execution_state: TaskExecutionState::default(),
+            output_evidence: None,
+            priority: 0,
+        }
+    }
+
+    #[test]
+    fn explicit_cmd_criterion_with_paraphrased_pytest_objective_succeeds() {
+        let criteria = vec![
+            "WRITE_OK:subpkg/tests/test_alpha.py".to_string(),
+            "CMD_OK:cd subpkg && source .venv/bin/activate && python -m pytest tests/test_alpha.py -v"
+                .to_string(),
+        ];
+        let node = node_with_objective(
+            "Write subpkg/tests/test_alpha.py. After writing the file, run pytest tests/test_alpha.py -v and report success.",
+            criteria.clone(),
+        );
+        let evidence = concat!(
+            "[WRITE_OK] subpkg/tests/test_alpha.py\n",
+            "[CMD_OK] Command: cd subpkg && source .venv/bin/activate && python -m pytest tests/test_alpha.py -v\n",
+            "Status: exit status: 0\n",
+            "12 passed in 0.42s\n",
+        );
+        assert_eq!(
+            verify_node_outcome("task_1", &node, true, evidence, &criteria),
+            VerificationResult::Success
+        );
+    }
+
+    #[test]
+    fn bare_cmd_ok_accepts_venv_python_m_pytest_for_pytest_objective() {
+        let criteria = vec!["CMD_OK".to_string()];
+        let node = node_with_objective(
+            "After writing the file, run pytest tests/test_alpha.py -v",
+            criteria.clone(),
+        );
+        let evidence = concat!(
+            "[CMD_OK] Command: cd subpkg && source .venv/bin/activate && python -m pytest tests/test_alpha.py -v\n",
+            "Status: exit status: 0\n",
+        );
+        assert_eq!(
+            verify_node_outcome("task_1", &node, true, evidence, &criteria),
+            VerificationResult::Success
+        );
+    }
+
+    #[test]
+    fn bare_cmd_ok_still_rejects_mismatched_target() {
+        let criteria = vec!["CMD_OK".to_string()];
+        let node = node_with_objective(
+            "After writing the file, run pytest tests/test_alpha.py -v",
+            criteria.clone(),
+        );
+        let evidence = concat!(
+            "[CMD_OK] Command: cd subpkg && python -m pytest tests/test_beta.py -v\n",
+            "Status: exit status: 0\n",
+        );
+        assert!(matches!(
+            verify_node_outcome("task_1", &node, true, evidence, &criteria),
+            VerificationResult::Failure(_)
+        ));
+    }
 }

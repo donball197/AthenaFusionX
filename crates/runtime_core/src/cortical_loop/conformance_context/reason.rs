@@ -117,6 +117,20 @@ pub(crate) fn non_python_deliverable_defects(content: &str) -> Vec<String> {
     defects
 }
 
+fn torch_in_play(failures: &[String], joined_failures: &str) -> bool {
+    let imports_torch = |s: &str| {
+        s.lines().map(str::trim_start).any(|l| {
+            l.starts_with("import torch") || l.starts_with("from torch")
+        })
+    };
+    joined_failures.contains("torch.")
+        || imports_torch(joined_failures)
+        || failures.iter().any(|fail| {
+            let p = fail.split(':').next().unwrap_or("").trim().trim_matches('`');
+            std::fs::read_to_string(p).is_ok_and(|s| imports_torch(&s))
+        })
+}
+
 pub(crate) fn build_write_conformance_repair_guidance(
     failures: &[String],
     joined_failures: &str,
@@ -127,7 +141,7 @@ pub(crate) fn build_write_conformance_repair_guidance(
             let p = fail.split(':').next().unwrap_or("").trim().trim_matches('`');
             crate::cortical::python_conformance::is_python_test_file(p)
         });
-    let ref_rule = if is_py_test {
+    let ref_rule = if is_py_test && torch_in_play(failures, joined_failures) {
         " CRITICAL: Reference implementations MUST use the module's actual weights (e.g. module.gate_proj.weight) not torch.randn(). Only torch.manual_seed and module instantiation is allowed for setup."
     } else {
         ""

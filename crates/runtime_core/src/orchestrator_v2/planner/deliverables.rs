@@ -124,6 +124,14 @@ pub(super) fn apply_write_deliverable_criterion(graph: &mut TaskGraph, directive
         return;
     }
     for target in targets {
+        let target = match qualify_in_dir(
+            &target,
+            graph.nodes.values().map(|n| n.objective.as_str()),
+        ) {
+            Ok(Some(qualified)) => qualified,
+            Ok(None) => target,
+            Err(()) => continue,
+        };
         let covered = graph.nodes.values().any(|n| {
             n.success_criteria.iter().any(|c| {
                 let t = c.trim();
@@ -188,6 +196,51 @@ pub(super) fn apply_write_deliverable_criterion(graph: &mut TaskGraph, directive
             }
         }
     }
+}
+
+/// `result.txt` becomes `dir/result.txt` only when objectives identify
+/// exactly one distinct valid directory.
+fn qualify_in_dir<'a>(
+    file: &str,
+    objectives: impl Iterator<Item = &'a str>,
+) -> Result<Option<String>, ()> {
+    if file.contains('/') {
+        return Ok(None);
+    }
+
+    let needle = format!("{file} in ");
+    let mut matched_dir: Option<String> = None;
+
+    for objective in objectives {
+        for (at, _) in objective.match_indices(&needle) {
+            if objective[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| !c.is_whitespace() && c != '`')
+            {
+                continue;
+            }
+
+            let dir = objective[at + needle.len()..]
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_start_matches(['`', '"', '\''])
+                .trim_end_matches(['`', '"', '\'', ',', ';', ':', '.', '/']);
+
+            if !dir.contains('/') || dir.starts_with('/') || dir.contains("..") {
+                continue;
+            }
+
+            match &matched_dir {
+                None => matched_dir = Some(dir.to_string()),
+                Some(existing) if existing == dir => {}
+                Some(_) => return Err(()),
+            }
+        }
+    }
+
+    Ok(matched_dir.map(|dir| format!("{dir}/{file}")))
 }
 
 /// True when the directive says a command is EXPECTED to fail. Such a command
@@ -297,6 +350,57 @@ pub(super) fn drop_planner_noop_echo_criteria(graph: &mut TaskGraph, directive: 
     }
 }
 
+fn is_prose_pseudo_command(cmd: &str, directive: &str) -> bool {
+    let t = cmd.trim().trim_matches('`');
+    if t.is_empty()
+        || directive.contains(t)
+        || t.contains("&&")
+        || t.contains("||")
+        || t.contains(';')
+        || t.contains('|')
+        || t.contains('>')
+        || t.contains('<')
+    {
+        return false;
+    }
+    let cl = format!(" {} ", t.to_ascii_lowercase());
+    [
+        " exists and ",
+        " exits with ",
+        " succeeds with ",
+        " compiles cleanly",
+        " compiles with ",
+        " is executable",
+        " is created",
+        " returns exit ",
+        " passes ",
+    ]
+    .iter()
+    .any(|p| cl.contains(p))
+}
+
+pub(super) fn drop_planner_prose_cmd_criteria(graph: &mut TaskGraph, directive: &str) {
+    for node in graph.nodes.values_mut() {
+        let kept: Vec<String> = node
+            .success_criteria
+            .iter()
+            .filter(|c| {
+                let t = c.trim();
+                let Some(cmd) =
+                    t.strip_prefix("CMD_OK:").or_else(|| t.strip_prefix("COMMAND_OK:"))
+                else {
+                    return true;
+                };
+                !is_prose_pseudo_command(cmd, directive)
+            })
+            .cloned()
+            .collect();
+        if !kept.is_empty() {
+            node.success_criteria = kept;
+        }
+    }
+}
+
 pub(super) fn apply_command_deliverable_criterion(graph: &mut TaskGraph, directive: &str) {
     if directive_expects_failure(directive) {
         for n in graph.nodes.values_mut() {
@@ -317,6 +421,7 @@ pub(super) fn apply_command_deliverable_criterion(graph: &mut TaskGraph, directi
         return;
     }
     drop_planner_noop_echo_criteria(graph, directive);
+    drop_planner_prose_cmd_criteria(graph, directive);
     if directive_is_read_only(directive) && directive_has_audit_intent(directive) {
         return;
     }
@@ -458,6 +563,118 @@ pub(super) fn apply_directive_constraints_to_writers(graph: &mut TaskGraph, dire
         {
             n.objective.push_str(&format!("\n\n{}:\n{}", marker, spec));
         }
+    }
+}
+
+pub(super) fn apply_post_write_read_and_report_criterion(graph: &mut TaskGraph, directive: &str) {
+    let dl = directive.to_ascii_lowercase();
+    let asks_post_write_read = [
+        "read both",
+        "read all",
+        "read them",
+        "read back",
+        "read each",
+        "then read",
+        "with read_file",
+        "after writing",
+        "after modification",
+    ]
+    .iter()
+    .any(|p| dl.contains(p));
+    if !asks_post_write_read {
+        return;
+    }
+
+    let mut write_targets: Vec<String> = Vec::new();
+    for node in graph.nodes.values() {
+        for c in &node.success_criteria {
+            let t = c.trim();
+            let path = t
+                .strip_prefix("WRITE_OK:")
+                .map(str::trim)
+                .or_else(|| patch_criterion_target_path(t));
+            if let Some(p) = path {
+                if !p.is_empty() && !write_targets.iter().any(|e| e == p) {
+                    write_targets.push(p.to_string());
+                }
+            }
+        }
+    }
+    if write_targets.is_empty() {
+        return;
+    }
+
+    let existing_reads: Vec<String> = graph
+        .nodes
+        .values()
+        .flat_map(|n| n.success_criteria.iter())
+        .filter_map(|c| {
+            let t = c.trim();
+            t.strip_prefix("READ_FULL_OK:")
+                .or_else(|| t.strip_prefix("READ_OK:"))
+                .map(|p| p.trim().to_string())
+        })
+        .collect();
+
+    let depended: std::collections::HashSet<String> =
+        graph.nodes.values().flat_map(|n| n.deps.iter().cloned()).collect();
+    let mut sinks: Vec<String> = graph
+        .nodes
+        .keys()
+        .filter(|id| !depended.contains(id.as_str()))
+        .cloned()
+        .collect();
+    sinks.sort_by_key(|id| {
+        let n = &graph.nodes[id];
+        let nl = n.objective.to_ascii_lowercase();
+        let mentions_verify =
+            nl.contains("read") || nl.contains("verify") || nl.contains("report") || nl.contains("compare");
+        (!mentions_verify, std::cmp::Reverse(n.success_criteria.len()), id.clone())
+    });
+    let Some(chosen_id) = sinks.into_iter().next() else {
+        return;
+    };
+
+    let has_report_write = write_targets
+        .iter()
+        .any(|p| crate::cortical::halt_claims::is_report_artifact(p));
+    let has_analysis_ok = graph
+        .nodes
+        .values()
+        .any(|n| n.success_criteria.iter().any(|c| c.trim() == "ANALYSIS_OK"));
+
+    let Some(node) = graph.nodes.get_mut(&chosen_id) else {
+        return;
+    };
+
+    for target in &write_targets {
+        let already_read = existing_reads
+            .iter()
+            .any(|r| crate::evidence_paths::paths_equivalent(r, target));
+        if !already_read {
+            let crit = format!("READ_OK:{target}");
+            if !node.success_criteria.contains(&crit) {
+                node.success_criteria.push(crit);
+            }
+        }
+    }
+
+    if !has_report_write
+        && !has_analysis_ok
+        && crate::completion_engine::requires_semantic_verification(directive)
+    {
+        node.success_criteria.push("ANALYSIS_OK".to_string());
+    }
+
+    let nl = node.objective.to_ascii_lowercase();
+    let missing_report_clause = (dl.contains("report") && !nl.contains("report"))
+        || (dl.contains("difference") && !nl.contains("difference"))
+        || (dl.contains("compare") && !nl.contains("compare"))
+        || (dl.contains("read both") && !nl.contains("read both"));
+    let marker = "DELIVERABLE SPECIFICATION FROM DIRECTIVE";
+    if missing_report_clause && !node.objective.contains(marker) {
+        let spec: String = directive.trim().chars().take(6000).collect();
+        node.objective.push_str(&format!("\n\n{}:\n{}", marker, spec));
     }
 }
 
@@ -706,6 +923,36 @@ mod write_deliverable_enforcement_tests {
         apply_write_deliverable_criterion(&mut graph, "Create tmp/stress/a1/add.rs");
         assert_eq!(graph.nodes["t1"].success_criteria.len(), 1);
     }
+
+    #[test]
+    fn ambiguous_bare_deliverable_is_not_assigned_by_basename() {
+        let mut nodes = HashMap::new();
+        nodes.insert(
+            "a8".to_string(),
+            mk_node(
+                "a8",
+                "Write result.txt in tmp/stress/a8",
+                vec!["READ_OK:tmp/stress/a8/result.txt"],
+            ),
+        );
+        nodes.insert(
+            "a9".to_string(),
+            mk_node(
+                "a9",
+                "Write result.txt in tmp/stress/a9",
+                vec!["READ_OK:tmp/stress/a9/result.txt"],
+            ),
+        );
+
+        let mut graph = TaskGraph { nodes };
+        let before_a8 = graph.nodes["a8"].success_criteria.clone();
+        let before_a9 = graph.nodes["a9"].success_criteria.clone();
+
+        apply_write_deliverable_criterion(&mut graph, "Write result.txt");
+
+        assert_eq!(graph.nodes["a8"].success_criteria, before_a8);
+        assert_eq!(graph.nodes["a9"].success_criteria, before_a9);
+    }
 }
 
 #[cfg(test)]
@@ -794,5 +1041,152 @@ mod planner_rustc_binding_tests {
         let mut graph = mk_node(&directive, vec![&crit]);
         apply_command_deliverable_criterion(&mut graph, &directive);
         assert_eq!(graph.nodes["task_1"].success_criteria, vec![crit]);
+    }
+}
+
+#[cfg(test)]
+mod qualify_in_dir_tests {
+    use super::qualify_in_dir;
+
+    #[test]
+    fn qualifies_only_an_explicit_in_dir_phrase() {
+        let q = |f, o: &'static str| qualify_in_dir(f, std::iter::once(o));
+        let o = "write the output to result.txt in tmp/stress/a8";
+        assert_eq!(q("result.txt", o), Ok(Some("tmp/stress/a8/result.txt".to_string())));
+        assert_eq!(q("sult.txt", o), Ok(None));
+        assert_eq!(q("notes.md", "Write notes.md in full"), Ok(None));
+        assert_eq!(q("dir/result.txt", o), Ok(None));
+    }
+
+    #[test]
+    fn repeated_reference_to_same_directory_is_unambiguous() {
+        let objectives = [
+            "write result.txt in tmp/stress/a8",
+            "verify result.txt in tmp/stress/a8",
+        ];
+        assert_eq!(
+            qualify_in_dir("result.txt", objectives.iter().copied()),
+            Ok(Some("tmp/stress/a8/result.txt".to_string()))
+        );
+    }
+
+    #[test]
+    fn conflicting_directories_are_rejected() {
+        let objectives = [
+            "write result.txt in tmp/stress/a8",
+            "write result.txt in tmp/stress/a9",
+        ];
+        assert_eq!(qualify_in_dir("result.txt", objectives.iter().copied()), Err(()));
+    }
+
+    #[test]
+    fn conflicting_directories_are_rejected_in_either_order() {
+        let objectives = [
+            "write result.txt in tmp/stress/a9",
+            "write result.txt in tmp/stress/a8",
+        ];
+        assert_eq!(qualify_in_dir("result.txt", objectives.iter().copied()), Err(()));
+    }
+}
+
+#[cfg(test)]
+mod post_write_read_report_tests {
+    use super::apply_post_write_read_and_report_criterion;
+    use crate::completion_engine::{CompletionCondition, SubgoalCompletionEngine};
+    use crate::orchestrator_v2::task_graph::{TaskExecutionState, TaskGraph, TaskNode, TaskStatus};
+    use std::collections::HashMap;
+
+    fn mk_node(objective: &str, criteria: Vec<&str>) -> TaskGraph {
+        let mut nodes = HashMap::new();
+        nodes.insert(
+            "task_1".to_string(),
+            TaskNode {
+                id: "task_1".to_string(),
+                deps: vec![],
+                required_agent: "CodeAnalyzer".to_string(),
+                status: TaskStatus::Pending,
+                objective: objective.to_string(),
+                success_criteria: criteria.into_iter().map(str::to_string).collect(),
+                execution_state: TaskExecutionState::default(),
+                output_evidence: None,
+                priority: 1,
+            },
+        );
+        TaskGraph { nodes }
+    }
+
+    #[test]
+    fn enforces_read_back_and_analysis_ok_when_planner_drops_compare_clause() {
+        let directive = concat!(
+            "Create tmp/stress/a5/greet.py and tmp/stress/a5/greet.ts. ",
+            "Both must define `greet(name)` returning exactly \"Hello, <name>!\". ",
+            "Then read both and report any difference in output for the name \"Ada\". ",
+            "Do not modify files after the check."
+        );
+        let mut graph = mk_node(
+            "Create tmp/stress/a5/greet.py and tmp/stress/a5/greet.ts. Both must define greet(name) returning exactly \"Hello, <name>!\".",
+            vec![
+                "WRITE_OK:tmp/stress/a5/greet.py",
+                "WRITE_OK:tmp/stress/a5/greet.ts",
+            ],
+        );
+
+        apply_post_write_read_and_report_criterion(&mut graph, directive);
+
+        let n = &graph.nodes["task_1"];
+        assert!(n.success_criteria.contains(&"READ_OK:tmp/stress/a5/greet.py".to_string()));
+        assert!(n.success_criteria.contains(&"READ_OK:tmp/stress/a5/greet.ts".to_string()));
+        assert!(n.success_criteria.contains(&"ANALYSIS_OK".to_string()));
+        assert!(n.objective.contains("report any difference in output for the name \"Ada\""));
+
+        let mission = format!(
+            "OBJECTIVE: {}\n\nMANDATORY NODE SUCCESS CRITERIA:\n{}",
+            n.objective,
+            n.success_criteria
+                .iter()
+                .map(|c| format!("- {c}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        let contract = SubgoalCompletionEngine::infer_contract("task_1", &mission);
+        assert!(contract.conditions.iter().any(|c| matches!(
+            c, CompletionCondition::ReadPathAcquired { path } if path == "tmp/stress/a5/greet.py"
+        )));
+        assert!(contract.conditions.iter().any(|c| matches!(
+            c, CompletionCondition::ReadPathAcquired { path } if path == "tmp/stress/a5/greet.ts"
+        )));
+        assert!(contract
+            .conditions
+            .iter()
+            .any(|c| matches!(c, CompletionCondition::HaltDelivered)));
+    }
+
+    #[test]
+    fn plain_write_directive_is_untouched() {
+        let mut graph = mk_node("Create tmp/stress/a1/add.rs", vec!["WRITE_OK:tmp/stress/a1/add.rs"]);
+        apply_post_write_read_and_report_criterion(&mut graph, "Create tmp/stress/a1/add.rs");
+        assert_eq!(
+            graph.nodes["task_1"].success_criteria,
+            vec!["WRITE_OK:tmp/stress/a1/add.rs"]
+        );
+    }
+
+    #[test]
+    fn drops_planner_prose_cmd_criteria_while_keeping_real_command() {
+        let mut graph = mk_node(
+            "Compile tmp/stress/a6/broken.rs",
+            vec![
+                "CMD_OK:rustc tmp/stress/a6/broken.rs -o /tmp/a6_fixed",
+                "CMD_OK:/tmp/a6_fixed exists and exits with status 0",
+            ],
+        );
+        super::drop_planner_prose_cmd_criteria(
+            &mut graph,
+            "Compile tmp/stress/a6/broken.rs with `rustc tmp/stress/a6/broken.rs -o /tmp/a6_fixed` until exit status 0.",
+        );
+        assert_eq!(
+            graph.nodes["task_1"].success_criteria,
+            vec!["CMD_OK:rustc tmp/stress/a6/broken.rs -o /tmp/a6_fixed"]
+        );
     }
 }

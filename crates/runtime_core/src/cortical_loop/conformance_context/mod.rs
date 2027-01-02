@@ -297,6 +297,11 @@ line4 = 4
         assert!(!rs_msg.contains("torch.randn"));
         let py_fail = vec!["`tests/test_u.py`: pytest check failed: err".to_string()];
         let py_msg = super::build_write_conformance_repair_guidance(&py_fail, &py_fail[0], true);
-        assert!(py_msg.contains("gate_proj"));
+        assert!(!py_msg.contains("gate_proj"));
+        let torch_fail =
+            vec!["`tests/test_u.py`: pytest check failed: torch.nn error".to_string()];
+        let torch_msg =
+            super::build_write_conformance_repair_guidance(&torch_fail, &torch_fail[0], true);
+        assert!(torch_msg.contains("gate_proj"));
     }
 }

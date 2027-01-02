@@ -232,7 +232,7 @@ pub fn command_condition_met(cmd: &str, evidence: &str) -> bool {
 
     let stripped = strip_safe_prefixes(cmd);
     let want = cmd_hash(stripped);
-    if hash_marker_present(&want, evidence) || cmd_ok_block_matches(&want, evidence) {
+    if hash_marker_present(&want, evidence) || cmd_ok_block_matches(&want, stripped, evidence) {
         return true;
     }
     // Segment fallback: a strategist may propose a compound command
@@ -244,7 +244,8 @@ pub fn command_condition_met(cmd: &str, evidence: &str) -> bool {
         return true;
     }
     if let Some(unwrapped) = strip_exit_report_wrapper(stripped) {
-        return command_segment_met(unwrapped, evidence);
+        return cmd_ok_block_matches(&cmd_hash(unwrapped), unwrapped, evidence)
+            || command_segment_met(unwrapped, evidence);
     }
     false
 }
@@ -341,7 +342,9 @@ fn command_segment_met(want_cmd: &str, evidence: &str) -> bool {
             if trimmed.starts_with("Status:") {
                 // Segment matching is authorized only by a clean exit.
                 if status_line_ok(trimmed)
-                    && buf.lines().any(|command_line| segment_match_line(command_line, &want))
+                    && buf
+                        .lines()
+                        .any(|command_line| segment_match_line(command_line, want_cmd, &want))
                 {
                     return true;
                 }
@@ -360,18 +363,300 @@ fn command_segment_met(want_cmd: &str, evidence: &str) -> bool {
     false
 }
 
-fn segment_match_line(line: &str, want_norm: &str) -> bool {
+fn segment_match_line(line: &str, want_raw: &str, want_norm: &str) -> bool {
+    let want_canon = canonical_pytest_str(want_raw);
     for seg in line.split(['&', ';', '|']) {
         let s = seg.trim();
         if s.is_empty() {
             continue;
         }
         let s = strip_safe_prefixes(s);
+        let pipe_s = strip_trailing_display_pipe(s);
         let norm = normalize_cmd(s);
-        let stripped = normalize_cmd(strip_trailing_display_pipe(s));
+        let stripped = normalize_cmd(pipe_s);
         if norm == want_norm || stripped == want_norm {
             return true;
         }
+        if let Some(ref wc) = want_canon {
+            if canonical_pytest_str(s).as_ref() == Some(wc)
+                || canonical_pytest_str(pipe_s).as_ref() == Some(wc)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn shell_tokens_with_offsets(s: &str) -> Vec<(usize, usize, String)> {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= b.len() {
+            break;
+        }
+        let start = i;
+        let mut unquoted = String::new();
+        let (mut sq, mut dq) = (false, false);
+        while i < b.len() {
+            let c = b[i];
+            if sq {
+                if c == b'\'' {
+                    sq = false;
+                } else {
+                    unquoted.push(c as char);
+                }
+                i += 1;
+            } else if dq {
+                if c == b'\\' && i + 1 < b.len() {
+                    unquoted.push(b[i + 1] as char);
+                    i += 2;
+                } else if c == b'"' {
+                    dq = false;
+                    i += 1;
+                } else {
+                    unquoted.push(c as char);
+                    i += 1;
+                }
+            } else if c.is_ascii_whitespace() {
+                break;
+            } else if c == b'\\' && i + 1 < b.len() {
+                unquoted.push(b[i + 1] as char);
+                i += 2;
+            } else if c == b'\'' {
+                sq = true;
+                i += 1;
+            } else if c == b'"' {
+                dq = true;
+                i += 1;
+            } else {
+                unquoted.push(c as char);
+                i += 1;
+            }
+        }
+        out.push((start, i, unquoted));
+    }
+    out
+}
+
+fn is_python_bin(name: &str) -> bool {
+    if name == "python" {
+        return true;
+    }
+    name.strip_prefix("python3").is_some_and(|rest| {
+        rest.is_empty()
+            || rest
+                .strip_prefix('.')
+                .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+fn is_pytest_bin(name: &str) -> bool {
+    matches!(name, "pytest" | "py.test" | "pytest-3")
+}
+
+/// Canonicalize equivalent single-command pytest invocations
+/// (`pytest ...`, `python -m pytest ...`, `.venv/bin/python -m pytest ...`,
+/// `uv run pytest ...`, `poetry run pytest ...`) to `pytest <args>`.
+fn canonical_pytest_str(s: &str) -> Option<String> {
+    let s = strip_safe_prefixes(s);
+    let toks = shell_tokens_with_offsets(s);
+    if toks.is_empty() {
+        return None;
+    }
+    let idx = if toks.len() >= 3
+        && matches!(toks[0].2.as_str(), "uv" | "poetry")
+        && toks[1].2 == "run"
+    {
+        2
+    } else {
+        0
+    };
+    let slice = &toks[idx..];
+    if slice.is_empty() {
+        return None;
+    }
+    let bin0 = slice[0].2.rsplit(['/', '\\']).next().unwrap_or(&slice[0].2);
+    let end_runner = if is_pytest_bin(bin0) {
+        slice[0].1
+    } else if slice.len() >= 3
+        && is_python_bin(bin0)
+        && slice[1].2 == "-m"
+        && matches!(slice[2].2.as_str(), "pytest" | "py.test")
+    {
+        slice[2].1
+    } else {
+        return None;
+    };
+    let args = normalize_cmd(&s[end_runner..]);
+    if args.is_empty() {
+        Some("pytest".to_string())
+    } else {
+        Some(format!("pytest {args}"))
+    }
+}
+
+fn is_activate_step(step: &str) -> bool {
+    let toks = shell_tokens_with_offsets(step);
+    matches!(toks.as_slice(), [(_, _, cmd), (_, _, path)]
+        if (cmd == "source" || cmd == ".")
+            && !path.contains("$(")
+            && !path.contains('`')
+            && (path.ends_with("/bin/activate")
+                || path.ends_with("\\bin\\activate")
+                || path.ends_with("/Scripts/activate")))
+}
+
+fn split_top_level_chains(s: &str) -> Vec<&str> {
+    let b = s.as_bytes();
+    let (mut out, mut start, mut i) = (Vec::new(), 0, 0);
+    let (mut sq, mut dq) = (false, false);
+    while i < b.len() {
+        let c = b[i];
+        if sq {
+            if c == b'\'' {
+                sq = false;
+            }
+            i += 1;
+        } else if dq {
+            if c == b'\\' && i + 1 < b.len() {
+                i += 2;
+            } else {
+                if c == b'"' {
+                    dq = false;
+                }
+                i += 1;
+            }
+        } else if c == b'\\' && i + 1 < b.len() {
+            i += 2;
+        } else if c == b'\'' {
+            sq = true;
+            i += 1;
+        } else if c == b'"' {
+            dq = true;
+            i += 1;
+        } else if c == b';' {
+            out.push(&s[start..i]);
+            i += 1;
+            start = i;
+        } else if c == b'&' && i + 1 < b.len() && b[i + 1] == b'&' {
+            out.push(&s[start..i]);
+            i += 2;
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    out.push(&s[start..]);
+    out
+}
+
+fn extract_relative_cd_target(step: &str) -> Option<String> {
+    let toks = shell_tokens_with_offsets(step);
+    if toks.len() != 2 || toks[0].2 != "cd" {
+        return None;
+    }
+    let dir = toks[1].2.trim_end_matches('/');
+    if dir.is_empty()
+        || dir == "."
+        || dir.starts_with('/')
+        || dir.starts_with('~')
+        || dir.contains("..")
+        || dir.contains('$')
+    {
+        return None;
+    }
+    Some(dir.to_string())
+}
+
+fn canonical_compound_steps(cmd: &str) -> (Option<String>, String) {
+    let mut subdir: Option<String> = None;
+    let mut kept = Vec::new();
+    for raw_step in split_top_level_chains(cmd) {
+        let mut step = strip_safe_prefixes(raw_step.trim());
+        while step.starts_with("export ") {
+            if let Some(rest) = strip_env_export_prefix(step) {
+                step = rest;
+            } else {
+                break;
+            }
+        }
+        let step = step.trim();
+        if step.is_empty() || is_activate_step(step) {
+            continue;
+        }
+        // Skip standalone `cd <cwd>` step inside chains too.
+        if let Ok(cwd) = std::env::current_dir() {
+            let toks = shell_tokens_with_offsets(step);
+            if toks.len() == 2 && toks[0].2 == "cd" {
+                if let Ok(canon) = std::fs::canonicalize(&toks[1].2) {
+                    if canon == cwd {
+                        continue;
+                    }
+                }
+            }
+        }
+        if kept.is_empty() && subdir.is_none() {
+            if let Some(rel) = extract_relative_cd_target(step) {
+                subdir = Some(rel);
+                kept.push(normalize_cmd(step));
+                continue;
+            }
+        }
+        let canon = canonical_pytest_str(step).unwrap_or_else(|| normalize_cmd(step));
+        kept.push(canon);
+    }
+    (subdir, kept.join(" && "))
+}
+
+fn rebase_cd_pytest(subdir: Option<&str>, compound: &str) -> Option<String> {
+    if let Some(sub) = subdir {
+        let (_, tail) = compound.split_once(" && ")?;
+        let rest = tail.strip_prefix("pytest")?;
+        if !rest.is_empty() && !rest.starts_with(' ') {
+            return None;
+        }
+        let mut out = vec!["pytest".to_string()];
+        let prefix = format!("{sub}/");
+        for tok in rest.split_whitespace() {
+            if !tok.starts_with('-')
+                && !tok.starts_with('/')
+                && (tok.contains('/') || tok.contains('.'))
+                && !tok.starts_with(&prefix)
+            {
+                out.push(format!("{prefix}{tok}"));
+            } else {
+                out.push(tok.to_string());
+            }
+        }
+        return Some(out.join(" "));
+    }
+    if compound == "pytest" || compound.starts_with("pytest ") {
+        return Some(compound.to_string());
+    }
+    None
+}
+
+fn canonical_command_matches(want: &str, cand: &str) -> bool {
+    let want_norm = normalize_cmd(want);
+    let cand_norm = normalize_cmd(cand);
+    if !want_norm.is_empty() && want_norm == cand_norm {
+        return true;
+    }
+    let (want_dir, want_comp) = canonical_compound_steps(want);
+    let (cand_dir, cand_comp) = canonical_compound_steps(cand);
+    if !want_comp.is_empty() && want_comp == cand_comp {
+        return true;
+    }
+    if let (Some(wr), Some(cr)) = (
+        rebase_cd_pytest(want_dir.as_deref(), &want_comp),
+        rebase_cd_pytest(cand_dir.as_deref(), &cand_comp),
+    ) {
+        return wr == cr;
     }
     false
 }
@@ -388,7 +673,7 @@ fn hash_marker_present(want: &str, evidence: &str) -> bool {
 /// Legacy path: `[CMD_OK] Command: <cmd...>` may span multiple lines (as with
 /// the multi-line `python3 -c` commands in the logs) and ends at a line
 /// beginning with `Status:`.
-fn cmd_ok_block_matches(want: &str, evidence: &str) -> bool {
+fn cmd_ok_block_matches(want: &str, want_cmd: &str, evidence: &str) -> bool {
     let mut capture: Option<String> = None;
     for line in evidence.lines() {
         let trimmed = line.trim_start();
@@ -406,7 +691,11 @@ fn cmd_ok_block_matches(want: &str, evidence: &str) -> bool {
                 if status_line_ok(trimmed) {
                     let no_cd = strip_safe_prefixes(buf);
                     let stripped = strip_trailing_display_pipe(no_cd);
-                    if cmd_hash(no_cd) == want || cmd_hash(stripped) == want {
+                    if cmd_hash(no_cd) == want
+                        || cmd_hash(stripped) == want
+                        || canonical_command_matches(want_cmd, no_cd)
+                        || canonical_command_matches(want_cmd, stripped)
+                    {
                         return true;
                     }
                 }
@@ -636,5 +925,42 @@ mod redirect_match_tests {
             "Status: exit status: 0\n",
         );
         assert!(command_condition_met(req, ev));
+    }
+}
+
+
+#[cfg(test)]
+mod pytest_equivalence_tests {
+    use super::command_condition_met;
+
+    #[test]
+    fn pytest_runner_variants_match_across_subproject_and_venv() {
+        let ev = concat!(
+            "[CMD_OK] Command: cd subpkg && source .venv/bin/activate && ",
+            "python -m pytest tests/test_alpha.py -v\n",
+            "Status: exit status: 0\n",
+        );
+        assert!(command_condition_met("pytest tests/test_alpha.py -v", ev));
+        assert!(command_condition_met("python3 -m pytest tests/test_alpha.py -v", ev));
+        assert!(command_condition_met(".venv/bin/pytest tests/test_alpha.py -v", ev));
+        assert!(command_condition_met("cd subpkg && python -m pytest tests/test_alpha.py -v", ev));
+        assert!(command_condition_met("pytest subpkg/tests/test_alpha.py -v", ev));
+        assert!(!command_condition_met("pytest tests/test_beta.py -v", ev));
+        assert!(!command_condition_met("pytest otherpkg/tests/test_alpha.py -v", ev));
+    }
+
+    #[test]
+    fn venv_rewritten_pytest_matches_cd_and_bare_pytest_contracts() {
+        let ev = concat!(
+            "[CMD_OK] Command: PYTHONPATH='/tmp/ws/subpkg' ",
+            "'/tmp/ws/subpkg/.venv/bin/python' -m pytest subpkg/tests/test_alpha.py -q\n",
+            "Status: exit status: 0\n",
+        );
+        assert!(command_condition_met("pytest subpkg/tests/test_alpha.py -q", ev));
+        assert!(command_condition_met(
+            "cd subpkg && source .venv/bin/activate && python -m pytest tests/test_alpha.py -q",
+            ev,
+        ));
+        assert!(!command_condition_met("pytest subpkg/tests/test_alpha.py -k subset -q", ev));
     }
 }

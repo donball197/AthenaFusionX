@@ -17,31 +17,132 @@ fn relativize_to_cwd(p: &str) -> String {
         .unwrap_or_else(|| p.to_string())
 }
 
-/// Innermost non-stdlib frame of the latest Python-style traceback:
-/// `File "<path>", line N, in <function>`. The function is optional
-/// (module-level frames and SyntaxErrors have none).
+fn is_workspace_diagnostic_path(path: &str) -> bool {
+    let p = path.trim();
+    if p.is_empty()
+        || p.starts_with('<')
+        || p.contains("site-packages")
+        || p.contains("dist-packages")
+        || p.contains("/.cargo/")
+        || p.starts_with("/rustc/")
+        || p.starts_with("/usr/lib")
+        || p.starts_with("/usr/local/lib")
+        || p.starts_with("target/")
+        || p.contains("/target/")
+    {
+        return false;
+    }
+    let lower = p.to_ascii_lowercase();
+    [
+        ".rs", ".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".c", ".cc", ".cpp", ".h", ".hpp",
+        ".toml", ".json", ".yaml", ".yml", ".svelte", ".vue",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext))
+}
+
+fn strip_trailing_line_col(loc: &str) -> Option<&str> {
+    let trimmed = loc.trim().trim_end_matches(':');
+    let (prefix, last) = trimmed.rsplit_once(':')?;
+    if !last.chars().all(|c| c.is_ascii_digit()) || last.is_empty() {
+        return None;
+    }
+    if let Some((path_part, mid)) = prefix.rsplit_once(':') {
+        if !mid.is_empty() && mid.chars().all(|c| c.is_ascii_digit()) {
+            return Some(path_part);
+        }
+    }
+    Some(prefix)
+}
+
+pub(crate) fn patch_phase_forced_for_path(evidence: &str, path: &str) -> bool {
+    crate::evidence_ledger::EvidenceLedger::from_evidence(evidence).events().iter().any(|ev| {
+        let crate::evidence_ledger::EvidenceEvent::Signal {
+            signal: crate::evidence_ledger::ControlSignal::PatchPhaseForced,
+            raw,
+        } = ev
+        else {
+            return false;
+        };
+        let token = raw.trim().split_whitespace().nth(1).unwrap_or("");
+        let Some((kind, target_rest)) = token.split_once(':') else {
+            return false;
+        };
+        let target_path = if kind == "patch_function" {
+            target_rest.rsplit_once(':').map(|(p, _)| p).unwrap_or(target_rest)
+        } else {
+            target_rest
+        };
+        !target_path.is_empty() && crate::evidence_paths::paths_equivalent(target_path, path)
+    })
+}
+
+fn is_conditional_remediation_mission(mission: &str) -> bool {
+    let node_scope = mission.split("ROOT DIRECTIVE CONTEXT:").next().unwrap_or(mission);
+    let lower = node_scope.to_ascii_lowercase();
+    let has_fix_verb = ["fix", "correct", "remediate", "repair", "resolve"]
+        .iter()
+        .any(|verb| {
+            lower
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .any(|w| w == *verb)
+        });
+    let has_failure_noun = [
+        "error",
+        "errors",
+        "failure",
+        "failures",
+        "issue",
+        "issues",
+        "bug",
+        "bugs",
+        "warning",
+        "warnings",
+    ]
+    .iter()
+    .any(|noun| {
+        lower
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|w| w == *noun)
+    });
+    has_fix_verb && has_failure_noun
+}
+
+/// Innermost non-stdlib frame of the latest Python traceback or Rust compiler/test diagnostic:
+/// - Python: `File "<path>", line N, in <function>`
+/// - Rust diagnostic: `--> <path>:<line>:<col>`
+/// - Rust panic: `panicked at <path>:<line>:<col>:`
 pub(crate) fn grounded_patch_target(evidence: &str) -> Option<(String, Option<String>)> {
     for line in evidence.lines().rev() {
-        let Some(rest) = line.trim_start().strip_prefix("File \"") else {
-            continue;
-        };
-        let Some((path, tail)) = rest.split_once('"') else {
-            continue;
-        };
-        if path.starts_with('<')
-            || path.contains("site-packages")
-            || path.contains("dist-packages")
-            || path.starts_with("/usr/lib")
-            || path.starts_with("/usr/local/lib")
-        {
-            continue;
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("File \"") {
+            let Some((path, tail)) = rest.split_once('"') else {
+                continue;
+            };
+            if !is_workspace_diagnostic_path(path) {
+                continue;
+            }
+            let function = tail
+                .rsplit_once(", in ")
+                .map(|(_, n)| n.trim())
+                .filter(|n| !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || c == '_'))
+                .map(|n| n.to_string());
+            return Some((relativize_to_cwd(path), function));
         }
-        let function = tail
-            .rsplit_once(", in ")
-            .map(|(_, n)| n.trim())
-            .filter(|n| !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || c == '_'))
-            .map(|n| n.to_string());
-        return Some((relativize_to_cwd(path), function));
+        if let Some(loc) = trimmed.strip_prefix("--> ") {
+            if let Some(path) = strip_trailing_line_col(loc) {
+                if is_workspace_diagnostic_path(path) {
+                    return Some((relativize_to_cwd(path), None));
+                }
+            }
+        }
+        if let Some((_, after)) = trimmed.split_once("panicked at ") {
+            if let Some(path) = strip_trailing_line_col(after) {
+                if is_workspace_diagnostic_path(path) {
+                    return Some((relativize_to_cwd(path), None));
+                }
+            }
+        }
     }
     None
 }
@@ -107,12 +208,14 @@ impl crate::cortical_loop::CorticalLoop {
         if m.contains("read-only") || m.contains("do not modify") || m.contains("don't modify") {
             return;
         }
-        if !session
+        let explicit_patch_contract = session
             .contract
             .conditions
             .iter()
-            .any(|c| matches!(c, CC::PatchMarkerAcquired | CC::PatchPathAcquired { .. }))
-        {
+            .any(|c| matches!(c, CC::PatchMarkerAcquired | CC::PatchPathAcquired { .. }));
+        let conditional_remediation =
+            !explicit_patch_contract && is_conditional_remediation_mission(mission);
+        if !explicit_patch_contract && !conditional_remediation {
             return;
         }
         let Some(command) = session.contract.conditions.iter().find_map(|c| match c {
@@ -151,7 +254,7 @@ impl crate::cortical_loop::CorticalLoop {
                             )
                         })
                         .count();
-                if forced >= 4 {
+                if forced >= 8 {
                     return;
                 }
                 let mut v: Vec<String> = Vec::new();
@@ -162,6 +265,7 @@ impl crate::cortical_loop::CorticalLoop {
                     v.push(format!("patch_function:{}:{}", path, f));
                 }
                 v.push(format!("replace_lines:{}", path));
+                v.push(format!("diff_patch:{}", path));
                 session.local_evidence.push_str(&format!(
                     "[PATCH_PHASE_FORCED] {} (target grounded in the latest traceback)\n",
                     v[0]
@@ -261,5 +365,43 @@ mod patch_command_phase_tests {
         // patch landed, the re-run failed again with a fresh traceback
         let refailed = format!("{}{}", patched, TRACE);
         assert!(matches!(patch_command_phase(&refailed, true), PatchCommandPhase::Patch { .. }));
+    }
+
+    #[test]
+    fn rust_compiler_and_panic_diagnostics_ground_workspace_target() {
+        let rustc_err = "[CMD_ERR] Command: cargo test\nSTDERR:\nerror[E0502]: cannot borrow\n   --> crates/runtime_core/src/planner/deliverables.rs:605:27\n";
+        assert_eq!(
+            grounded_patch_target(rustc_err),
+            Some(("crates/runtime_core/src/planner/deliverables.rs".to_string(), None))
+        );
+
+        let panic_err = "thread 'tests::boom' panicked at crates/runtime_core/src/foo.rs:42:9:\nassertion failed\n";
+        assert_eq!(
+            grounded_patch_target(panic_err),
+            Some(("crates/runtime_core/src/foo.rs".to_string(), None))
+        );
+
+        let stdlib_only = "   --> /rustc/abc/library/core/src/option.rs:10:1\n   --> /root/.cargo/registry/src/pkg/lib.rs:5:1\n";
+        assert_eq!(grounded_patch_target(stdlib_only), None);
+    }
+
+    #[test]
+    fn conditional_remediation_detects_fix_errors_without_leaking_root_context() {
+        assert!(super::is_conditional_remediation_mission(
+            "OBJECTIVE: Run cargo test -p nexus_runtime_core --lib and correct all errors found"
+        ));
+        assert!(!super::is_conditional_remediation_mission(
+            "OBJECTIVE: Run cargo test -p nexus_runtime_core --lib\nROOT DIRECTIVE CONTEXT:\nFix any errors."
+        ));
+    }
+
+    #[test]
+    fn patch_phase_forced_matches_target_path_only() {
+        let ev = "[PATCH_PHASE_FORCED] replace_lines:tmp/stress/a6/broken.rs (target grounded in the latest traceback)\n";
+        assert!(super::patch_phase_forced_for_path(ev, "./tmp/stress/a6/broken.rs"));
+        assert!(!super::patch_phase_forced_for_path(ev, "tmp/stress/a6/other.rs"));
+
+        let ev_fn = "[PATCH_PHASE_FORCED] patch_function:src/lib.rs:compute (target grounded)\n";
+        assert!(super::patch_phase_forced_for_path(ev_fn, "src/lib.rs"));
     }
 }

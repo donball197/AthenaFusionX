@@ -383,16 +383,18 @@ fn load_coder_grounding(path: &str) -> String {
 }
 
 fn python_test_rules_for_path(path: &str, mission_scope: &str) -> &'static str {
-    let direct_py_run = {
-        let ol = mission_scope.to_ascii_lowercase();
-        ol.contains("python3 ") && !ol.contains("pytest")
-    };
+    // Use the same detector as conformance / write gates so "plain assert"
+    // missions never fall through to pytest quality rules.
+    let direct_py_run =
+        crate::cortical::python_conformance::allows_plain_assert_python_script(mission_scope);
     if is_python_test_file(path) && direct_py_run {
         concat!(
             "PYTHON DIRECT-EXECUTION TEST RULES:\n",
-            "- This test file is executed directly with `python3 <file>` (not `pytest`).\n",
+            "- This test file is executed directly with `python3 <file>` (NOT pytest).\n",
+            "- Do NOT `import pytest` and do NOT define `def test_*` functions.\n",
             "- Import the module/symbol under test explicitly at the top of the file.\n",
-            "- Either place plain `assert` statements at top level OR call all `def test_*()` functions inside `if __name__ == \"__main__\":` (or at module bottom) so `python3` actually executes every assertion.\n\n"
+            "- Place only top-level plain `assert` statements (exactly as many as the mission requests).\n",
+            "- Do not wrap asserts in functions or classes; `python3 <file>` must run them immediately.\n\n"
         )
     } else if is_python_test_file(path) {
         concat!(
@@ -554,6 +556,19 @@ fn unwrap_tool_call(raw: &str) -> &str {
     body.rfind("</parameter>").map_or(body, |end| &body[..end])
 }
 
+/// True when the output is a script that writes the file, not the file body.
+fn is_self_write_wrapper(path: &str, content: &str) -> bool {
+    content.lines().any(|line| {
+        line.trim_start()
+            .strip_prefix("write_file(")
+            .is_some_and(|rest| {
+                rest.trim_start()
+                    .trim_start_matches(['"', '\'', '`'])
+                    .starts_with(path)
+            })
+    })
+}
+
 fn strip_coder_output_tails(raw: &str) -> String {
     let stripped = strip_code_fences(unwrap_tool_call(raw));
     let mut ls: Vec<&str> = stripped.lines().collect();
@@ -596,6 +611,11 @@ async fn validate_coder_candidate(
 ) -> CoderValidation {
     let mut defects = Vec::new();
     let mut ast_ok = true;
+    if is_self_write_wrapper(path, eval_code) {
+        defects.push(format!(
+            "output is a script that calls write_file; output only the contents of `{path}`"
+        ));
+    }
     let mut stub_ok = true;
     let mut ref_ok = true;
     let mut cascade_bumps = 0usize;
@@ -719,20 +739,32 @@ pub(in crate::cortical_loop) fn python_test_file_defects(mission_scope: &str, pa
     if !direct_py_run && !eval_code.contains("def test_") {
         defects.push("test file must define at least one `def test_*` fn".to_string());
     } else if direct_py_run {
-        let has_top_assert = eval_code.lines().any(|l| l.starts_with("assert "));
-        let has_test_def = eval_code.contains("def test_");
-        let invokes_tests = eval_code.contains("__main__")
-            || eval_code.lines().any(|l| {
-                !l.starts_with(' ')
-                    && !l.starts_with('\t')
-                    && l.trim_start().starts_with("test_")
-                    && l.contains('(')
-            });
-        if !has_top_assert && !(has_test_def && invokes_tests) {
+        let has_pytest_import = eval_code.lines().any(|l| {
+            let t = l.trim_start();
+            t.starts_with("import pytest") || t.starts_with("from pytest")
+        });
+        if has_pytest_import {
             defects.push(
-                "direct `python3` test script must execute assertions (use top-level `assert` statements or invoke every `def test_*` inside `if __name__ == \"__main__\":`)"
+                "plain-assert / direct `python3` test script must not import pytest; use top-level `assert` only"
                     .to_string(),
             );
+        }
+        let has_top_assert = eval_code.lines().any(|l| l.trim_start().starts_with("assert "));
+        let has_test_def = eval_code.contains("def test_");
+        // When the mission asks for plain asserts, prefer top-level asserts and
+        // reject pytest-style suites that never run under `python3`.
+        if !has_top_assert {
+            if has_test_def {
+                defects.push(
+                    "plain-assert mission: do not use `def test_*`; place top-level `assert` statements so `python3` executes them"
+                        .to_string(),
+                );
+            } else {
+                defects.push(
+                    "direct `python3` test script must execute assertions (use top-level `assert` statements)"
+                        .to_string(),
+                );
+            }
         }
     }
     let has_import = eval_code.lines().any(|l| {
@@ -1091,5 +1123,18 @@ mod deliverable_prompt_tests {
         let out = super::super::preflight::format_deliverable_evidence(&raw, 4_500);
         assert!(out.contains("fn small()"), "small block preserved");
         assert!(out.contains("fn tail_fn_marker()"), "tail of capped block preserved");
+    }
+}
+
+#[cfg(test)]
+mod self_write_wrapper_tests {
+    use super::is_self_write_wrapper;
+
+    #[test]
+    fn rejects_self_write_script() {
+        let p = "tmp/stress/a1/add.ts";
+        let bad = "import { write_file } from \"a1\";\n\nwrite_file(\"tmp/stress/a1/add.ts\", \"x\");";
+        assert!(is_self_write_wrapper(p, bad));
+        assert!(!is_self_write_wrapper(p, "export function add() {}\n"));
     }
 }

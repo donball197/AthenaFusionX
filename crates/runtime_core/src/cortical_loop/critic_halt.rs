@@ -217,6 +217,11 @@ mod terminator_tests {
 
 fn preceded_by_negation(prefix: &str) -> bool {
     let p = prefix.trim_end();
+    let ends_with_phrase = |haystack: &str, phrase: &str| {
+        haystack.strip_suffix(phrase).is_some_and(|before| {
+            before.chars().next_back().is_none_or(|c| !c.is_ascii_alphanumeric())
+        })
+    };
     if [
         "no",
         "zero",
@@ -224,6 +229,7 @@ fn preceded_by_negation(prefix: &str) -> bool {
         "without",
         "without any",
         "free of",
+        "free from",
         "neither",
         "nor",
         "never",
@@ -231,20 +237,56 @@ fn preceded_by_negation(prefix: &str) -> bool {
         "not any",
     ]
     .iter()
-    .any(|neg| {
-        p.strip_suffix(neg).is_some_and(|before| {
-            before.chars().next_back().is_none_or(|c| !c.is_ascii_alphanumeric())
-        })
-    }) {
+    .any(|neg| ends_with_phrase(p, neg))
+    {
         return true;
+    }
+    // Clause-local negated transitive participles/verbs directly before an unverified noun
+    // phrase (e.g. "without introducing unverified claims", "does not make unverified assertions").
+    let clause =
+        p.rsplit(['.', ';', ':', '!', '?', '\n', '(', '[', ',']).next().unwrap_or(p).trim_start();
+    let words: Vec<&str> = clause.split_whitespace().collect();
+    if let [.., w1, w2] = words.as_slice() {
+        if matches!(*w1, "without" | "avoid" | "avoids" | "avoiding" | "never")
+            && matches!(
+                *w2,
+                "introducing"
+                    | "making"
+                    | "adding"
+                    | "inventing"
+                    | "fabricating"
+                    | "stating"
+                    | "asserting"
+                    | "claiming"
+                    | "including"
+                    | "leaving"
+                    | "any"
+            )
+        {
+            return true;
+        }
+    }
+    if let [.., neg_aux, w2, w3] = words.as_slice() {
+        if matches!(*neg_aux, "does" | "do" | "did")
+            && *w2 == "not"
+            && matches!(
+                *w3,
+                "introduce" | "make" | "add" | "invent" | "fabricate" | "state" | "assert"
+                    | "claim" | "include" | "contain" | "have"
+            )
+        {
+            return true;
+        }
     }
     let has_conjunction = [" or", " nor"].iter().any(|c| p.ends_with(c));
     if !has_conjunction {
         return false;
     }
-    let clause =
+    let conj_clause =
         p.rsplit(['.', ';', ':', '!', '?', '\n', '(', '[']).next().unwrap_or(p).trim_start();
-    clause.split_whitespace().any(|w| matches!(w, "no" | "neither" | "without" | "zero"))
+    conj_clause
+        .split_whitespace()
+        .any(|w| matches!(w, "no" | "neither" | "without" | "zero"))
 }
 
 pub(crate) fn critic_prose_signals_unverified(critic_text: &str) -> bool {
@@ -299,5 +341,11 @@ mod halt_barrier_prose_tests {
             "No contradictory evidence or unverified claims are present."
         ));
         assert!(critic_prose_signals_unverified("No test was run and unverified claims remain."));
+        assert!(!critic_prose_signals_unverified(
+            "The halt text accurately summarizes the evidence without introducing unverified claims."
+        ));
+        assert!(!critic_prose_signals_unverified(
+            "The report does not introduce unverified claims."
+        ));
     }
 }

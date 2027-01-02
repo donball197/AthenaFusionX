@@ -86,8 +86,12 @@ pub(super) fn try_write_phase_ready(ctx: &PhaseContext<'_>, fs: &dyn FsProbe) ->
     if !ctx.write_phase_ready {
         return None;
     }
-    let target = &ctx.unwritten_targets[0];
+    let mut target = &ctx.unwritten_targets[0];
     let cleaned_ev = strip_read_bodies_for_markers(ctx.evidence);
+    let deliverables = ctx.contract.required_artifact_paths.iter().map(|a| &a.path);
+    if let Some(culprit) = traceback_culprit(deliverables, &cleaned_ev, target) {
+        target = culprit;
+    }
     let existing_on_disk = fs.is_file(target.as_str());
     let existing_multiline = existing_on_disk
         && !target.ends_with(".md")
@@ -413,4 +417,40 @@ pub(super) fn try_artifact_veto_rewrite(ctx: &PhaseContext<'_>) -> Option<PhaseD
         )],
         evidence_notes,
     })
+}
+
+/// A failing test whose traceback ends in another deliverable is repaired there.
+fn traceback_culprit<'a>(
+    mut deliverables: impl Iterator<Item = &'a String>,
+    evidence: &str,
+    target: &str,
+) -> Option<&'a String> {
+    if !crate::cortical::python_conformance::is_python_test_file(target) {
+        return None;
+    }
+    let failed_at = evidence.rfind(crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED)?;
+    let (frame, _) = crate::cortical::recovery::grounded_patch_target(&evidence[failed_at..])?;
+    deliverables.find(|p| {
+        p.as_str() != target && crate::evidence_paths::paths_equivalent(&frame, p.as_str())
+    })
+}
+
+#[cfg(test)]
+mod traceback_culprit_tests {
+    use super::traceback_culprit;
+
+    #[test]
+    fn follows_the_deepest_frame_to_the_sibling_module() {
+        let test = "tmp/stress/a3/test_slugify.py".to_string();
+        let module = "tmp/stress/a3/slugify.py".to_string();
+        let all = [module.clone(), test.clone()];
+        let head = format!(
+            "{}\n  File \"{}\", line 1, in <module>\n",
+            crate::evidence_markers::tag::WRITE_CONFORMANCE_FAILED,
+            test
+        );
+        let deep = format!("{head}  File \"{module}\", line 12, in <module>\n");
+        assert_eq!(traceback_culprit(all.iter(), &deep, &test), Some(&module));
+        assert_eq!(traceback_culprit(all.iter(), &head, &test), None);
+    }
 }

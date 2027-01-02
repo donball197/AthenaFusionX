@@ -116,6 +116,7 @@ pub fn has_pending_verify_read(evidence: &str) -> bool {
 pub struct TerminalGate {
     pub archetype: MissionArchetype,
     pub contract_satisfied: bool,
+    pub pre_halt_contract_satisfied: bool,
     pub compile_remediation_resolved: bool,
     pub is_command_only: bool,
     pub requires_semantic_verification: bool,
@@ -127,12 +128,28 @@ impl TerminalGate {
     pub fn evaluate(session: &EpistemicSession, belief: f32) -> Self {
         use crate::completion_engine as ce;
         let archetype = classify_archetype(&session.contract);
+        let post_mut_ok =
+            post_mutation_contracts_satisfied(&session.contract, &session.local_evidence);
         let contract_satisfied =
             ce::SubgoalCompletionEngine::evaluate(
                 &session.contract,
                 &session.local_evidence,
                 belief,
-            ) && post_mutation_contracts_satisfied(&session.contract, &session.local_evidence);
+            ) && post_mut_ok;
+        let pre_halt_conditions: Vec<ce::CompletionCondition> = session
+            .contract
+            .conditions
+            .iter()
+            .filter(|c| !matches!(c, ce::CompletionCondition::HaltDelivered))
+            .cloned()
+            .collect();
+        let pre_halt_contract_satisfied = !pre_halt_conditions.is_empty()
+            && crate::outcome_verifier::OutcomeVerifier::mission_completion_authorized(
+                &session.local_evidence,
+                belief,
+                &pre_halt_conditions,
+            )
+            && post_mut_ok;
         let compile_remediation_resolved = !session.compile_remediation.is_active();
         let is_command_only = session.contract.conditions.len() == 1
             && matches!(
@@ -174,6 +191,7 @@ impl TerminalGate {
         Self {
             archetype,
             contract_satisfied,
+            pre_halt_contract_satisfied,
             compile_remediation_resolved,
             is_command_only,
             requires_semantic_verification,
@@ -202,7 +220,7 @@ impl TerminalGate {
     pub fn should_bypass_halt_critic(&self, session: &EpistemicSession) -> Option<&'static str> {
         if !session.contract.read_only
             && !self.requires_semantic_verification
-            && self.contract_satisfied
+            && (self.contract_satisfied || self.pre_halt_contract_satisfied)
             && crate::outcome_verifier::conformance_passed_and_current(&session.local_evidence)
         {
             return Some(concat!(
@@ -461,5 +479,45 @@ mod tests {
         assert!(!TerminalGate::evaluate(&s, 1.0).is_autonomous_completion_satisfied());
         s.local_evidence.push_str("[READ_OK] result.txt\n3\n");
         assert!(TerminalGate::evaluate(&s, 1.0).is_autonomous_completion_satisfied());
+    }
+
+    #[test]
+    fn code_and_tests_with_halt_delivered_bypasses_critic_before_halt() {
+        let mut s = EpistemicSession::new("Write checks/sample_suite.py and run pytest");
+        s.contract.read_only = false;
+        s.contract.is_mutation_task = true;
+        s.contract.required_artifact_paths = vec![ArtifactSpec {
+            path: "checks/sample_suite.py".into(),
+            reason: "unit test".into(),
+        }];
+        s.contract.conditions = vec![
+            CompletionCondition::WritePathAcquired { path: "checks/sample_suite.py".into() },
+            CompletionCondition::CommandExecutionVerified {
+                command: "python -m pytest checks/sample_suite.py -v".into(),
+            },
+            CompletionCondition::HaltDelivered,
+        ];
+        s.local_evidence.push_str(concat!(
+            "[WRITE_OK] checks/sample_suite.py\n",
+            "[CMD_OK] Command: python -m pytest checks/sample_suite.py -v\nStatus: exit status: 0\n",
+            "[CONFORMANCE_PASSED] pytest ok\n",
+        ));
+        let g = TerminalGate::evaluate(&s, 1.0);
+        assert!(!g.contract_satisfied);
+        assert!(g.pre_halt_contract_satisfied);
+        assert!(g.should_bypass_halt_critic(&s).is_some());
+    }
+
+    #[test]
+    fn halt_delivered_only_probe_does_not_bypass_as_pre_halt() {
+        let mut s = EpistemicSession::new("Check status");
+        s.contract.read_only = false;
+        s.contract.is_mutation_task = true;
+        s.contract.conditions = vec![CompletionCondition::HaltDelivered];
+        s.local_evidence.push_str("[CONFORMANCE_PASSED] ok\n");
+        let g = TerminalGate::evaluate(&s, 1.0);
+        assert!(!g.contract_satisfied);
+        assert!(!g.pre_halt_contract_satisfied);
+        assert!(g.should_bypass_halt_critic(&s).is_none());
     }
 }

@@ -8,7 +8,7 @@ use crate::cognition::epistemic_session::EpistemicSession;
 use crate::cortical_loop::CorticalLoop;
 
 mod patch_phase;
-pub(crate) use patch_phase::grounded_patch_target;
+pub(crate) use patch_phase::{grounded_patch_target, patch_phase_forced_for_path};
 mod substitute;
 pub(crate) use substitute::{substitute_bound_command, substitute_forced_read};
 mod contract_first;

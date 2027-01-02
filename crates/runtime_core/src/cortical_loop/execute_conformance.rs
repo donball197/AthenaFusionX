@@ -26,14 +26,20 @@ impl CorticalLoop {
                 || latest_evidence.contains(crate::evidence_markers::tag::REPLACE_LINES_OK))
         {
             let objective = session.contract.objective.clone();
-            let failures =
+            let (failures, passed_pytests) =
                 self.collect_conformance_failures(session, &objective, mutation_paths).await;
             if !failures.is_empty() {
                 return Some(
                     self.record_conformance_failures(session, &failures, latest_evidence).await,
                 );
             }
-            self.record_conformance_passed(session, mutation_paths, latest_evidence).await;
+            self.record_conformance_passed(
+                session,
+                mutation_paths,
+                latest_evidence,
+                &passed_pytests,
+            )
+            .await;
         }
         None
     }
@@ -43,8 +49,9 @@ impl CorticalLoop {
         session: &mut EpistemicSession,
         objective: &str,
         mutation_paths: &[String],
-    ) -> Vec<String> {
+    ) -> (Vec<String>, Vec<(String, String)>) {
         let mut failures: Vec<String> = Vec::new();
+        let mut passed_pytests: Vec<(String, String)> = Vec::new();
         collect_literal_content_failures(session, objective, mutation_paths, &mut failures).await;
 
         for p in mutation_paths.iter().filter(|p| {
@@ -84,7 +91,15 @@ impl CorticalLoop {
                     && !objective.to_ascii_lowercase().contains("failing test")
                     && !objective.to_ascii_lowercase().contains("xfail")
                 {
-                    run_python_test_checks(session, objective, p, &content, &mut defects).await;
+                    run_python_test_checks(
+                        session,
+                        objective,
+                        p,
+                        &content,
+                        &mut defects,
+                        &mut passed_pytests,
+                    )
+                    .await;
                 }
                 if defects.is_empty() {
                     run_opt_in_ref_coverage_gate(p, &mut defects).await;
@@ -98,7 +113,7 @@ impl CorticalLoop {
         }
 
         collect_report_artifact_failures(session, mutation_paths, &mut failures).await;
-        failures
+        (failures, passed_pytests)
     }
 
     async fn record_conformance_failures(
@@ -190,6 +205,7 @@ impl CorticalLoop {
         session: &mut EpistemicSession,
         mutation_paths: &[String],
         latest_evidence: &str,
+        passed_pytests: &[(String, String)],
     ) {
         // All candidate Python paths passed conformance. Remove stale
         // failure records/slices and record a positive [CONFORMANCE_PASSED]
@@ -202,6 +218,7 @@ impl CorticalLoop {
         };
         if mutation_paths.iter().any(|p| checked(p)) {
             session.local_evidence = strip_stale_conformance_artifacts(&session.local_evidence);
+            credit_delegated_pytest_commands(session, passed_pytests, |msg| self.log(msg));
             let py_paths: Vec<&str> =
                 mutation_paths.iter().filter(|p| checked(p)).map(|s| s.as_str()).collect();
             let next_cmd = session.contract.conditions.iter().find_map(|c| match c {
@@ -292,6 +309,7 @@ async fn run_python_test_checks(
     path: &str,
     content: &str,
     defects: &mut Vec<String>,
+    passed_pytests: &mut Vec<(String, String)>,
 ) {
     let delegated_res =
         if crate::cortical::python_conformance::allows_plain_assert_python_script(objective)
@@ -310,7 +328,10 @@ async fn run_python_test_checks(
             "pytest check failed: {}",
             crate::cortical_loop::strategize::condense_pytest_output(&raw, 16000)
         )),
-        Some(Ok(())) => session.local_evidence.push_str(&format!("\n[PYTEST_PASSED] {}\n", path)),
+        Some(Ok(stdout)) => {
+            session.local_evidence.push_str(&format!("\n[PYTEST_PASSED] {}\n", path));
+            passed_pytests.push((path.to_string(), stdout));
+        }
         None => match crate::cortical_loop::preflight::run_direct_python_test_check(path, content)
             .await
         {
@@ -949,5 +970,266 @@ mod stale_strip_tests {
         );
         let out = strip_stale_conformance_artifacts(ev);
         assert_eq!(out, "[WRITE_OK] a.py\n[READ_OK] a.py\n");
+    }
+}
+
+fn credit_delegated_pytest_commands(
+    session: &mut EpistemicSession,
+    passed_pytests: &[(String, String)],
+    mut log_fn: impl FnMut(String),
+) {
+    use crate::completion_engine::CompletionCondition as CC;
+    if passed_pytests.is_empty() {
+        return;
+    }
+    let matching_cmds: Vec<(String, String, String)> = session
+        .contract
+        .conditions
+        .iter()
+        .filter_map(|cond| {
+            let CC::CommandExecutionVerified { command } = cond else {
+                return None;
+            };
+            if crate::cortical::contract_advance::condition_is_met(cond, &session.local_evidence) {
+                return None;
+            }
+            passed_pytests
+                .iter()
+                .find(|(py_path, _)| delegated_pytest_satisfies_command(py_path, command))
+                .map(|(py_path, stdout)| (command.clone(), py_path.clone(), stdout.clone()))
+        })
+        .collect();
+    for (command, py_path, pytest_out) in matching_cmds {
+        let cmd_trim = command.trim();
+        let cmd_display = crate::evidence_markers::defang_markers(cmd_trim);
+        let hash_line = crate::cmd_match::cmd_hash_marker(
+            crate::cmd_match::strip_workspace_cd_prefix(cmd_trim),
+        );
+        let mut block = format!(
+            "\n{} Command: {}\nStatus: exit status: 0\n{}\n",
+            crate::evidence_markers::tag::CMD_OK,
+            cmd_display,
+            hash_line
+        );
+        let condensed = crate::cortical_loop::strategize::condense_pytest_output(&pytest_out, 4000);
+        if !condensed.trim().is_empty() {
+            block.push_str("STDOUT:\n");
+            block.push_str(&crate::evidence_markers::defang_markers(condensed.trim()));
+            block.push('\n');
+        }
+        session.local_evidence.push_str(&block);
+        log_fn(format!(
+            "\x1b[1;36m>> [CONFORMANCE PYTEST SATISFIED]\x1b[0m Credited clean `{}` conformance run for `{}`.",
+            py_path, cmd_trim
+        ));
+    }
+}
+
+fn is_safe_pytest_flag(flag: &str) -> bool {
+    matches!(
+        flag,
+        "-q" | "--quiet"
+            | "-v"
+            | "--verbose"
+            | "-vv"
+            | "-vvv"
+            | "-s"
+            | "-ra"
+            | "-rf"
+            | "-rx"
+            | "-rp"
+            | "-rP"
+            | "-rA"
+            | "--no-header"
+            | "--no-summary"
+    ) || flag.starts_with("--tb=")
+        || flag.starts_with("--capture=")
+        || flag.starts_with("--color=")
+        || flag.starts_with("--durations=")
+}
+
+fn is_safe_pytest_flag_with_arg(flag: &str) -> bool {
+    matches!(flag, "--tb" | "--capture" | "--color" | "-W")
+}
+
+fn is_benign_venv_activate(seg: &str) -> bool {
+    let mut parts = seg.split_whitespace();
+    let Some(cmd) = parts.next() else {
+        return false;
+    };
+    let Some(arg) = parts.next() else {
+        return false;
+    };
+    if parts.next().is_some() || !matches!(cmd, "source" | ".") {
+        return false;
+    }
+    let clean = arg.trim_matches(|c| c == '"' || c == '\'');
+    clean.ends_with("/bin/activate") && !clean.contains('$') && !clean.contains('`')
+}
+
+fn delegated_pytest_satisfies_command(py_path: &str, command: &str) -> bool {
+    let trimmed = command.trim();
+    if trimmed.is_empty()
+        || trimmed.contains("$(")
+        || trimmed.contains('`')
+        || trimmed.contains('\n')
+        || trimmed.contains('|')
+        || trimmed.contains('>')
+        || trimmed.contains('<')
+        || trimmed.contains("||")
+    {
+        return false;
+    }
+    let raw_segs: Vec<&str> = trimmed
+        .split("&&")
+        .flat_map(|s| s.split(';'))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if raw_segs.is_empty() {
+        return false;
+    }
+    let mut cur_dir: Option<std::path::PathBuf> = None;
+    for seg in &raw_segs[..raw_segs.len() - 1] {
+        if let Some(rest) = seg.strip_prefix("cd ") {
+            let dir = rest.trim().trim_matches(|c| c == '"' || c == '\'');
+            if dir.is_empty() || dir.contains('$') || dir.contains('`') {
+                return false;
+            }
+            let p = std::path::Path::new(dir);
+            cur_dir = Some(if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                match cur_dir {
+                    Some(base) => base.join(p),
+                    None => p.to_path_buf(),
+                }
+            });
+        } else if is_benign_venv_activate(seg) {
+            continue;
+        } else if let Some(rest) = seg.strip_prefix("export ") {
+            let rest = rest.trim();
+            if !rest.contains('=') || rest.contains(' ') {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+    let last_seg = raw_segs[raw_segs.len() - 1];
+    let mut toks: Vec<&str> = last_seg
+        .split_whitespace()
+        .map(|t| t.trim_matches(|c| c == '"' || c == '\''))
+        .filter(|t| !t.is_empty())
+        .collect();
+    while let Some(first) = toks.first().copied() {
+        if let Some((k, _)) = first.split_once('=') {
+            if !k.is_empty()
+                && k.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            {
+                toks.remove(0);
+                continue;
+            }
+        }
+        break;
+    }
+    if matches!(toks.first().copied(), Some("uv" | "poetry"))
+        && toks.get(1).copied() == Some("run")
+    {
+        toks.drain(..2);
+    }
+    let Some(head) = toks.first().copied() else {
+        return false;
+    };
+    let head_name = std::path::Path::new(head)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    let rest_args: &[&str] = if matches!(head_name, "pytest" | "py.test") {
+        &toks[1..]
+    } else if head_name.starts_with("python")
+        && toks.get(1).copied() == Some("-m")
+        && toks.get(2).copied() == Some("pytest")
+    {
+        &toks[3..]
+    } else {
+        return false;
+    };
+
+    let mut targets: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < rest_args.len() {
+        let arg = rest_args[i];
+        if is_safe_pytest_flag(arg) {
+            i += 1;
+        } else if is_safe_pytest_flag_with_arg(arg) {
+            if i + 1 >= rest_args.len() {
+                return false;
+            }
+            i += 2;
+        } else if arg.starts_with('-') {
+            return false;
+        } else {
+            targets.push(arg);
+            i += 1;
+        }
+    }
+    if targets.len() != 1 {
+        return false;
+    }
+    let target = targets[0];
+    let resolved = if std::path::Path::new(target).is_absolute() {
+        target.to_string()
+    } else if let Some(dir) = &cur_dir {
+        dir.join(target).to_string_lossy().into_owned()
+    } else {
+        target.to_string()
+    };
+    crate::cortical::contract_advance::same_workspace_path(&resolved, py_path)
+        || crate::evidence_paths::paths_equivalent(&resolved, py_path)
+}
+
+#[cfg(test)]
+mod delegated_pytest_match_tests {
+    use super::delegated_pytest_satisfies_command;
+
+    #[test]
+    fn matches_single_file_pytest_with_cd_venv_and_verbosity() {
+        assert!(delegated_pytest_satisfies_command(
+            "subpkg/tests/test_alpha.py",
+            "cd subpkg && source .venv/bin/activate && python -m pytest tests/test_alpha.py -v",
+        ));
+        assert!(delegated_pytest_satisfies_command(
+            "subpkg/tests/test_alpha.py",
+            "cd subpkg && .venv/bin/pytest tests/test_alpha.py -q",
+        ));
+        assert!(delegated_pytest_satisfies_command(
+            "subpkg/tests/test_alpha.py",
+            "cd subpkg && uv run pytest tests/test_alpha.py --tb=short",
+        ));
+        assert!(delegated_pytest_satisfies_command(
+            "tests/test_foo.py",
+            "pytest tests/test_foo.py --tb=short -q",
+        ));
+    }
+
+    #[test]
+    fn rejects_filtered_directory_chained_or_mismatched_commands() {
+        assert!(!delegated_pytest_satisfies_command(
+            "subpkg/tests/test_alpha.py",
+            "cd subpkg && python -m pytest tests/test_alpha.py -k foo",
+        ));
+        assert!(!delegated_pytest_satisfies_command(
+            "subpkg/tests/test_alpha.py",
+            "cd subpkg && python -m pytest tests/",
+        ));
+        assert!(!delegated_pytest_satisfies_command(
+            "subpkg/tests/test_alpha.py",
+            "cd subpkg && python -m pytest tests/test_alpha.py && echo done",
+        ));
+        assert!(!delegated_pytest_satisfies_command(
+            "subpkg/tests/test_alpha.py",
+            "cd subpkg && python -m pytest tests/test_beta.py -q",
+        ));
     }
 }

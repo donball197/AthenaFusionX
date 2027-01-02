@@ -49,6 +49,21 @@ impl RoboticExecutor {
     ) -> Result<String> {
         let safe_path = sanitize(&path)?;
         let original = tokio::fs::read_to_string(&safe_path).await?;
+
+        // Already-satisfied DiffPatch → success (prevents the a4 reject/stuck loop).
+        // If the file already contains the desired end state, treat it as
+        // DIFF_PATCH_OK so the contract can advance instead of rejecting.
+        if let Ok(Some(noop_msg)) = self
+            .verify_diff_patch_noop(&path, &search, &replace)
+            .await
+        {
+            return Ok(noop_msg.replacen(
+                "[PATCH_IDEMPOTENT_OK]",
+                "[DIFF_PATCH_OK]",
+                1,
+            ));
+        }
+
         let stripped_search = crate::diff::strip_view_prefixes(&search);
         let stripped_replace = crate::diff::strip_view_prefixes(&replace);
         let applied = crate::diff::DiffEngine::apply(&original, &search, &replace).or_else(|e| {

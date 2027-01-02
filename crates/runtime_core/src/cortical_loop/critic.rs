@@ -474,6 +474,21 @@ impl CorticalLoop {
             }
         }
         if let [AgentAction::WriteFile { path, content, .. }] = actions {
+            if let Some(want) = crate::cortical::compile_gate::wrong_initial_content(
+                &session.contract.conditions,
+                &session.local_evidence,
+                &session.contract.objective,
+                path,
+                content,
+            ) {
+                self.log(format!(">> [COMPILE GATE] Rejected: wrong initial content for {path}"));
+                session.local_evidence.push_str(&format!(
+                    "[CRITIC_VETO] first write of {path} must be exactly the initial content, before any edit:\n{want}\n"
+                ));
+                return GateDecision::Return(CortexState::Strategize);
+            }
+        }
+        if let [AgentAction::WriteFile { path, content, .. }] = actions {
             if let Some(err) = crate::cortical::compile_gate::data_parse_error(path, content) {
                 self.log(format!(">> [COMPILE GATE] Rejected: {path} does not parse"));
                 session

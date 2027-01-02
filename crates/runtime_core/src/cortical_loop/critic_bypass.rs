@@ -105,7 +105,13 @@ pub(super) fn deterministic_bypass(
             | AgentAction::PatchFunction { _thought_process: None, path, .. }
             | AgentAction::DiffPatch { _thought_process: None, path, .. } => {
                 !crate::cortical::halt_claims::is_report_artifact(path)
-                    && post_failure_code_repair_pending(&session.local_evidence, path)
+                    && (post_failure_code_repair_pending(&session.local_evidence, path)
+                        || (!retry_after_reject
+                            && crate::cortical::recovery::patch_phase_forced_for_path(
+                                &session.local_evidence,
+                                path,
+                            )
+                            && read_is_fresh(&session.local_evidence, path)))
             }
             _ => false,
         });

@@ -1,6 +1,6 @@
 {
-  "started_at": "2026-12-26T23:22:37.525593+00:00",
-  "finished_at": "2026-12-26T23:32:42.654926+00:00",
+  "started_at": "2027-01-02T16:17:23.403966+00:00",
+  "finished_at": "2027-01-02T16:26:41.905072+00:00",
   "reasoning_mode": "default",
   "max_latency_ms": null,
   "challenges": [
@@ -21,28 +21,22 @@
   ],
   "pareto_frontier": [
     {
-      "model": "gemini-3.1-flash-lite",
+      "model": "gemini-flash-lite-latest",
       "reasoning_level": "default",
       "avg_score": 1.0,
-      "avg_latency_ms": 2342
+      "avg_latency_ms": 3745
     },
     {
-      "model": "gemini-3.1-flash-lite-preview",
+      "model": "gemini-3.1-flash-lite",
       "reasoning_level": "default",
       "avg_score": 0.9375,
-      "avg_latency_ms": 1788
-    },
-    {
-      "model": "gemini-3.5-flash-lite",
-      "reasoning_level": "default",
-      "avg_score": 0.25,
-      "avg_latency_ms": 1094
+      "avg_latency_ms": 2142
     },
     {
       "model": "mistralai/mistral-large-4-1t-a52b",
       "reasoning_level": "default",
       "avg_score": 0.0,
-      "avg_latency_ms": 115
+      "avg_latency_ms": 123
     }
   ],
   "ranking": [
@@ -55,8 +49,8 @@
       "avg_score": 1.0,
       "ok_challenges": 4,
       "total_challenges": 4,
-      "avg_latency_ms": 33618,
-      "max_latency_ms": 52262,
+      "avg_latency_ms": 10638,
+      "max_latency_ms": 21184,
       "challenge_scores": {
         "syntax_precision": 1.0,
         "weight_usage": 1.0,
@@ -67,9 +61,9 @@
         "syntax_precision": {
           "ok": true,
           "score": 1.0,
-          "latency_ms": 52262,
+          "latency_ms": 10467,
           "payload_variant": 0,
-          "content_len": 2059,
+          "content_len": 2192,
           "checks": {
             "parses_as_python": true,
             "starts_with_future": true,
@@ -82,9 +76,9 @@
         "weight_usage": {
           "ok": true,
           "score": 1.0,
-          "latency_ms": 16263,
+          "latency_ms": 4561,
           "payload_variant": 0,
-          "content_len": 691,
+          "content_len": 730,
           "checks": {
             "parses_as_python": true,
             "accesses_gate_weight": true,
@@ -98,9 +92,9 @@
         "error_comprehension": {
           "ok": true,
           "score": 1.0,
-          "latency_ms": 19866,
+          "latency_ms": 6343,
           "payload_variant": 0,
-          "content_len": 824,
+          "content_len": 837,
           "checks": {
             "parses_as_python": true,
             "uses_module_weights": true,
@@ -112,9 +106,9 @@
         "long_form_coherence": {
           "ok": true,
           "score": 1.0,
-          "latency_ms": 46081,
+          "latency_ms": 21184,
           "payload_variant": 0,
-          "content_len": 4907,
+          "content_len": 4599,
           "checks": {
             "parses_as_python": true,
             "starts_with_future": true,
@@ -131,15 +125,15 @@
     },
     {
       "rank": 2,
-      "model": "gemini-3.1-flash-lite",
+      "model": "gemini-flash-lite-latest",
       "reasoning_level": "default",
       "provider": "google",
       "role": "coder",
       "avg_score": 1.0,
       "ok_challenges": 4,
       "total_challenges": 4,
-      "avg_latency_ms": 2342,
-      "max_latency_ms": 4041,
+      "avg_latency_ms": 3745,
+      "max_latency_ms": 10756,
       "challenge_scores": {
         "syntax_precision": 1.0,
         "weight_usage": 1.0,
@@ -150,9 +144,9 @@
         "syntax_precision": {
           "ok": true,
           "score": 1.0,
-          "latency_ms": 2073,
+          "latency_ms": 1223,
           "payload_variant": 0,
-          "content_len": 1119,
+          "content_len": 897,
           "checks": {
             "parses_as_python": true,
             "starts_with_future": true,
@@ -165,9 +159,9 @@
         "weight_usage": {
           "ok": true,
           "score": 1.0,
-          "latency_ms": 1681,
+          "latency_ms": 1371,
           "payload_variant": 0,
-          "content_len": 1500,
+          "content_len": 1084,
           "checks": {
             "parses_as_python": true,
             "accesses_gate_weight": true,
@@ -181,9 +175,9 @@
         "error_comprehension": {
           "ok": true,
           "score": 1.0,
-          "latency_ms": 1573,
+          "latency_ms": 1632,
           "payload_variant": 0,
-          "content_len": 518,
+          "content_len": 1031,
           "checks": {
             "parses_as_python": true,
             "uses_module_weights": true,
@@ -195,9 +189,9 @@
         "long_form_coherence": {
           "ok": true,
           "score": 1.0,
-          "latency_ms": 4041,
+          "latency_ms": 10756,
           "payload_variant": 0,
-          "content_len": 3265,
+          "content_len": 4710,
           "checks": {
             "parses_as_python": true,
             "starts_with_future": true,
@@ -218,24 +212,24 @@
       "reasoning_level": "default",
       "provider": "google",
       "role": "coder",
-      "avg_score": 0.9375,
+      "avg_score": 1.0,
       "ok_challenges": 4,
       "total_challenges": 4,
-      "avg_latency_ms": 3866,
-      "max_latency_ms": 6112,
+      "avg_latency_ms": 4967,
+      "max_latency_ms": 6421,
       "challenge_scores": {
         "weight_usage": 1.0,
         "syntax_precision": 1.0,
-        "error_comprehension": 0.75,
+        "error_comprehension": 1.0,
         "long_form_coherence": 1.0
       },
       "challenge_details": {
         "weight_usage": {
           "ok": true,
           "score": 1.0,
-          "latency_ms": 2701,
+          "latency_ms": 3023,
           "payload_variant": 0,
-          "content_len": 1508,
+          "content_len": 1502,
           "checks": {
             "parses_as_python": true,
             "accesses_gate_weight": true,
@@ -249,9 +243,9 @@
         "syntax_precision": {
           "ok": true,
           "score": 1.0,
-          "latency_ms": 6112,
+          "latency_ms": 5402,
           "payload_variant": 0,
-          "content_len": 1178,
+          "content_len": 1111,
           "checks": {
             "parses_as_python": true,
             "starts_with_future": true,
@@ -263,12 +257,12 @@
         },
         "error_comprehension": {
           "ok": true,
-          "score": 0.75,
-          "latency_ms": 1789,
+          "score": 1.0,
+          "latency_ms": 6421,
           "payload_variant": 0,
-          "content_len": 460,
+          "content_len": 287,
           "checks": {
-            "parses_as_python": false,
+            "parses_as_python": true,
             "uses_module_weights": true,
             "adds_rmsnorm": true,
             "no_randn_for_reference": true
@@ -278,9 +272,9 @@
         "long_form_coherence": {
           "ok": true,
           "score": 1.0,
-          "latency_ms": 4865,
+          "latency_ms": 5025,
           "payload_variant": 0,
-          "content_len": 3500,
+          "content_len": 3306,
           "checks": {
             "parses_as_python": true,
             "starts_with_future": true,
@@ -297,28 +291,46 @@
     },
     {
       "rank": 4,
-      "model": "gemini-3.1-flash-lite-preview",
+      "model": "gemini-3.6-flash",
       "reasoning_level": "default",
       "provider": "google",
       "role": "coder",
-      "avg_score": 0.9375,
+      "avg_score": 1.0,
       "ok_challenges": 4,
       "total_challenges": 4,
-      "avg_latency_ms": 1788,
-      "max_latency_ms": 2451,
+      "avg_latency_ms": 27867,
+      "max_latency_ms": 60664,
       "challenge_scores": {
+        "long_form_coherence": 1.0,
         "syntax_precision": 1.0,
         "weight_usage": 1.0,
-        "error_comprehension": 0.75,
-        "long_form_coherence": 1.0
+        "error_comprehension": 1.0
       },
       "challenge_details": {
+        "long_form_coherence": {
+          "ok": true,
+          "score": 1.0,
+          "latency_ms": 10717,
+          "payload_variant": 0,
+          "content_len": 4235,
+          "checks": {
+            "parses_as_python": true,
+            "starts_with_future": true,
+            "has_two_tests": true,
+            "no_randn_for_reference": true,
+            "has_reshape": true,
+            "has_permute": true,
+            "uses_module_weights": true,
+            "has_grid_validation": true
+          },
+          "error": null
+        },
         "syntax_precision": {
           "ok": true,
           "score": 1.0,
-          "latency_ms": 1544,
+          "latency_ms": 19700,
           "payload_variant": 0,
-          "content_len": 1119,
+          "content_len": 960,
           "checks": {
             "parses_as_python": true,
             "starts_with_future": true,
@@ -331,9 +343,9 @@
         "weight_usage": {
           "ok": true,
           "score": 1.0,
-          "latency_ms": 1923,
+          "latency_ms": 20388,
           "payload_variant": 0,
-          "content_len": 1490,
+          "content_len": 1197,
           "checks": {
             "parses_as_python": true,
             "accesses_gate_weight": true,
@@ -346,33 +358,15 @@
         },
         "error_comprehension": {
           "ok": true,
-          "score": 0.75,
-          "latency_ms": 1236,
+          "score": 1.0,
+          "latency_ms": 60664,
           "payload_variant": 0,
-          "content_len": 201,
+          "content_len": 268,
           "checks": {
-            "parses_as_python": false,
+            "parses_as_python": true,
             "uses_module_weights": true,
             "adds_rmsnorm": true,
             "no_randn_for_reference": true
-          },
-          "error": null
-        },
-        "long_form_coherence": {
-          "ok": true,
-          "score": 1.0,
-          "latency_ms": 2451,
-          "payload_variant": 0,
-          "content_len": 2967,
-          "checks": {
-            "parses_as_python": true,
-            "starts_with_future": true,
-            "has_two_tests": true,
-            "no_randn_for_reference": true,
-            "has_reshape": true,
-            "has_permute": true,
-            "uses_module_weights": true,
-            "has_grid_validation": true
           },
           "error": null
         }
@@ -380,42 +374,28 @@
     },
     {
       "rank": 5,
-      "model": "gemini-4-helium",
+      "model": "gemini-helium",
       "reasoning_level": "default",
       "provider": "google",
       "role": "coder",
-      "avg_score": 0.9375,
+      "avg_score": 1.0,
       "ok_challenges": 4,
       "total_challenges": 4,
-      "avg_latency_ms": 54784,
-      "max_latency_ms": 74213,
+      "avg_latency_ms": 21348,
+      "max_latency_ms": 41897,
       "challenge_scores": {
-        "error_comprehension": 0.75,
         "syntax_precision": 1.0,
-        "weight_usage": 1.0,
-        "long_form_coherence": 1.0
+        "long_form_coherence": 1.0,
+        "error_comprehension": 1.0,
+        "weight_usage": 1.0
       },
       "challenge_details": {
-        "error_comprehension": {
-          "ok": true,
-          "score": 0.75,
-          "latency_ms": 35213,
-          "payload_variant": 0,
-          "content_len": 154,
-          "checks": {
-            "parses_as_python": false,
-            "uses_module_weights": true,
-            "adds_rmsnorm": true,
-            "no_randn_for_reference": true
-          },
-          "error": null
-        },
         "syntax_precision": {
           "ok": true,
           "score": 1.0,
-          "latency_ms": 59128,
+          "latency_ms": 3098,
           "payload_variant": 0,
-          "content_len": 1130,
+          "content_len": 1104,
           "checks": {
             "parses_as_python": true,
             "starts_with_future": true,
@@ -425,28 +405,12 @@
           },
           "error": null
         },
-        "weight_usage": {
-          "ok": true,
-          "score": 1.0,
-          "latency_ms": 50584,
-          "payload_variant": 0,
-          "content_len": 879,
-          "checks": {
-            "parses_as_python": true,
-            "accesses_gate_weight": true,
-            "accesses_up_weight": true,
-            "accesses_down_weight": true,
-            "no_randn_for_reference": true,
-            "uses_manual_matmul": true
-          },
-          "error": null
-        },
         "long_form_coherence": {
           "ok": true,
           "score": 1.0,
-          "latency_ms": 74213,
+          "latency_ms": 3736,
           "payload_variant": 0,
-          "content_len": 3728,
+          "content_len": 3326,
           "checks": {
             "parses_as_python": true,
             "starts_with_future": true,
@@ -458,33 +422,63 @@
             "has_grid_validation": true
           },
           "error": null
+        },
+        "error_comprehension": {
+          "ok": true,
+          "score": 1.0,
+          "latency_ms": 36662,
+          "payload_variant": 0,
+          "content_len": 548,
+          "checks": {
+            "parses_as_python": true,
+            "uses_module_weights": true,
+            "adds_rmsnorm": true,
+            "no_randn_for_reference": true
+          },
+          "error": null
+        },
+        "weight_usage": {
+          "ok": true,
+          "score": 1.0,
+          "latency_ms": 41897,
+          "payload_variant": 0,
+          "content_len": 925,
+          "checks": {
+            "parses_as_python": true,
+            "accesses_gate_weight": true,
+            "accesses_up_weight": true,
+            "accesses_down_weight": true,
+            "no_randn_for_reference": true,
+            "uses_manual_matmul": true
+          },
+          "error": null
         }
       }
     },
     {
       "rank": 6,
-      "model": "poolside/laguna-xs-2.1",
+      "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
       "reasoning_level": "default",
       "provider": "nvidia",
       "role": "coder",
-      "avg_score": 0.8875,
+      "avg_score": 0.95,
       "ok_challenges": 4,
       "total_challenges": 4,
-      "avg_latency_ms": 15310,
-      "max_latency_ms": 36756,
+      "avg_latency_ms": 10471,
+      "max_latency_ms": 21813,
       "challenge_scores": {
         "error_comprehension": 1.0,
         "syntax_precision": 0.8,
         "weight_usage": 1.0,
-        "long_form_coherence": 0.75
+        "long_form_coherence": 1.0
       },
       "challenge_details": {
         "error_comprehension": {
           "ok": true,
           "score": 1.0,
-          "latency_ms": 2772,
+          "latency_ms": 1544,
           "payload_variant": 0,
-          "content_len": 378,
+          "content_len": 288,
           "checks": {
             "parses_as_python": true,
             "uses_module_weights": true,
@@ -496,9 +490,9 @@
         "syntax_precision": {
           "ok": true,
           "score": 0.8,
-          "latency_ms": 7076,
+          "latency_ms": 7972,
           "payload_variant": 0,
-          "content_len": 796,
+          "content_len": 1682,
           "checks": {
             "parses_as_python": true,
             "starts_with_future": true,
@@ -511,9 +505,9 @@
         "weight_usage": {
           "ok": true,
           "score": 1.0,
-          "latency_ms": 14638,
+          "latency_ms": 10558,
           "payload_variant": 0,
-          "content_len": 1590,
+          "content_len": 1557,
           "checks": {
             "parses_as_python": true,
             "accesses_gate_weight": true,
@@ -526,18 +520,18 @@
         },
         "long_form_coherence": {
           "ok": true,
-          "score": 0.75,
-          "latency_ms": 36756,
+          "score": 1.0,
+          "latency_ms": 21813,
           "payload_variant": 0,
-          "content_len": 4344,
+          "content_len": 4756,
           "checks": {
             "parses_as_python": true,
             "starts_with_future": true,
             "has_two_tests": true,
             "no_randn_for_reference": true,
             "has_reshape": true,
-            "has_permute": false,
-            "uses_module_weights": false,
+            "has_permute": true,
+            "uses_module_weights": true,
             "has_grid_validation": true
           },
           "error": null
@@ -546,73 +540,73 @@
     },
     {
       "rank": 7,
-      "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+      "model": "nvidia/nemotron-3-ultra-550b-a55b",
       "reasoning_level": "default",
       "provider": "nvidia",
       "role": "coder",
-      "avg_score": 0.8771,
+      "avg_score": 0.9375,
       "ok_challenges": 4,
       "total_challenges": 4,
-      "avg_latency_ms": 5593,
-      "max_latency_ms": 11466,
+      "avg_latency_ms": 7161,
+      "max_latency_ms": 13565,
       "challenge_scores": {
-        "syntax_precision": 0.8,
-        "error_comprehension": 1.0,
-        "weight_usage": 0.8333333333333334,
-        "long_form_coherence": 0.875
+        "error_comprehension": 0.75,
+        "syntax_precision": 1.0,
+        "weight_usage": 1.0,
+        "long_form_coherence": 1.0
       },
       "challenge_details": {
-        "syntax_precision": {
-          "ok": true,
-          "score": 0.8,
-          "latency_ms": 5832,
-          "payload_variant": 0,
-          "content_len": 909,
-          "checks": {
-            "parses_as_python": true,
-            "starts_with_future": true,
-            "has_test_function": true,
-            "no_torch_randn": true,
-            "uses_rmsnorm_formula": false
-          },
-          "error": null
-        },
         "error_comprehension": {
           "ok": true,
-          "score": 1.0,
-          "latency_ms": 1702,
+          "score": 0.75,
+          "latency_ms": 1455,
           "payload_variant": 0,
-          "content_len": 307,
+          "content_len": 250,
           "checks": {
-            "parses_as_python": true,
+            "parses_as_python": false,
             "uses_module_weights": true,
             "adds_rmsnorm": true,
             "no_randn_for_reference": true
           },
           "error": null
         },
+        "syntax_precision": {
+          "ok": true,
+          "score": 1.0,
+          "latency_ms": 6432,
+          "payload_variant": 0,
+          "content_len": 809,
+          "checks": {
+            "parses_as_python": true,
+            "starts_with_future": true,
+            "has_test_function": true,
+            "no_torch_randn": true,
+            "uses_rmsnorm_formula": true
+          },
+          "error": null
+        },
         "weight_usage": {
           "ok": true,
-          "score": 0.8333333333333334,
-          "latency_ms": 3373,
+          "score": 1.0,
+          "latency_ms": 7193,
           "payload_variant": 0,
-          "content_len": 1041,
+          "content_len": 1455,
           "checks": {
             "parses_as_python": true,
             "accesses_gate_weight": true,
             "accesses_up_weight": true,
             "accesses_down_weight": true,
             "no_randn_for_reference": true,
-            "uses_manual_matmul": false
+            "uses_manual_matmul": true
           },
           "error": null
         },
         "long_form_coherence": {
           "ok": true,
-          "score": 0.875,
-          "latency_ms": 11466,
+          "score": 1.0,
+          "latency_ms": 13565,
           "payload_variant": 0,
-          "content_len": 2923,
+          "content_len": 4247,
           "checks": {
             "parses_as_python": true,
             "starts_with_future": true,
@@ -620,7 +614,7 @@
             "no_randn_for_reference": true,
             "has_reshape": true,
             "has_permute": true,
-            "uses_module_weights": false,
+            "uses_module_weights": true,
             "has_grid_validation": true
           },
           "error": null
@@ -629,73 +623,73 @@
     },
     {
       "rank": 8,
-      "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "model": "thinkingmachines/inkling-2-small",
       "reasoning_level": "default",
       "provider": "nvidia",
       "role": "coder",
-      "avg_score": 0.7833,
+      "avg_score": 0.9375,
       "ok_challenges": 4,
       "total_challenges": 4,
-      "avg_latency_ms": 8798,
-      "max_latency_ms": 21402,
+      "avg_latency_ms": 9646,
+      "max_latency_ms": 13511,
       "challenge_scores": {
-        "error_comprehension": 1.0,
-        "syntax_precision": 0.8,
-        "weight_usage": 0.3333333333333333,
+        "syntax_precision": 1.0,
+        "weight_usage": 1.0,
+        "error_comprehension": 0.75,
         "long_form_coherence": 1.0
       },
       "challenge_details": {
-        "error_comprehension": {
+        "syntax_precision": {
           "ok": true,
           "score": 1.0,
-          "latency_ms": 1248,
+          "latency_ms": 6367,
           "payload_variant": 0,
-          "content_len": 324,
+          "content_len": 1232,
           "checks": {
             "parses_as_python": true,
+            "starts_with_future": true,
+            "has_test_function": true,
+            "no_torch_randn": true,
+            "uses_rmsnorm_formula": true
+          },
+          "error": null
+        },
+        "weight_usage": {
+          "ok": true,
+          "score": 1.0,
+          "latency_ms": 6625,
+          "payload_variant": 0,
+          "content_len": 624,
+          "checks": {
+            "parses_as_python": true,
+            "accesses_gate_weight": true,
+            "accesses_up_weight": true,
+            "accesses_down_weight": true,
+            "no_randn_for_reference": true,
+            "uses_manual_matmul": true
+          },
+          "error": null
+        },
+        "error_comprehension": {
+          "ok": true,
+          "score": 0.75,
+          "latency_ms": 12083,
+          "payload_variant": 0,
+          "content_len": 532,
+          "checks": {
+            "parses_as_python": false,
             "uses_module_weights": true,
             "adds_rmsnorm": true,
             "no_randn_for_reference": true
           },
           "error": null
         },
-        "syntax_precision": {
-          "ok": true,
-          "score": 0.8,
-          "latency_ms": 3487,
-          "payload_variant": 0,
-          "content_len": 1389,
-          "checks": {
-            "parses_as_python": true,
-            "starts_with_future": true,
-            "has_test_function": true,
-            "no_torch_randn": true,
-            "uses_rmsnorm_formula": false
-          },
-          "error": null
-        },
-        "weight_usage": {
-          "ok": true,
-          "score": 0.3333333333333333,
-          "latency_ms": 9055,
-          "payload_variant": 0,
-          "content_len": 1456,
-          "checks": {
-            "parses_as_python": true,
-            "accesses_gate_weight": false,
-            "accesses_up_weight": false,
-            "accesses_down_weight": false,
-            "no_randn_for_reference": true,
-            "uses_manual_matmul": false
-          },
-          "error": null
-        },
         "long_form_coherence": {
           "ok": true,
           "score": 1.0,
-          "latency_ms": 21402,
+          "latency_ms": 13511,
           "payload_variant": 0,
-          "content_len": 5345,
+          "content_len": 3221,
           "checks": {
             "parses_as_python": true,
             "starts_with_future": true,
@@ -712,111 +706,43 @@
     },
     {
       "rank": 9,
-      "model": "gemini-2.5-flash-lite",
+      "model": "gemini-3.5-flash-lite",
       "reasoning_level": "default",
       "provider": "google",
       "role": "coder",
-      "avg_score": 0.7833,
+      "avg_score": 0.9375,
       "ok_challenges": 4,
       "total_challenges": 4,
-      "avg_latency_ms": 8434,
-      "max_latency_ms": 15417,
+      "avg_latency_ms": 2634,
+      "max_latency_ms": 6666,
       "challenge_scores": {
-        "weight_usage": 0.8333333333333334,
-        "syntax_precision": 0.8,
-        "long_form_coherence": 1.0,
-        "error_comprehension": 0.5
+        "syntax_precision": 1.0,
+        "weight_usage": 1.0,
+        "error_comprehension": 0.75,
+        "long_form_coherence": 1.0
       },
       "challenge_details": {
-        "weight_usage": {
-          "ok": true,
-          "score": 0.8333333333333334,
-          "latency_ms": 3044,
-          "payload_variant": 0,
-          "content_len": 2587,
-          "checks": {
-            "parses_as_python": true,
-            "accesses_gate_weight": true,
-            "accesses_up_weight": true,
-            "accesses_down_weight": true,
-            "no_randn_for_reference": true,
-            "uses_manual_matmul": false
-          },
-          "error": null
-        },
         "syntax_precision": {
           "ok": true,
-          "score": 0.8,
-          "latency_ms": 4935,
+          "score": 1.0,
+          "latency_ms": 1532,
           "payload_variant": 0,
-          "content_len": 4808,
+          "content_len": 897,
           "checks": {
             "parses_as_python": true,
             "starts_with_future": true,
             "has_test_function": true,
             "no_torch_randn": true,
-            "uses_rmsnorm_formula": false
+            "uses_rmsnorm_formula": true
           },
           "error": null
         },
-        "long_form_coherence": {
-          "ok": true,
-          "score": 1.0,
-          "latency_ms": 10341,
-          "payload_variant": 0,
-          "content_len": 12272,
-          "checks": {
-            "parses_as_python": true,
-            "starts_with_future": true,
-            "has_two_tests": true,
-            "no_randn_for_reference": true,
-            "has_reshape": true,
-            "has_permute": true,
-            "uses_module_weights": true,
-            "has_grid_validation": true
-          },
-          "error": null
-        },
-        "error_comprehension": {
-          "ok": true,
-          "score": 0.5,
-          "latency_ms": 15417,
-          "payload_variant": 0,
-          "content_len": 22268,
-          "checks": {
-            "parses_as_python": false,
-            "uses_module_weights": true,
-            "adds_rmsnorm": true,
-            "no_randn_for_reference": false
-          },
-          "error": null
-        }
-      }
-    },
-    {
-      "rank": 10,
-      "model": "gemini-3.6-flash",
-      "reasoning_level": "default",
-      "provider": "google",
-      "role": "coder",
-      "avg_score": 0.75,
-      "ok_challenges": 3,
-      "total_challenges": 4,
-      "avg_latency_ms": 7298,
-      "max_latency_ms": 14232,
-      "challenge_scores": {
-        "weight_usage": 1.0,
-        "error_comprehension": 0.0,
-        "syntax_precision": 1.0,
-        "long_form_coherence": 1.0
-      },
-      "challenge_details": {
         "weight_usage": {
           "ok": true,
           "score": 1.0,
-          "latency_ms": 2871,
+          "latency_ms": 1425,
           "payload_variant": 0,
-          "content_len": 1371,
+          "content_len": 1183,
           "checks": {
             "parses_as_python": true,
             "accesses_gate_weight": true,
@@ -828,20 +754,63 @@
           "error": null
         },
         "error_comprehension": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 929,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "HTTP 503: [{   \"error\": {     \"code\": 503,     \"message\": \"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\",     \"status\": \""
+          "ok": true,
+          "score": 0.75,
+          "latency_ms": 914,
+          "payload_variant": 0,
+          "content_len": 428,
+          "checks": {
+            "parses_as_python": false,
+            "uses_module_weights": true,
+            "adds_rmsnorm": true,
+            "no_randn_for_reference": true
+          },
+          "error": null
         },
+        "long_form_coherence": {
+          "ok": true,
+          "score": 1.0,
+          "latency_ms": 6666,
+          "payload_variant": 0,
+          "content_len": 4356,
+          "checks": {
+            "parses_as_python": true,
+            "starts_with_future": true,
+            "has_two_tests": true,
+            "no_randn_for_reference": true,
+            "has_reshape": true,
+            "has_permute": true,
+            "uses_module_weights": true,
+            "has_grid_validation": true
+          },
+          "error": null
+        }
+      }
+    },
+    {
+      "rank": 10,
+      "model": "gemini-3.1-flash-lite",
+      "reasoning_level": "default",
+      "provider": "google",
+      "role": "coder",
+      "avg_score": 0.9375,
+      "ok_challenges": 4,
+      "total_challenges": 4,
+      "avg_latency_ms": 2142,
+      "max_latency_ms": 3155,
+      "challenge_scores": {
+        "syntax_precision": 1.0,
+        "error_comprehension": 0.75,
+        "weight_usage": 1.0,
+        "long_form_coherence": 1.0
+      },
+      "challenge_details": {
         "syntax_precision": {
           "ok": true,
           "score": 1.0,
-          "latency_ms": 11160,
+          "latency_ms": 1729,
           "payload_variant": 0,
-          "content_len": 895,
+          "content_len": 1504,
           "checks": {
             "parses_as_python": true,
             "starts_with_future": true,
@@ -851,12 +820,42 @@
           },
           "error": null
         },
+        "error_comprehension": {
+          "ok": true,
+          "score": 0.75,
+          "latency_ms": 1602,
+          "payload_variant": 0,
+          "content_len": 265,
+          "checks": {
+            "parses_as_python": false,
+            "uses_module_weights": true,
+            "adds_rmsnorm": true,
+            "no_randn_for_reference": true
+          },
+          "error": null
+        },
+        "weight_usage": {
+          "ok": true,
+          "score": 1.0,
+          "latency_ms": 2084,
+          "payload_variant": 0,
+          "content_len": 1157,
+          "checks": {
+            "parses_as_python": true,
+            "accesses_gate_weight": true,
+            "accesses_up_weight": true,
+            "accesses_down_weight": true,
+            "no_randn_for_reference": true,
+            "uses_manual_matmul": true
+          },
+          "error": null
+        },
         "long_form_coherence": {
           "ok": true,
           "score": 1.0,
-          "latency_ms": 14232,
+          "latency_ms": 3155,
           "payload_variant": 0,
-          "content_len": 3605,
+          "content_len": 3345,
           "checks": {
             "parses_as_python": true,
             "starts_with_future": true,
@@ -873,28 +872,59 @@
     },
     {
       "rank": 11,
-      "model": "gemini-4-hydrogen",
+      "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
       "reasoning_level": "default",
-      "provider": "google",
+      "provider": "nvidia",
       "role": "coder",
-      "avg_score": 0.5,
-      "ok_challenges": 2,
+      "avg_score": 0.9187,
+      "ok_challenges": 4,
       "total_challenges": 4,
-      "avg_latency_ms": 113616,
-      "max_latency_ms": 120122,
+      "avg_latency_ms": 3523,
+      "max_latency_ms": 6558,
       "challenge_scores": {
+        "syntax_precision": 0.8,
+        "weight_usage": 1.0,
         "error_comprehension": 1.0,
-        "syntax_precision": 0.0,
-        "weight_usage": 0.0,
-        "long_form_coherence": 1.0
+        "long_form_coherence": 0.875
       },
       "challenge_details": {
+        "syntax_precision": {
+          "ok": true,
+          "score": 0.8,
+          "latency_ms": 2135,
+          "payload_variant": 0,
+          "content_len": 702,
+          "checks": {
+            "parses_as_python": true,
+            "starts_with_future": true,
+            "has_test_function": true,
+            "no_torch_randn": true,
+            "uses_rmsnorm_formula": false
+          },
+          "error": null
+        },
+        "weight_usage": {
+          "ok": true,
+          "score": 1.0,
+          "latency_ms": 3563,
+          "payload_variant": 0,
+          "content_len": 1664,
+          "checks": {
+            "parses_as_python": true,
+            "accesses_gate_weight": true,
+            "accesses_up_weight": true,
+            "accesses_down_weight": true,
+            "no_randn_for_reference": true,
+            "uses_manual_matmul": true
+          },
+          "error": null
+        },
         "error_comprehension": {
           "ok": true,
           "score": 1.0,
-          "latency_ms": 95536,
+          "latency_ms": 1837,
           "payload_variant": 0,
-          "content_len": 447,
+          "content_len": 307,
           "checks": {
             "parses_as_python": true,
             "uses_module_weights": true,
@@ -903,30 +933,261 @@
           },
           "error": null
         },
-        "syntax_precision": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 120122,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "The read operation timed out"
+        "long_form_coherence": {
+          "ok": true,
+          "score": 0.875,
+          "latency_ms": 6558,
+          "payload_variant": 0,
+          "content_len": 2470,
+          "checks": {
+            "parses_as_python": true,
+            "starts_with_future": true,
+            "has_two_tests": true,
+            "no_randn_for_reference": true,
+            "has_reshape": true,
+            "has_permute": true,
+            "uses_module_weights": false,
+            "has_grid_validation": true
+          },
+          "error": null
+        }
+      }
+    },
+    {
+      "rank": 12,
+      "model": "gemini-3.1-flash-lite-preview",
+      "reasoning_level": "default",
+      "provider": "google",
+      "role": "coder",
+      "avg_score": 0.9062,
+      "ok_challenges": 4,
+      "total_challenges": 4,
+      "avg_latency_ms": 2836,
+      "max_latency_ms": 5256,
+      "challenge_scores": {
+        "error_comprehension": 0.75,
+        "weight_usage": 1.0,
+        "long_form_coherence": 0.875,
+        "syntax_precision": 1.0
+      },
+      "challenge_details": {
+        "error_comprehension": {
+          "ok": true,
+          "score": 0.75,
+          "latency_ms": 1135,
+          "payload_variant": 0,
+          "content_len": 265,
+          "checks": {
+            "parses_as_python": false,
+            "uses_module_weights": true,
+            "adds_rmsnorm": true,
+            "no_randn_for_reference": true
+          },
+          "error": null
         },
         "weight_usage": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 120121,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "The read operation timed out"
+          "ok": true,
+          "score": 1.0,
+          "latency_ms": 2649,
+          "payload_variant": 0,
+          "content_len": 1081,
+          "checks": {
+            "parses_as_python": true,
+            "accesses_gate_weight": true,
+            "accesses_up_weight": true,
+            "accesses_down_weight": true,
+            "no_randn_for_reference": true,
+            "uses_manual_matmul": true
+          },
+          "error": null
+        },
+        "long_form_coherence": {
+          "ok": true,
+          "score": 0.875,
+          "latency_ms": 2305,
+          "payload_variant": 0,
+          "content_len": 3117,
+          "checks": {
+            "parses_as_python": true,
+            "starts_with_future": true,
+            "has_two_tests": true,
+            "no_randn_for_reference": true,
+            "has_reshape": true,
+            "has_permute": true,
+            "uses_module_weights": false,
+            "has_grid_validation": true
+          },
+          "error": null
+        },
+        "syntax_precision": {
+          "ok": true,
+          "score": 1.0,
+          "latency_ms": 5256,
+          "payload_variant": 0,
+          "content_len": 1137,
+          "checks": {
+            "parses_as_python": true,
+            "starts_with_future": true,
+            "has_test_function": true,
+            "no_torch_randn": true,
+            "uses_rmsnorm_formula": true
+          },
+          "error": null
+        }
+      }
+    },
+    {
+      "rank": 13,
+      "model": "poolside/laguna-xs-2.1",
+      "reasoning_level": "default",
+      "provider": "nvidia",
+      "role": "coder",
+      "avg_score": 0.8875,
+      "ok_challenges": 4,
+      "total_challenges": 4,
+      "avg_latency_ms": 36494,
+      "max_latency_ms": 93387,
+      "challenge_scores": {
+        "syntax_precision": 0.8,
+        "error_comprehension": 1.0,
+        "weight_usage": 1.0,
+        "long_form_coherence": 0.75
+      },
+      "challenge_details": {
+        "syntax_precision": {
+          "ok": true,
+          "score": 0.8,
+          "latency_ms": 10837,
+          "payload_variant": 0,
+          "content_len": 836,
+          "checks": {
+            "parses_as_python": true,
+            "starts_with_future": true,
+            "has_test_function": true,
+            "no_torch_randn": true,
+            "uses_rmsnorm_formula": false
+          },
+          "error": null
+        },
+        "error_comprehension": {
+          "ok": true,
+          "score": 1.0,
+          "latency_ms": 15357,
+          "payload_variant": 0,
+          "content_len": 598,
+          "checks": {
+            "parses_as_python": true,
+            "uses_module_weights": true,
+            "adds_rmsnorm": true,
+            "no_randn_for_reference": true
+          },
+          "error": null
+        },
+        "weight_usage": {
+          "ok": true,
+          "score": 1.0,
+          "latency_ms": 26398,
+          "payload_variant": 0,
+          "content_len": 1422,
+          "checks": {
+            "parses_as_python": true,
+            "accesses_gate_weight": true,
+            "accesses_up_weight": true,
+            "accesses_down_weight": true,
+            "no_randn_for_reference": true,
+            "uses_manual_matmul": true
+          },
+          "error": null
+        },
+        "long_form_coherence": {
+          "ok": true,
+          "score": 0.75,
+          "latency_ms": 93387,
+          "payload_variant": 0,
+          "content_len": 4006,
+          "checks": {
+            "parses_as_python": true,
+            "starts_with_future": true,
+            "has_two_tests": true,
+            "no_randn_for_reference": true,
+            "has_reshape": true,
+            "has_permute": false,
+            "uses_module_weights": false,
+            "has_grid_validation": true
+          },
+          "error": null
+        }
+      }
+    },
+    {
+      "rank": 14,
+      "model": "gemini-2.5-flash-lite",
+      "reasoning_level": "default",
+      "provider": "google",
+      "role": "coder",
+      "avg_score": 0.8458,
+      "ok_challenges": 4,
+      "total_challenges": 4,
+      "avg_latency_ms": 5475,
+      "max_latency_ms": 9838,
+      "challenge_scores": {
+        "syntax_precision": 0.8,
+        "weight_usage": 0.8333333333333334,
+        "error_comprehension": 0.75,
+        "long_form_coherence": 1.0
+      },
+      "challenge_details": {
+        "syntax_precision": {
+          "ok": true,
+          "score": 0.8,
+          "latency_ms": 4729,
+          "payload_variant": 0,
+          "content_len": 2409,
+          "checks": {
+            "parses_as_python": true,
+            "starts_with_future": true,
+            "has_test_function": true,
+            "no_torch_randn": true,
+            "uses_rmsnorm_formula": false
+          },
+          "error": null
+        },
+        "weight_usage": {
+          "ok": true,
+          "score": 0.8333333333333334,
+          "latency_ms": 3665,
+          "payload_variant": 0,
+          "content_len": 2486,
+          "checks": {
+            "parses_as_python": true,
+            "accesses_gate_weight": true,
+            "accesses_up_weight": true,
+            "accesses_down_weight": true,
+            "no_randn_for_reference": true,
+            "uses_manual_matmul": false
+          },
+          "error": null
+        },
+        "error_comprehension": {
+          "ok": true,
+          "score": 0.75,
+          "latency_ms": 3669,
+          "payload_variant": 0,
+          "content_len": 1257,
+          "checks": {
+            "parses_as_python": false,
+            "uses_module_weights": true,
+            "adds_rmsnorm": true,
+            "no_randn_for_reference": true
+          },
+          "error": null
         },
         "long_form_coherence": {
           "ok": true,
           "score": 1.0,
-          "latency_ms": 118688,
+          "latency_ms": 9838,
           "payload_variant": 0,
-          "content_len": 3075,
+          "content_len": 12322,
           "checks": {
             "parses_as_python": true,
             "starts_with_future": true,
@@ -942,52 +1203,107 @@
       }
     },
     {
-      "rank": 12,
-      "model": "gemini-helium",
+      "rank": 15,
+      "model": "gemini-4-helium",
       "reasoning_level": "default",
       "provider": "google",
       "role": "coder",
-      "avg_score": 0.3875,
-      "ok_challenges": 2,
+      "avg_score": 0.75,
+      "ok_challenges": 3,
       "total_challenges": 4,
-      "avg_latency_ms": 47321,
-      "max_latency_ms": 120196,
+      "avg_latency_ms": 5283,
+      "max_latency_ms": 5763,
       "challenge_scores": {
-        "weight_usage": 0.0,
-        "error_comprehension": 0.75,
-        "syntax_precision": 0.8,
-        "long_form_coherence": 0.0
+        "syntax_precision": 1.0,
+        "weight_usage": 1.0,
+        "error_comprehension": 0.0,
+        "long_form_coherence": 1.0
       },
       "challenge_details": {
+        "syntax_precision": {
+          "ok": true,
+          "score": 1.0,
+          "latency_ms": 5006,
+          "payload_variant": 0,
+          "content_len": 1132,
+          "checks": {
+            "parses_as_python": true,
+            "starts_with_future": true,
+            "has_test_function": true,
+            "no_torch_randn": true,
+            "uses_rmsnorm_formula": true
+          },
+          "error": null
+        },
         "weight_usage": {
+          "ok": true,
+          "score": 1.0,
+          "latency_ms": 5763,
+          "payload_variant": 0,
+          "content_len": 674,
+          "checks": {
+            "parses_as_python": true,
+            "accesses_gate_weight": true,
+            "accesses_up_weight": true,
+            "accesses_down_weight": true,
+            "no_randn_for_reference": true,
+            "uses_manual_matmul": true
+          },
+          "error": null
+        },
+        "error_comprehension": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 3584,
+          "latency_ms": 5243,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
           "error": "HTTP 503: [{   \"error\": {     \"code\": 503,     \"message\": \"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\",     \"status\": \""
         },
-        "error_comprehension": {
+        "long_form_coherence": {
           "ok": true,
-          "score": 0.75,
-          "latency_ms": 19549,
+          "score": 1.0,
+          "latency_ms": 5121,
           "payload_variant": 0,
-          "content_len": 154,
+          "content_len": 3652,
           "checks": {
-            "parses_as_python": false,
+            "parses_as_python": true,
+            "starts_with_future": true,
+            "has_two_tests": true,
+            "no_randn_for_reference": true,
+            "has_reshape": true,
+            "has_permute": true,
             "uses_module_weights": true,
-            "adds_rmsnorm": true,
-            "no_randn_for_reference": true
+            "has_grid_validation": true
           },
           "error": null
-        },
+        }
+      }
+    },
+    {
+      "rank": 16,
+      "model": "gemini-4-hydrogen",
+      "reasoning_level": "default",
+      "provider": "google",
+      "role": "coder",
+      "avg_score": 0.45,
+      "ok_challenges": 2,
+      "total_challenges": 4,
+      "avg_latency_ms": 81506,
+      "max_latency_ms": 120196,
+      "challenge_scores": {
+        "syntax_precision": 0.8,
+        "long_form_coherence": 1.0,
+        "weight_usage": 0.0,
+        "error_comprehension": 0.0
+      },
+      "challenge_details": {
         "syntax_precision": {
           "ok": true,
           "score": 0.8,
-          "latency_ms": 45955,
+          "latency_ms": 40953,
           "payload_variant": 0,
-          "content_len": 923,
+          "content_len": 852,
           "checks": {
             "parses_as_python": true,
             "starts_with_future": true,
@@ -998,6 +1314,33 @@
           "error": null
         },
         "long_form_coherence": {
+          "ok": true,
+          "score": 1.0,
+          "latency_ms": 44681,
+          "payload_variant": 0,
+          "content_len": 3216,
+          "checks": {
+            "parses_as_python": true,
+            "starts_with_future": true,
+            "has_two_tests": true,
+            "no_randn_for_reference": true,
+            "has_reshape": true,
+            "has_permute": true,
+            "uses_module_weights": true,
+            "has_grid_validation": true
+          },
+          "error": null
+        },
+        "weight_usage": {
+          "ok": false,
+          "score": 0.0,
+          "latency_ms": 120196,
+          "payload_variant": null,
+          "content_len": 0,
+          "checks": {},
+          "error": "The read operation timed out"
+        },
+        "error_comprehension": {
           "ok": false,
           "score": 0.0,
           "latency_ms": 120196,
@@ -1009,92 +1352,27 @@
       }
     },
     {
-      "rank": 13,
-      "model": "gemini-3.5-flash-lite",
+      "rank": 17,
+      "model": "gemma-4-26b-a4b-it",
       "reasoning_level": "default",
       "provider": "google",
       "role": "coder",
-      "avg_score": 0.25,
-      "ok_challenges": 1,
+      "avg_score": 0.3958,
+      "ok_challenges": 2,
       "total_challenges": 4,
-      "avg_latency_ms": 1094,
-      "max_latency_ms": 3445,
+      "avg_latency_ms": 35851,
+      "max_latency_ms": 73426,
       "challenge_scores": {
         "syntax_precision": 0.0,
-        "weight_usage": 0.0,
         "error_comprehension": 0.0,
-        "long_form_coherence": 1.0
+        "weight_usage": 0.8333333333333334,
+        "long_form_coherence": 0.75
       },
       "challenge_details": {
         "syntax_precision": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 377,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "HTTP 429: [{   \"error\": {     \"code\": 429,     \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://a"
-        },
-        "weight_usage": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 307,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "HTTP 429: [{   \"error\": {     \"code\": 429,     \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://a"
-        },
-        "error_comprehension": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 250,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "HTTP 429: [{   \"error\": {     \"code\": 429,     \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://a"
-        },
-        "long_form_coherence": {
-          "ok": true,
-          "score": 1.0,
-          "latency_ms": 3445,
-          "payload_variant": 0,
-          "content_len": 4191,
-          "checks": {
-            "parses_as_python": true,
-            "starts_with_future": true,
-            "has_two_tests": true,
-            "no_randn_for_reference": true,
-            "has_reshape": true,
-            "has_permute": true,
-            "uses_module_weights": true,
-            "has_grid_validation": true
-          },
-          "error": null
-        }
-      }
-    },
-    {
-      "rank": 14,
-      "model": "gemma-4-31b-it",
-      "reasoning_level": "default",
-      "provider": "google",
-      "role": "coder",
-      "avg_score": 0.2083,
-      "ok_challenges": 1,
-      "total_challenges": 4,
-      "avg_latency_ms": 32603,
-      "max_latency_ms": 54695,
-      "challenge_scores": {
-        "long_form_coherence": 0.0,
-        "error_comprehension": 0.0,
-        "syntax_precision": 0.0,
-        "weight_usage": 0.8333333333333334
-      },
-      "challenge_details": {
-        "long_form_coherence": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 850,
+          "latency_ms": 832,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1103,16 +1381,7 @@
         "error_comprehension": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 36751,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "HTTP 503: [{   \"error\": {     \"code\": 503,     \"message\": \"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\",     \"status\": \""
-        },
-        "syntax_precision": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 38119,
+          "latency_ms": 914,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1121,9 +1390,9 @@
         "weight_usage": {
           "ok": true,
           "score": 0.8333333333333334,
-          "latency_ms": 54695,
+          "latency_ms": 68235,
           "payload_variant": 1,
-          "content_len": 2697,
+          "content_len": 6871,
           "checks": {
             "parses_as_python": false,
             "accesses_gate_weight": true,
@@ -1133,51 +1402,13 @@
             "uses_manual_matmul": true
           },
           "error": null
-        }
-      }
-    },
-    {
-      "rank": 15,
-      "model": "gemma-4-26b-a4b-it",
-      "reasoning_level": "default",
-      "provider": "google",
-      "role": "coder",
-      "avg_score": 0.1875,
-      "ok_challenges": 1,
-      "total_challenges": 4,
-      "avg_latency_ms": 54214,
-      "max_latency_ms": 120531,
-      "challenge_scores": {
-        "syntax_precision": 0.0,
-        "weight_usage": 0.0,
-        "long_form_coherence": 0.75,
-        "error_comprehension": 0.0
-      },
-      "challenge_details": {
-        "syntax_precision": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 1085,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "HTTP 503: [{   \"error\": {     \"code\": 503,     \"message\": \"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\",     \"status\": \""
-        },
-        "weight_usage": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 637,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "HTTP 503: [{   \"error\": {     \"code\": 503,     \"message\": \"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\",     \"status\": \""
         },
         "long_form_coherence": {
           "ok": true,
           "score": 0.75,
-          "latency_ms": 94603,
+          "latency_ms": 73426,
           "payload_variant": 1,
-          "content_len": 12724,
+          "content_len": 10186,
           "checks": {
             "parses_as_python": false,
             "starts_with_future": false,
@@ -1189,11 +1420,64 @@
             "has_grid_validation": true
           },
           "error": null
+        }
+      }
+    },
+    {
+      "rank": 18,
+      "model": "z-ai/glm-5.3-flash",
+      "reasoning_level": "default",
+      "provider": "nvidia",
+      "role": "coder",
+      "avg_score": 0.25,
+      "ok_challenges": 1,
+      "total_challenges": 4,
+      "avg_latency_ms": 119737,
+      "max_latency_ms": 120226,
+      "challenge_scores": {
+        "syntax_precision": 1.0,
+        "weight_usage": 0.0,
+        "error_comprehension": 0.0,
+        "long_form_coherence": 0.0
+      },
+      "challenge_details": {
+        "syntax_precision": {
+          "ok": true,
+          "score": 1.0,
+          "latency_ms": 118380,
+          "payload_variant": 0,
+          "content_len": 1933,
+          "checks": {
+            "parses_as_python": true,
+            "starts_with_future": true,
+            "has_test_function": true,
+            "no_torch_randn": true,
+            "uses_rmsnorm_formula": true
+          },
+          "error": null
+        },
+        "weight_usage": {
+          "ok": false,
+          "score": 0.0,
+          "latency_ms": 120193,
+          "payload_variant": null,
+          "content_len": 0,
+          "checks": {},
+          "error": "The read operation timed out"
         },
         "error_comprehension": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 120531,
+          "latency_ms": 120152,
+          "payload_variant": null,
+          "content_len": 0,
+          "checks": {},
+          "error": "The read operation timed out"
+        },
+        "long_form_coherence": {
+          "ok": false,
+          "score": 0.0,
+          "latency_ms": 120226,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1202,63 +1486,7 @@
       }
     },
     {
-      "rank": 16,
-      "model": "nvidia/nemotron-3-ultra-550b-a55b",
-      "reasoning_level": "default",
-      "provider": "nvidia",
-      "role": "coder",
-      "avg_score": 0.0,
-      "ok_challenges": 0,
-      "total_challenges": 4,
-      "avg_latency_ms": 209,
-      "max_latency_ms": 218,
-      "challenge_scores": {
-        "weight_usage": 0.0,
-        "error_comprehension": 0.0,
-        "syntax_precision": 0.0,
-        "long_form_coherence": 0.0
-      },
-      "challenge_details": {
-        "weight_usage": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 211,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "HTTP 404: {\"status\":404,\"title\":\"Not Found\",\"detail\":\"Function '8c5526a6-7ce6-4d65-b5d6-62c72144cf15': Not found for account 'oHZ-ThxADWBY_HObezTL_nBqHYCVULcv0eDojne2MrU'\"}"
-        },
-        "error_comprehension": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 206,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "HTTP 404: {\"status\":404,\"title\":\"Not Found\",\"detail\":\"Function '8c5526a6-7ce6-4d65-b5d6-62c72144cf15': Not found for account 'oHZ-ThxADWBY_HObezTL_nBqHYCVULcv0eDojne2MrU'\"}"
-        },
-        "syntax_precision": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 218,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "HTTP 404: {\"status\":404,\"title\":\"Not Found\",\"detail\":\"Function '8c5526a6-7ce6-4d65-b5d6-62c72144cf15': Not found for account 'oHZ-ThxADWBY_HObezTL_nBqHYCVULcv0eDojne2MrU'\"}"
-        },
-        "long_form_coherence": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 203,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "HTTP 404: {\"status\":404,\"title\":\"Not Found\",\"detail\":\"Function '8c5526a6-7ce6-4d65-b5d6-62c72144cf15': Not found for account 'oHZ-ThxADWBY_HObezTL_nBqHYCVULcv0eDojne2MrU'\"}"
-        }
-      }
-    },
-    {
-      "rank": 17,
+      "rank": 19,
       "model": "nvidia/nemotron-3.5-bolt-e4b",
       "reasoning_level": "default",
       "provider": "nvidia",
@@ -1266,8 +1494,8 @@
       "avg_score": 0.0,
       "ok_challenges": 0,
       "total_challenges": 4,
-      "avg_latency_ms": 120163,
-      "max_latency_ms": 120211,
+      "avg_latency_ms": 120206,
+      "max_latency_ms": 120253,
       "challenge_scores": {
         "syntax_precision": 0.0,
         "weight_usage": 0.0,
@@ -1278,7 +1506,7 @@
         "syntax_precision": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 120207,
+          "latency_ms": 120167,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1287,7 +1515,7 @@
         "weight_usage": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 120211,
+          "latency_ms": 120253,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1296,7 +1524,7 @@
         "error_comprehension": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 120116,
+          "latency_ms": 120195,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1305,7 +1533,7 @@
         "long_form_coherence": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 120118,
+          "latency_ms": 120210,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1314,7 +1542,7 @@
       }
     },
     {
-      "rank": 18,
+      "rank": 20,
       "model": "mistralai/mistral-large-4-1t-a52b",
       "reasoning_level": "default",
       "provider": "nvidia",
@@ -1322,8 +1550,8 @@
       "avg_score": 0.0,
       "ok_challenges": 0,
       "total_challenges": 4,
-      "avg_latency_ms": 115,
-      "max_latency_ms": 122,
+      "avg_latency_ms": 123,
+      "max_latency_ms": 140,
       "challenge_scores": {
         "syntax_precision": 0.0,
         "weight_usage": 0.0,
@@ -1334,7 +1562,7 @@
         "syntax_precision": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 104,
+          "latency_ms": 140,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1343,7 +1571,7 @@
         "weight_usage": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 118,
+          "latency_ms": 116,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1352,7 +1580,7 @@
         "error_comprehension": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 122,
+          "latency_ms": 116,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1361,7 +1589,7 @@
         "long_form_coherence": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 117,
+          "latency_ms": 123,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1370,7 +1598,7 @@
       }
     },
     {
-      "rank": 19,
+      "rank": 21,
       "model": "nvidia/ising-calibration-1.5-31b",
       "reasoning_level": "default",
       "provider": "nvidia",
@@ -1378,8 +1606,8 @@
       "avg_score": 0.0,
       "ok_challenges": 0,
       "total_challenges": 4,
-      "avg_latency_ms": 423,
-      "max_latency_ms": 494,
+      "avg_latency_ms": 521,
+      "max_latency_ms": 535,
       "challenge_scores": {
         "syntax_precision": 0.0,
         "weight_usage": 0.0,
@@ -1390,16 +1618,16 @@
         "syntax_precision": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 254,
+          "latency_ms": 531,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
-          "error": "HTTP 502: {\"type\":\"about:blank\",\"title\":\"Bad Gateway\",\"status\":502,\"detail\":\"Upstream request failed.\"} "
+          "error": "HTTP 400: {\"status\":400,\"title\":\"Bad Request\",\"detail\":\"Function id '499210d3-3bf7-44bf-88b5-9460edfa8a38': DEGRADED function cannot be invoked\"}"
         },
         "weight_usage": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 483,
+          "latency_ms": 524,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1408,7 +1636,7 @@
         "error_comprehension": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 464,
+          "latency_ms": 497,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1417,7 +1645,7 @@
         "long_form_coherence": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 494,
+          "latency_ms": 535,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1426,7 +1654,7 @@
       }
     },
     {
-      "rank": 20,
+      "rank": 22,
       "model": "stepfun-ai/step-5-preview",
       "reasoning_level": "default",
       "provider": "nvidia",
@@ -1434,8 +1662,8 @@
       "avg_score": 0.0,
       "ok_challenges": 0,
       "total_challenges": 4,
-      "avg_latency_ms": 120160,
-      "max_latency_ms": 120192,
+      "avg_latency_ms": 120165,
+      "max_latency_ms": 120243,
       "challenge_scores": {
         "syntax_precision": 0.0,
         "weight_usage": 0.0,
@@ -1446,7 +1674,7 @@
         "syntax_precision": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 120183,
+          "latency_ms": 120202,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1455,7 +1683,7 @@
         "weight_usage": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 120161,
+          "latency_ms": 120243,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1464,7 +1692,7 @@
         "error_comprehension": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 120192,
+          "latency_ms": 120113,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1473,7 +1701,7 @@
         "long_form_coherence": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 120106,
+          "latency_ms": 120105,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1482,7 +1710,7 @@
       }
     },
     {
-      "rank": 21,
+      "rank": 23,
       "model": "moonshotai/kimi-k3.1-pro",
       "reasoning_level": "default",
       "provider": "nvidia",
@@ -1490,28 +1718,19 @@
       "avg_score": 0.0,
       "ok_challenges": 0,
       "total_challenges": 4,
-      "avg_latency_ms": 120160,
-      "max_latency_ms": 120204,
+      "avg_latency_ms": 120167,
+      "max_latency_ms": 120188,
       "challenge_scores": {
         "syntax_precision": 0.0,
-        "error_comprehension": 0.0,
         "weight_usage": 0.0,
+        "error_comprehension": 0.0,
         "long_form_coherence": 0.0
       },
       "challenge_details": {
         "syntax_precision": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 120123,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "The read operation timed out"
-        },
-        "error_comprehension": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 120147,
+          "latency_ms": 120133,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1520,7 +1739,72 @@
         "weight_usage": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 120167,
+          "latency_ms": 120172,
+          "payload_variant": null,
+          "content_len": 0,
+          "checks": {},
+          "error": "The read operation timed out"
+        },
+        "error_comprehension": {
+          "ok": false,
+          "score": 0.0,
+          "latency_ms": 120188,
+          "payload_variant": null,
+          "content_len": 0,
+          "checks": {},
+          "error": "The read operation timed out"
+        },
+        "long_form_coherence": {
+          "ok": false,
+          "score": 0.0,
+          "latency_ms": 120177,
+          "payload_variant": null,
+          "content_len": 0,
+          "checks": {},
+          "error": "The read operation timed out"
+        }
+      }
+    },
+    {
+      "rank": 24,
+      "model": "minimaxai/minimax-m3.1-flash",
+      "reasoning_level": "default",
+      "provider": "nvidia",
+      "role": "coder",
+      "avg_score": 0.0,
+      "ok_challenges": 0,
+      "total_challenges": 4,
+      "avg_latency_ms": 120193,
+      "max_latency_ms": 120218,
+      "challenge_scores": {
+        "syntax_precision": 0.0,
+        "weight_usage": 0.0,
+        "error_comprehension": 0.0,
+        "long_form_coherence": 0.0
+      },
+      "challenge_details": {
+        "syntax_precision": {
+          "ok": false,
+          "score": 0.0,
+          "latency_ms": 120205,
+          "payload_variant": null,
+          "content_len": 0,
+          "checks": {},
+          "error": "The read operation timed out"
+        },
+        "weight_usage": {
+          "ok": false,
+          "score": 0.0,
+          "latency_ms": 120146,
+          "payload_variant": null,
+          "content_len": 0,
+          "checks": {},
+          "error": "The read operation timed out"
+        },
+        "error_comprehension": {
+          "ok": false,
+          "score": 0.0,
+          "latency_ms": 120218,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1538,184 +1822,72 @@
       }
     },
     {
-      "rank": 22,
-      "model": "minimaxai/minimax-m3.1-flash",
-      "reasoning_level": "default",
-      "provider": "nvidia",
-      "role": "coder",
-      "avg_score": 0.0,
-      "ok_challenges": 0,
-      "total_challenges": 4,
-      "avg_latency_ms": 90183,
-      "max_latency_ms": 120195,
-      "challenge_scores": {
-        "long_form_coherence": 0.0,
-        "syntax_precision": 0.0,
-        "weight_usage": 0.0,
-        "error_comprehension": 0.0
-      },
-      "challenge_details": {
-        "long_form_coherence": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 150,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "HTTP 429: {\"status\":429,\"title\":\"Too Many Requests\"}"
-        },
-        "syntax_precision": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 120195,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "The read operation timed out"
-        },
-        "weight_usage": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 120193,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "The read operation timed out"
-        },
-        "error_comprehension": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 120194,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "The read operation timed out"
-        }
-      }
-    },
-    {
-      "rank": 23,
-      "model": "thinkingmachines/inkling-2-small",
-      "reasoning_level": "default",
-      "provider": "nvidia",
-      "role": "coder",
-      "avg_score": 0.0,
-      "ok_challenges": 0,
-      "total_challenges": 4,
-      "avg_latency_ms": 120208,
-      "max_latency_ms": 120231,
-      "challenge_scores": {
-        "syntax_precision": 0.0,
-        "weight_usage": 0.0,
-        "error_comprehension": 0.0,
-        "long_form_coherence": 0.0
-      },
-      "challenge_details": {
-        "syntax_precision": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 120213,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "The read operation timed out"
-        },
-        "weight_usage": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 120185,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "The read operation timed out"
-        },
-        "error_comprehension": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 120231,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "The read operation timed out"
-        },
-        "long_form_coherence": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 120203,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "The read operation timed out"
-        }
-      }
-    },
-    {
-      "rank": 24,
-      "model": "z-ai/glm-5.3-flash",
-      "reasoning_level": "default",
-      "provider": "nvidia",
-      "role": "coder",
-      "avg_score": 0.0,
-      "ok_challenges": 0,
-      "total_challenges": 4,
-      "avg_latency_ms": 120172,
-      "max_latency_ms": 120220,
-      "challenge_scores": {
-        "syntax_precision": 0.0,
-        "weight_usage": 0.0,
-        "error_comprehension": 0.0,
-        "long_form_coherence": 0.0
-      },
-      "challenge_details": {
-        "syntax_precision": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 120191,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "The read operation timed out"
-        },
-        "weight_usage": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 120220,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "The read operation timed out"
-        },
-        "error_comprehension": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 120111,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "The read operation timed out"
-        },
-        "long_form_coherence": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 120169,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "The read operation timed out"
-        }
-      }
-    },
-    {
       "rank": 25,
-      "model": "gemini-flash-lite-latest",
+      "model": "gemma-4-31b-it",
       "reasoning_level": "default",
       "provider": "google",
       "role": "coder",
       "avg_score": 0.0,
       "ok_challenges": 0,
       "total_challenges": 4,
-      "avg_latency_ms": 253,
-      "max_latency_ms": 316,
+      "avg_latency_ms": 46989,
+      "max_latency_ms": 120356,
+      "challenge_scores": {
+        "weight_usage": 0.0,
+        "error_comprehension": 0.0,
+        "long_form_coherence": 0.0,
+        "syntax_precision": 0.0
+      },
+      "challenge_details": {
+        "weight_usage": {
+          "ok": false,
+          "score": 0.0,
+          "latency_ms": 637,
+          "payload_variant": null,
+          "content_len": 0,
+          "checks": {},
+          "error": "HTTP 503: [{   \"error\": {     \"code\": 503,     \"message\": \"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\",     \"status\": \""
+        },
+        "error_comprehension": {
+          "ok": false,
+          "score": 0.0,
+          "latency_ms": 30714,
+          "payload_variant": null,
+          "content_len": 0,
+          "checks": {},
+          "error": "HTTP 503: [{   \"error\": {     \"code\": 503,     \"message\": \"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\",     \"status\": \""
+        },
+        "long_form_coherence": {
+          "ok": false,
+          "score": 0.0,
+          "latency_ms": 36250,
+          "payload_variant": null,
+          "content_len": 0,
+          "checks": {},
+          "error": "HTTP 503: [{   \"error\": {     \"code\": 503,     \"message\": \"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\",     \"status\": \""
+        },
+        "syntax_precision": {
+          "ok": false,
+          "score": 0.0,
+          "latency_ms": 120356,
+          "payload_variant": null,
+          "content_len": 0,
+          "checks": {},
+          "error": "The read operation timed out"
+        }
+      }
+    },
+    {
+      "rank": 26,
+      "model": "gemini-omni-1.2-flash",
+      "reasoning_level": "default",
+      "provider": "google",
+      "role": "coder",
+      "avg_score": 0.0,
+      "ok_challenges": 0,
+      "total_challenges": 4,
+      "avg_latency_ms": 222,
+      "max_latency_ms": 241,
       "challenge_scores": {
         "syntax_precision": 0.0,
         "weight_usage": 0.0,
@@ -1726,7 +1898,7 @@
         "syntax_precision": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 224,
+          "latency_ms": 241,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1744,7 +1916,7 @@
         "error_comprehension": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 316,
+          "latency_ms": 220,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1753,63 +1925,7 @@
         "long_form_coherence": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 249,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "HTTP 429: [{   \"error\": {     \"code\": 429,     \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://a"
-        }
-      }
-    },
-    {
-      "rank": 26,
-      "model": "gemini-omni-1.2-flash",
-      "reasoning_level": "default",
-      "provider": "google",
-      "role": "coder",
-      "avg_score": 0.0,
-      "ok_challenges": 0,
-      "total_challenges": 4,
-      "avg_latency_ms": 247,
-      "max_latency_ms": 319,
-      "challenge_scores": {
-        "syntax_precision": 0.0,
-        "weight_usage": 0.0,
-        "error_comprehension": 0.0,
-        "long_form_coherence": 0.0
-      },
-      "challenge_details": {
-        "syntax_precision": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 194,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "HTTP 429: [{   \"error\": {     \"code\": 429,     \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://a"
-        },
-        "weight_usage": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 319,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "HTTP 429: [{   \"error\": {     \"code\": 429,     \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://a"
-        },
-        "error_comprehension": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 257,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "HTTP 429: [{   \"error\": {     \"code\": 429,     \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://a"
-        },
-        "long_form_coherence": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 218,
+          "latency_ms": 203,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1826,28 +1942,19 @@
       "avg_score": 0.0,
       "ok_challenges": 0,
       "total_challenges": 4,
-      "avg_latency_ms": 41844,
-      "max_latency_ms": 120199,
+      "avg_latency_ms": 92045,
+      "max_latency_ms": 120209,
       "challenge_scores": {
-        "weight_usage": 0.0,
         "error_comprehension": 0.0,
         "syntax_precision": 0.0,
+        "weight_usage": 0.0,
         "long_form_coherence": 0.0
       },
       "challenge_details": {
-        "weight_usage": {
-          "ok": false,
-          "score": 0.0,
-          "latency_ms": 11081,
-          "payload_variant": null,
-          "content_len": 0,
-          "checks": {},
-          "error": "HTTP 503: [{   \"error\": {     \"code\": 503,     \"message\": \"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\",     \"status\": \""
-        },
         "error_comprehension": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 12298,
+          "latency_ms": 7572,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1856,16 +1963,25 @@
         "syntax_precision": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 23801,
+          "latency_ms": 120203,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
-          "error": "HTTP 503: [{   \"error\": {     \"code\": 503,     \"message\": \"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\",     \"status\": \""
+          "error": "The read operation timed out"
+        },
+        "weight_usage": {
+          "ok": false,
+          "score": 0.0,
+          "latency_ms": 120198,
+          "payload_variant": null,
+          "content_len": 0,
+          "checks": {},
+          "error": "The read operation timed out"
         },
         "long_form_coherence": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 120199,
+          "latency_ms": 120209,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1882,8 +1998,8 @@
       "avg_score": 0.0,
       "ok_challenges": 0,
       "total_challenges": 4,
-      "avg_latency_ms": 282,
-      "max_latency_ms": 359,
+      "avg_latency_ms": 240,
+      "max_latency_ms": 262,
       "challenge_scores": {
         "syntax_precision": 0.0,
         "weight_usage": 0.0,
@@ -1894,7 +2010,7 @@
         "syntax_precision": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 238,
+          "latency_ms": 262,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1903,7 +2019,7 @@
         "weight_usage": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 359,
+          "latency_ms": 228,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1912,7 +2028,7 @@
         "error_comprehension": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 236,
+          "latency_ms": 246,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1921,7 +2037,7 @@
         "long_form_coherence": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 296,
+          "latency_ms": 226,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1938,8 +2054,8 @@
       "avg_score": 0.0,
       "ok_challenges": 0,
       "total_challenges": 4,
-      "avg_latency_ms": 237,
-      "max_latency_ms": 272,
+      "avg_latency_ms": 226,
+      "max_latency_ms": 238,
       "challenge_scores": {
         "syntax_precision": 0.0,
         "weight_usage": 0.0,
@@ -1950,7 +2066,7 @@
         "syntax_precision": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 221,
+          "latency_ms": 216,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1959,7 +2075,7 @@
         "weight_usage": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 272,
+          "latency_ms": 238,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1968,7 +2084,7 @@
         "error_comprehension": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 232,
+          "latency_ms": 228,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1977,7 +2093,7 @@
         "long_form_coherence": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 223,
+          "latency_ms": 225,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -1994,8 +2110,8 @@
       "avg_score": 0.0,
       "ok_challenges": 0,
       "total_challenges": 4,
-      "avg_latency_ms": 236,
-      "max_latency_ms": 348,
+      "avg_latency_ms": 211,
+      "max_latency_ms": 230,
       "challenge_scores": {
         "syntax_precision": 0.0,
         "weight_usage": 0.0,
@@ -2006,7 +2122,7 @@
         "syntax_precision": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 220,
+          "latency_ms": 230,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -2015,7 +2131,7 @@
         "weight_usage": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 348,
+          "latency_ms": 209,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -2024,7 +2140,7 @@
         "error_comprehension": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 206,
+          "latency_ms": 202,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -2033,7 +2149,7 @@
         "long_form_coherence": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 172,
+          "latency_ms": 206,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -2050,8 +2166,8 @@
       "avg_score": 0.0,
       "ok_challenges": 0,
       "total_challenges": 4,
-      "avg_latency_ms": 203,
-      "max_latency_ms": 225,
+      "avg_latency_ms": 200,
+      "max_latency_ms": 236,
       "challenge_scores": {
         "syntax_precision": 0.0,
         "weight_usage": 0.0,
@@ -2062,7 +2178,7 @@
         "syntax_precision": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 225,
+          "latency_ms": 172,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -2071,7 +2187,7 @@
         "weight_usage": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 195,
+          "latency_ms": 221,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -2080,7 +2196,7 @@
         "error_comprehension": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 222,
+          "latency_ms": 236,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -2089,7 +2205,7 @@
         "long_form_coherence": {
           "ok": false,
           "score": 0.0,
-          "latency_ms": 172,
+          "latency_ms": 171,
           "payload_variant": null,
           "content_len": 0,
           "checks": {},
@@ -2105,17 +2221,17 @@
       "model": "gemini-2.5-flash-lite",
       "reasoning_level": null,
       "challenge": "error_comprehension",
-      "score": 0.5,
+      "score": 0.75,
       "checks": {
         "parses_as_python": false,
         "uses_module_weights": true,
         "adds_rmsnorm": true,
-        "no_randn_for_reference": false
+        "no_randn_for_reference": true
       },
-      "latency_ms": 15417,
+      "latency_ms": 3669,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 22268
+      "content_len": 1257
     },
     {
       "provider": "google",
@@ -2134,10 +2250,10 @@
         "uses_module_weights": true,
         "has_grid_validation": true
       },
-      "latency_ms": 10341,
+      "latency_ms": 9838,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 12272
+      "content_len": 12322
     },
     {
       "provider": "google",
@@ -2153,10 +2269,10 @@
         "no_torch_randn": true,
         "uses_rmsnorm_formula": false
       },
-      "latency_ms": 4935,
+      "latency_ms": 4729,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 4808
+      "content_len": 2409
     },
     {
       "provider": "google",
@@ -2173,15 +2289,94 @@
         "no_randn_for_reference": true,
         "uses_manual_matmul": false
       },
-      "latency_ms": 3044,
+      "latency_ms": 3665,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 2587
+      "content_len": 2486
     },
     {
       "provider": "google",
       "role": "coder",
       "model": "gemini-3-flash-preview",
+      "reasoning_level": null,
+      "challenge": "error_comprehension",
+      "score": 1.0,
+      "checks": {
+        "parses_as_python": true,
+        "uses_module_weights": true,
+        "adds_rmsnorm": true,
+        "no_randn_for_reference": true
+      },
+      "latency_ms": 6421,
+      "payload_variant": 0,
+      "ok": true,
+      "content_len": 287
+    },
+    {
+      "provider": "google",
+      "role": "coder",
+      "model": "gemini-3-flash-preview",
+      "reasoning_level": null,
+      "challenge": "long_form_coherence",
+      "score": 1.0,
+      "checks": {
+        "parses_as_python": true,
+        "starts_with_future": true,
+        "has_two_tests": true,
+        "no_randn_for_reference": true,
+        "has_reshape": true,
+        "has_permute": true,
+        "uses_module_weights": true,
+        "has_grid_validation": true
+      },
+      "latency_ms": 5025,
+      "payload_variant": 0,
+      "ok": true,
+      "content_len": 3306
+    },
+    {
+      "provider": "google",
+      "role": "coder",
+      "model": "gemini-3-flash-preview",
+      "reasoning_level": null,
+      "challenge": "syntax_precision",
+      "score": 1.0,
+      "checks": {
+        "parses_as_python": true,
+        "starts_with_future": true,
+        "has_test_function": true,
+        "no_torch_randn": true,
+        "uses_rmsnorm_formula": true
+      },
+      "latency_ms": 5402,
+      "payload_variant": 0,
+      "ok": true,
+      "content_len": 1111
+    },
+    {
+      "provider": "google",
+      "role": "coder",
+      "model": "gemini-3-flash-preview",
+      "reasoning_level": null,
+      "challenge": "weight_usage",
+      "score": 1.0,
+      "checks": {
+        "parses_as_python": true,
+        "accesses_gate_weight": true,
+        "accesses_up_weight": true,
+        "accesses_down_weight": true,
+        "no_randn_for_reference": true,
+        "uses_manual_matmul": true
+      },
+      "latency_ms": 3023,
+      "payload_variant": 0,
+      "ok": true,
+      "content_len": 1502
+    },
+    {
+      "provider": "google",
+      "role": "coder",
+      "model": "gemini-3.1-flash-lite",
       "reasoning_level": null,
       "challenge": "error_comprehension",
       "score": 0.75,
@@ -2191,89 +2386,10 @@
         "adds_rmsnorm": true,
         "no_randn_for_reference": true
       },
-      "latency_ms": 1789,
+      "latency_ms": 1602,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 460
-    },
-    {
-      "provider": "google",
-      "role": "coder",
-      "model": "gemini-3-flash-preview",
-      "reasoning_level": null,
-      "challenge": "long_form_coherence",
-      "score": 1.0,
-      "checks": {
-        "parses_as_python": true,
-        "starts_with_future": true,
-        "has_two_tests": true,
-        "no_randn_for_reference": true,
-        "has_reshape": true,
-        "has_permute": true,
-        "uses_module_weights": true,
-        "has_grid_validation": true
-      },
-      "latency_ms": 4865,
-      "payload_variant": 0,
-      "ok": true,
-      "content_len": 3500
-    },
-    {
-      "provider": "google",
-      "role": "coder",
-      "model": "gemini-3-flash-preview",
-      "reasoning_level": null,
-      "challenge": "syntax_precision",
-      "score": 1.0,
-      "checks": {
-        "parses_as_python": true,
-        "starts_with_future": true,
-        "has_test_function": true,
-        "no_torch_randn": true,
-        "uses_rmsnorm_formula": true
-      },
-      "latency_ms": 6112,
-      "payload_variant": 0,
-      "ok": true,
-      "content_len": 1178
-    },
-    {
-      "provider": "google",
-      "role": "coder",
-      "model": "gemini-3-flash-preview",
-      "reasoning_level": null,
-      "challenge": "weight_usage",
-      "score": 1.0,
-      "checks": {
-        "parses_as_python": true,
-        "accesses_gate_weight": true,
-        "accesses_up_weight": true,
-        "accesses_down_weight": true,
-        "no_randn_for_reference": true,
-        "uses_manual_matmul": true
-      },
-      "latency_ms": 2701,
-      "payload_variant": 0,
-      "ok": true,
-      "content_len": 1508
-    },
-    {
-      "provider": "google",
-      "role": "coder",
-      "model": "gemini-3.1-flash-lite",
-      "reasoning_level": null,
-      "challenge": "error_comprehension",
-      "score": 1.0,
-      "checks": {
-        "parses_as_python": true,
-        "uses_module_weights": true,
-        "adds_rmsnorm": true,
-        "no_randn_for_reference": true
-      },
-      "latency_ms": 1573,
-      "payload_variant": 0,
-      "ok": true,
-      "content_len": 518
+      "content_len": 265
     },
     {
       "provider": "google",
@@ -2292,10 +2408,10 @@
         "uses_module_weights": true,
         "has_grid_validation": true
       },
-      "latency_ms": 4041,
+      "latency_ms": 3155,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 3265
+      "content_len": 3345
     },
     {
       "provider": "google",
@@ -2311,10 +2427,10 @@
         "no_torch_randn": true,
         "uses_rmsnorm_formula": true
       },
-      "latency_ms": 2073,
+      "latency_ms": 1729,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 1119
+      "content_len": 1504
     },
     {
       "provider": "google",
@@ -2331,10 +2447,10 @@
         "no_randn_for_reference": true,
         "uses_manual_matmul": true
       },
-      "latency_ms": 1681,
+      "latency_ms": 2084,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 1500
+      "content_len": 1157
     },
     {
       "provider": "google",
@@ -2349,10 +2465,10 @@
         "adds_rmsnorm": true,
         "no_randn_for_reference": true
       },
-      "latency_ms": 1236,
+      "latency_ms": 1135,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 201
+      "content_len": 265
     },
     {
       "provider": "google",
@@ -2360,7 +2476,7 @@
       "model": "gemini-3.1-flash-lite-preview",
       "reasoning_level": null,
       "challenge": "long_form_coherence",
-      "score": 1.0,
+      "score": 0.875,
       "checks": {
         "parses_as_python": true,
         "starts_with_future": true,
@@ -2368,13 +2484,13 @@
         "no_randn_for_reference": true,
         "has_reshape": true,
         "has_permute": true,
-        "uses_module_weights": true,
+        "uses_module_weights": false,
         "has_grid_validation": true
       },
-      "latency_ms": 2451,
+      "latency_ms": 2305,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 2967
+      "content_len": 3117
     },
     {
       "provider": "google",
@@ -2390,10 +2506,10 @@
         "no_torch_randn": true,
         "uses_rmsnorm_formula": true
       },
-      "latency_ms": 1544,
+      "latency_ms": 5256,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 1119
+      "content_len": 1137
     },
     {
       "provider": "google",
@@ -2410,10 +2526,10 @@
         "no_randn_for_reference": true,
         "uses_manual_matmul": true
       },
-      "latency_ms": 1923,
+      "latency_ms": 2649,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 1490
+      "content_len": 1081
     },
     {
       "provider": "google",
@@ -2421,13 +2537,17 @@
       "model": "gemini-3.5-flash-lite",
       "reasoning_level": null,
       "challenge": "error_comprehension",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 250,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "HTTP 429: [{   \"error\": {     \"code\": 429,     \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://a"
+      "score": 0.75,
+      "checks": {
+        "parses_as_python": false,
+        "uses_module_weights": true,
+        "adds_rmsnorm": true,
+        "no_randn_for_reference": true
+      },
+      "latency_ms": 914,
+      "payload_variant": 0,
+      "ok": true,
+      "content_len": 428
     },
     {
       "provider": "google",
@@ -2446,10 +2566,10 @@
         "uses_module_weights": true,
         "has_grid_validation": true
       },
-      "latency_ms": 3445,
+      "latency_ms": 6666,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 4191
+      "content_len": 4356
     },
     {
       "provider": "google",
@@ -2457,13 +2577,18 @@
       "model": "gemini-3.5-flash-lite",
       "reasoning_level": null,
       "challenge": "syntax_precision",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 377,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "HTTP 429: [{   \"error\": {     \"code\": 429,     \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://a"
+      "score": 1.0,
+      "checks": {
+        "parses_as_python": true,
+        "starts_with_future": true,
+        "has_test_function": true,
+        "no_torch_randn": true,
+        "uses_rmsnorm_formula": true
+      },
+      "latency_ms": 1532,
+      "payload_variant": 0,
+      "ok": true,
+      "content_len": 897
     },
     {
       "provider": "google",
@@ -2471,13 +2596,19 @@
       "model": "gemini-3.5-flash-lite",
       "reasoning_level": null,
       "challenge": "weight_usage",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 307,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "HTTP 429: [{   \"error\": {     \"code\": 429,     \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://a"
+      "score": 1.0,
+      "checks": {
+        "parses_as_python": true,
+        "accesses_gate_weight": true,
+        "accesses_up_weight": true,
+        "accesses_down_weight": true,
+        "no_randn_for_reference": true,
+        "uses_manual_matmul": true
+      },
+      "latency_ms": 1425,
+      "payload_variant": 0,
+      "ok": true,
+      "content_len": 1183
     },
     {
       "provider": "google",
@@ -2485,13 +2616,17 @@
       "model": "gemini-3.6-flash",
       "reasoning_level": null,
       "challenge": "error_comprehension",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 929,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "HTTP 503: [{   \"error\": {     \"code\": 503,     \"message\": \"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\",     \"status\": \""
+      "score": 1.0,
+      "checks": {
+        "parses_as_python": true,
+        "uses_module_weights": true,
+        "adds_rmsnorm": true,
+        "no_randn_for_reference": true
+      },
+      "latency_ms": 60664,
+      "payload_variant": 0,
+      "ok": true,
+      "content_len": 268
     },
     {
       "provider": "google",
@@ -2510,10 +2645,10 @@
         "uses_module_weights": true,
         "has_grid_validation": true
       },
-      "latency_ms": 14232,
+      "latency_ms": 10717,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 3605
+      "content_len": 4235
     },
     {
       "provider": "google",
@@ -2529,10 +2664,10 @@
         "no_torch_randn": true,
         "uses_rmsnorm_formula": true
       },
-      "latency_ms": 11160,
+      "latency_ms": 19700,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 895
+      "content_len": 960
     },
     {
       "provider": "google",
@@ -2549,10 +2684,10 @@
         "no_randn_for_reference": true,
         "uses_manual_matmul": true
       },
-      "latency_ms": 2871,
+      "latency_ms": 20388,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 1371
+      "content_len": 1197
     },
     {
       "provider": "google",
@@ -2562,7 +2697,7 @@
       "challenge": "error_comprehension",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 12298,
+      "latency_ms": 7572,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -2576,7 +2711,7 @@
       "challenge": "long_form_coherence",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 120199,
+      "latency_ms": 120209,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -2590,11 +2725,11 @@
       "challenge": "syntax_precision",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 23801,
+      "latency_ms": 120203,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
-      "error": "HTTP 503: [{   \"error\": {     \"code\": 503,     \"message\": \"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\",     \"status\": \""
+      "error": "The read operation timed out"
     },
     {
       "provider": "google",
@@ -2604,11 +2739,11 @@
       "challenge": "weight_usage",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 11081,
+      "latency_ms": 120198,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
-      "error": "HTTP 503: [{   \"error\": {     \"code\": 503,     \"message\": \"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\",     \"status\": \""
+      "error": "The read operation timed out"
     },
     {
       "provider": "google",
@@ -2618,7 +2753,7 @@
       "challenge": "error_comprehension",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 232,
+      "latency_ms": 228,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -2632,7 +2767,7 @@
       "challenge": "long_form_coherence",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 223,
+      "latency_ms": 225,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -2646,7 +2781,7 @@
       "challenge": "syntax_precision",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 221,
+      "latency_ms": 216,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -2660,7 +2795,7 @@
       "challenge": "weight_usage",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 272,
+      "latency_ms": 238,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -2674,7 +2809,7 @@
       "challenge": "error_comprehension",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 222,
+      "latency_ms": 236,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -2686,6 +2821,20 @@
       "model": "gemini-4-carbon-cyber-permissive",
       "reasoning_level": null,
       "challenge": "long_form_coherence",
+      "score": 0.0,
+      "checks": {},
+      "latency_ms": 171,
+      "payload_variant": null,
+      "ok": false,
+      "content_len": 0,
+      "error": "HTTP 404: [{   \"error\": {     \"code\": 404,     \"message\": \"models/gemini-4-carbon-cyber-permissive is not found for API version v1main, or is not supported for generateContent. Call ModelSer"
+    },
+    {
+      "provider": "google",
+      "role": "coder",
+      "model": "gemini-4-carbon-cyber-permissive",
+      "reasoning_level": null,
+      "challenge": "syntax_precision",
       "score": 0.0,
       "checks": {},
       "latency_ms": 172,
@@ -2699,24 +2848,10 @@
       "role": "coder",
       "model": "gemini-4-carbon-cyber-permissive",
       "reasoning_level": null,
-      "challenge": "syntax_precision",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 225,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "HTTP 404: [{   \"error\": {     \"code\": 404,     \"message\": \"models/gemini-4-carbon-cyber-permissive is not found for API version v1main, or is not supported for generateContent. Call ModelSer"
-    },
-    {
-      "provider": "google",
-      "role": "coder",
-      "model": "gemini-4-carbon-cyber-permissive",
-      "reasoning_level": null,
       "challenge": "weight_usage",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 195,
+      "latency_ms": 221,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -2728,17 +2863,13 @@
       "model": "gemini-4-helium",
       "reasoning_level": null,
       "challenge": "error_comprehension",
-      "score": 0.75,
-      "checks": {
-        "parses_as_python": false,
-        "uses_module_weights": true,
-        "adds_rmsnorm": true,
-        "no_randn_for_reference": true
-      },
-      "latency_ms": 35213,
-      "payload_variant": 0,
-      "ok": true,
-      "content_len": 154
+      "score": 0.0,
+      "checks": {},
+      "latency_ms": 5243,
+      "payload_variant": null,
+      "ok": false,
+      "content_len": 0,
+      "error": "HTTP 503: [{   \"error\": {     \"code\": 503,     \"message\": \"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\",     \"status\": \""
     },
     {
       "provider": "google",
@@ -2757,10 +2888,10 @@
         "uses_module_weights": true,
         "has_grid_validation": true
       },
-      "latency_ms": 74213,
+      "latency_ms": 5121,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 3728
+      "content_len": 3652
     },
     {
       "provider": "google",
@@ -2776,10 +2907,10 @@
         "no_torch_randn": true,
         "uses_rmsnorm_formula": true
       },
-      "latency_ms": 59128,
+      "latency_ms": 5006,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 1130
+      "content_len": 1132
     },
     {
       "provider": "google",
@@ -2796,10 +2927,10 @@
         "no_randn_for_reference": true,
         "uses_manual_matmul": true
       },
-      "latency_ms": 50584,
+      "latency_ms": 5763,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 879
+      "content_len": 674
     },
     {
       "provider": "google",
@@ -2807,17 +2938,13 @@
       "model": "gemini-4-hydrogen",
       "reasoning_level": null,
       "challenge": "error_comprehension",
-      "score": 1.0,
-      "checks": {
-        "parses_as_python": true,
-        "uses_module_weights": true,
-        "adds_rmsnorm": true,
-        "no_randn_for_reference": true
-      },
-      "latency_ms": 95536,
-      "payload_variant": 0,
-      "ok": true,
-      "content_len": 447
+      "score": 0.0,
+      "checks": {},
+      "latency_ms": 120196,
+      "payload_variant": null,
+      "ok": false,
+      "content_len": 0,
+      "error": "The read operation timed out"
     },
     {
       "provider": "google",
@@ -2836,10 +2963,10 @@
         "uses_module_weights": true,
         "has_grid_validation": true
       },
-      "latency_ms": 118688,
+      "latency_ms": 44681,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 3075
+      "content_len": 3216
     },
     {
       "provider": "google",
@@ -2847,13 +2974,18 @@
       "model": "gemini-4-hydrogen",
       "reasoning_level": null,
       "challenge": "syntax_precision",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 120122,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "The read operation timed out"
+      "score": 0.8,
+      "checks": {
+        "parses_as_python": true,
+        "starts_with_future": true,
+        "has_test_function": true,
+        "no_torch_randn": true,
+        "uses_rmsnorm_formula": false
+      },
+      "latency_ms": 40953,
+      "payload_variant": 0,
+      "ok": true,
+      "content_len": 852
     },
     {
       "provider": "google",
@@ -2863,7 +2995,7 @@
       "challenge": "weight_usage",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 120121,
+      "latency_ms": 120196,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -2877,7 +3009,7 @@
       "challenge": "error_comprehension",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 236,
+      "latency_ms": 246,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -2891,7 +3023,7 @@
       "challenge": "long_form_coherence",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 296,
+      "latency_ms": 226,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -2905,7 +3037,7 @@
       "challenge": "syntax_precision",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 238,
+      "latency_ms": 262,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -2919,7 +3051,7 @@
       "challenge": "weight_usage",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 359,
+      "latency_ms": 228,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -2931,6 +3063,20 @@
       "model": "gemini-4-neon-cyber-permissive",
       "reasoning_level": null,
       "challenge": "error_comprehension",
+      "score": 0.0,
+      "checks": {},
+      "latency_ms": 202,
+      "payload_variant": null,
+      "ok": false,
+      "content_len": 0,
+      "error": "HTTP 404: [{   \"error\": {     \"code\": 404,     \"message\": \"models/gemini-4-neon-cyber-permissive is not found for API version v1main, or is not supported for generateContent. Call ModelServi"
+    },
+    {
+      "provider": "google",
+      "role": "coder",
+      "model": "gemini-4-neon-cyber-permissive",
+      "reasoning_level": null,
+      "challenge": "long_form_coherence",
       "score": 0.0,
       "checks": {},
       "latency_ms": 206,
@@ -2944,24 +3090,10 @@
       "role": "coder",
       "model": "gemini-4-neon-cyber-permissive",
       "reasoning_level": null,
-      "challenge": "long_form_coherence",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 172,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "HTTP 404: [{   \"error\": {     \"code\": 404,     \"message\": \"models/gemini-4-neon-cyber-permissive is not found for API version v1main, or is not supported for generateContent. Call ModelServi"
-    },
-    {
-      "provider": "google",
-      "role": "coder",
-      "model": "gemini-4-neon-cyber-permissive",
-      "reasoning_level": null,
       "challenge": "syntax_precision",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 220,
+      "latency_ms": 230,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -2975,7 +3107,7 @@
       "challenge": "weight_usage",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 348,
+      "latency_ms": 209,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -2987,13 +3119,17 @@
       "model": "gemini-flash-lite-latest",
       "reasoning_level": null,
       "challenge": "error_comprehension",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 316,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "HTTP 429: [{   \"error\": {     \"code\": 429,     \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://a"
+      "score": 1.0,
+      "checks": {
+        "parses_as_python": true,
+        "uses_module_weights": true,
+        "adds_rmsnorm": true,
+        "no_randn_for_reference": true
+      },
+      "latency_ms": 1632,
+      "payload_variant": 0,
+      "ok": true,
+      "content_len": 1031
     },
     {
       "provider": "google",
@@ -3001,13 +3137,21 @@
       "model": "gemini-flash-lite-latest",
       "reasoning_level": null,
       "challenge": "long_form_coherence",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 249,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "HTTP 429: [{   \"error\": {     \"code\": 429,     \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://a"
+      "score": 1.0,
+      "checks": {
+        "parses_as_python": true,
+        "starts_with_future": true,
+        "has_two_tests": true,
+        "no_randn_for_reference": true,
+        "has_reshape": true,
+        "has_permute": true,
+        "uses_module_weights": true,
+        "has_grid_validation": true
+      },
+      "latency_ms": 10756,
+      "payload_variant": 0,
+      "ok": true,
+      "content_len": 4710
     },
     {
       "provider": "google",
@@ -3015,9 +3159,127 @@
       "model": "gemini-flash-lite-latest",
       "reasoning_level": null,
       "challenge": "syntax_precision",
+      "score": 1.0,
+      "checks": {
+        "parses_as_python": true,
+        "starts_with_future": true,
+        "has_test_function": true,
+        "no_torch_randn": true,
+        "uses_rmsnorm_formula": true
+      },
+      "latency_ms": 1223,
+      "payload_variant": 0,
+      "ok": true,
+      "content_len": 897
+    },
+    {
+      "provider": "google",
+      "role": "coder",
+      "model": "gemini-flash-lite-latest",
+      "reasoning_level": null,
+      "challenge": "weight_usage",
+      "score": 1.0,
+      "checks": {
+        "parses_as_python": true,
+        "accesses_gate_weight": true,
+        "accesses_up_weight": true,
+        "accesses_down_weight": true,
+        "no_randn_for_reference": true,
+        "uses_manual_matmul": true
+      },
+      "latency_ms": 1371,
+      "payload_variant": 0,
+      "ok": true,
+      "content_len": 1084
+    },
+    {
+      "provider": "google",
+      "role": "coder",
+      "model": "gemini-helium",
+      "reasoning_level": null,
+      "challenge": "error_comprehension",
+      "score": 1.0,
+      "checks": {
+        "parses_as_python": true,
+        "uses_module_weights": true,
+        "adds_rmsnorm": true,
+        "no_randn_for_reference": true
+      },
+      "latency_ms": 36662,
+      "payload_variant": 0,
+      "ok": true,
+      "content_len": 548
+    },
+    {
+      "provider": "google",
+      "role": "coder",
+      "model": "gemini-helium",
+      "reasoning_level": null,
+      "challenge": "long_form_coherence",
+      "score": 1.0,
+      "checks": {
+        "parses_as_python": true,
+        "starts_with_future": true,
+        "has_two_tests": true,
+        "no_randn_for_reference": true,
+        "has_reshape": true,
+        "has_permute": true,
+        "uses_module_weights": true,
+        "has_grid_validation": true
+      },
+      "latency_ms": 3736,
+      "payload_variant": 0,
+      "ok": true,
+      "content_len": 3326
+    },
+    {
+      "provider": "google",
+      "role": "coder",
+      "model": "gemini-helium",
+      "reasoning_level": null,
+      "challenge": "syntax_precision",
+      "score": 1.0,
+      "checks": {
+        "parses_as_python": true,
+        "starts_with_future": true,
+        "has_test_function": true,
+        "no_torch_randn": true,
+        "uses_rmsnorm_formula": true
+      },
+      "latency_ms": 3098,
+      "payload_variant": 0,
+      "ok": true,
+      "content_len": 1104
+    },
+    {
+      "provider": "google",
+      "role": "coder",
+      "model": "gemini-helium",
+      "reasoning_level": null,
+      "challenge": "weight_usage",
+      "score": 1.0,
+      "checks": {
+        "parses_as_python": true,
+        "accesses_gate_weight": true,
+        "accesses_up_weight": true,
+        "accesses_down_weight": true,
+        "no_randn_for_reference": true,
+        "uses_manual_matmul": true
+      },
+      "latency_ms": 41897,
+      "payload_variant": 0,
+      "ok": true,
+      "content_len": 925
+    },
+    {
+      "provider": "google",
+      "role": "coder",
+      "model": "gemini-omni-1.2-flash",
+      "reasoning_level": null,
+      "challenge": "error_comprehension",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 224,
+      "latency_ms": 220,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -3026,7 +3288,35 @@
     {
       "provider": "google",
       "role": "coder",
-      "model": "gemini-flash-lite-latest",
+      "model": "gemini-omni-1.2-flash",
+      "reasoning_level": null,
+      "challenge": "long_form_coherence",
+      "score": 0.0,
+      "checks": {},
+      "latency_ms": 203,
+      "payload_variant": null,
+      "ok": false,
+      "content_len": 0,
+      "error": "HTTP 429: [{   \"error\": {     \"code\": 429,     \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://a"
+    },
+    {
+      "provider": "google",
+      "role": "coder",
+      "model": "gemini-omni-1.2-flash",
+      "reasoning_level": null,
+      "challenge": "syntax_precision",
+      "score": 0.0,
+      "checks": {},
+      "latency_ms": 241,
+      "payload_variant": null,
+      "ok": false,
+      "content_len": 0,
+      "error": "HTTP 429: [{   \"error\": {     \"code\": 429,     \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://a"
+    },
+    {
+      "provider": "google",
+      "role": "coder",
+      "model": "gemini-omni-1.2-flash",
       "reasoning_level": null,
       "challenge": "weight_usage",
       "score": 0.0,
@@ -3040,137 +3330,16 @@
     {
       "provider": "google",
       "role": "coder",
-      "model": "gemini-helium",
-      "reasoning_level": null,
-      "challenge": "error_comprehension",
-      "score": 0.75,
-      "checks": {
-        "parses_as_python": false,
-        "uses_module_weights": true,
-        "adds_rmsnorm": true,
-        "no_randn_for_reference": true
-      },
-      "latency_ms": 19549,
-      "payload_variant": 0,
-      "ok": true,
-      "content_len": 154
-    },
-    {
-      "provider": "google",
-      "role": "coder",
-      "model": "gemini-helium",
-      "reasoning_level": null,
-      "challenge": "long_form_coherence",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 120196,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "The read operation timed out"
-    },
-    {
-      "provider": "google",
-      "role": "coder",
-      "model": "gemini-helium",
-      "reasoning_level": null,
-      "challenge": "syntax_precision",
-      "score": 0.8,
-      "checks": {
-        "parses_as_python": true,
-        "starts_with_future": true,
-        "has_test_function": true,
-        "no_torch_randn": true,
-        "uses_rmsnorm_formula": false
-      },
-      "latency_ms": 45955,
-      "payload_variant": 0,
-      "ok": true,
-      "content_len": 923
-    },
-    {
-      "provider": "google",
-      "role": "coder",
-      "model": "gemini-helium",
-      "reasoning_level": null,
-      "challenge": "weight_usage",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 3584,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "HTTP 503: [{   \"error\": {     \"code\": 503,     \"message\": \"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\",     \"status\": \""
-    },
-    {
-      "provider": "google",
-      "role": "coder",
-      "model": "gemini-omni-1.2-flash",
-      "reasoning_level": null,
-      "challenge": "error_comprehension",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 257,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "HTTP 429: [{   \"error\": {     \"code\": 429,     \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://a"
-    },
-    {
-      "provider": "google",
-      "role": "coder",
-      "model": "gemini-omni-1.2-flash",
-      "reasoning_level": null,
-      "challenge": "long_form_coherence",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 218,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "HTTP 429: [{   \"error\": {     \"code\": 429,     \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://a"
-    },
-    {
-      "provider": "google",
-      "role": "coder",
-      "model": "gemini-omni-1.2-flash",
-      "reasoning_level": null,
-      "challenge": "syntax_precision",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 194,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "HTTP 429: [{   \"error\": {     \"code\": 429,     \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://a"
-    },
-    {
-      "provider": "google",
-      "role": "coder",
-      "model": "gemini-omni-1.2-flash",
-      "reasoning_level": null,
-      "challenge": "weight_usage",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 319,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "HTTP 429: [{   \"error\": {     \"code\": 429,     \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://a"
-    },
-    {
-      "provider": "google",
-      "role": "coder",
       "model": "gemma-4-26b-a4b-it",
       "reasoning_level": null,
       "challenge": "error_comprehension",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 120531,
+      "latency_ms": 914,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
-      "error": "The read operation timed out"
+      "error": "HTTP 503: [{   \"error\": {     \"code\": 503,     \"message\": \"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\",     \"status\": \""
     },
     {
       "provider": "google",
@@ -3189,10 +3358,10 @@
         "uses_module_weights": true,
         "has_grid_validation": true
       },
-      "latency_ms": 94603,
+      "latency_ms": 73426,
       "payload_variant": 1,
       "ok": true,
-      "content_len": 12724
+      "content_len": 10186
     },
     {
       "provider": "google",
@@ -3202,7 +3371,7 @@
       "challenge": "syntax_precision",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 1085,
+      "latency_ms": 832,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -3212,62 +3381,6 @@
       "provider": "google",
       "role": "coder",
       "model": "gemma-4-26b-a4b-it",
-      "reasoning_level": null,
-      "challenge": "weight_usage",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 637,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "HTTP 503: [{   \"error\": {     \"code\": 503,     \"message\": \"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\",     \"status\": \""
-    },
-    {
-      "provider": "google",
-      "role": "coder",
-      "model": "gemma-4-31b-it",
-      "reasoning_level": null,
-      "challenge": "error_comprehension",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 36751,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "HTTP 503: [{   \"error\": {     \"code\": 503,     \"message\": \"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\",     \"status\": \""
-    },
-    {
-      "provider": "google",
-      "role": "coder",
-      "model": "gemma-4-31b-it",
-      "reasoning_level": null,
-      "challenge": "long_form_coherence",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 850,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "HTTP 503: [{   \"error\": {     \"code\": 503,     \"message\": \"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\",     \"status\": \""
-    },
-    {
-      "provider": "google",
-      "role": "coder",
-      "model": "gemma-4-31b-it",
-      "reasoning_level": null,
-      "challenge": "syntax_precision",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 38119,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "HTTP 503: [{   \"error\": {     \"code\": 503,     \"message\": \"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\",     \"status\": \""
-    },
-    {
-      "provider": "google",
-      "role": "coder",
-      "model": "gemma-4-31b-it",
       "reasoning_level": null,
       "challenge": "weight_usage",
       "score": 0.8333333333333334,
@@ -3279,48 +3392,76 @@
         "no_randn_for_reference": true,
         "uses_manual_matmul": true
       },
-      "latency_ms": 54695,
+      "latency_ms": 68235,
       "payload_variant": 1,
       "ok": true,
-      "content_len": 2697
+      "content_len": 6871
     },
     {
-      "provider": "nvidia",
+      "provider": "google",
       "role": "coder",
-      "model": "minimaxai/minimax-m3.1-flash",
+      "model": "gemma-4-31b-it",
       "reasoning_level": null,
       "challenge": "error_comprehension",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 120194,
+      "latency_ms": 30714,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
-      "error": "The read operation timed out"
+      "error": "HTTP 503: [{   \"error\": {     \"code\": 503,     \"message\": \"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\",     \"status\": \""
     },
     {
-      "provider": "nvidia",
+      "provider": "google",
       "role": "coder",
-      "model": "minimaxai/minimax-m3.1-flash",
+      "model": "gemma-4-31b-it",
       "reasoning_level": null,
       "challenge": "long_form_coherence",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 150,
+      "latency_ms": 36250,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
-      "error": "HTTP 429: {\"status\":429,\"title\":\"Too Many Requests\"}"
+      "error": "HTTP 503: [{   \"error\": {     \"code\": 503,     \"message\": \"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\",     \"status\": \""
+    },
+    {
+      "provider": "google",
+      "role": "coder",
+      "model": "gemma-4-31b-it",
+      "reasoning_level": null,
+      "challenge": "syntax_precision",
+      "score": 0.0,
+      "checks": {},
+      "latency_ms": 120356,
+      "payload_variant": null,
+      "ok": false,
+      "content_len": 0,
+      "error": "The read operation timed out"
+    },
+    {
+      "provider": "google",
+      "role": "coder",
+      "model": "gemma-4-31b-it",
+      "reasoning_level": null,
+      "challenge": "weight_usage",
+      "score": 0.0,
+      "checks": {},
+      "latency_ms": 637,
+      "payload_variant": null,
+      "ok": false,
+      "content_len": 0,
+      "error": "HTTP 503: [{   \"error\": {     \"code\": 503,     \"message\": \"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\",     \"status\": \""
     },
     {
       "provider": "nvidia",
       "role": "coder",
       "model": "minimaxai/minimax-m3.1-flash",
       "reasoning_level": null,
-      "challenge": "syntax_precision",
+      "challenge": "error_comprehension",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 120195,
+      "latency_ms": 120218,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -3330,90 +3471,6 @@
       "provider": "nvidia",
       "role": "coder",
       "model": "minimaxai/minimax-m3.1-flash",
-      "reasoning_level": null,
-      "challenge": "weight_usage",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 120193,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "The read operation timed out"
-    },
-    {
-      "provider": "nvidia",
-      "role": "coder",
-      "model": "mistralai/mistral-large-4-1t-a52b",
-      "reasoning_level": null,
-      "challenge": "error_comprehension",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 122,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "HTTP 410: {\"type\":\"about:blank\",\"title\":\"Gone\",\"status\":410,\"detail\":\"The model 'mistralai/mistral-large-4-1t-a52b' has reached its end of life on 2026-12-15T09:00:00Z and is no longer avail"
-    },
-    {
-      "provider": "nvidia",
-      "role": "coder",
-      "model": "mistralai/mistral-large-4-1t-a52b",
-      "reasoning_level": null,
-      "challenge": "long_form_coherence",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 117,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "HTTP 410: {\"type\":\"about:blank\",\"title\":\"Gone\",\"status\":410,\"detail\":\"The model 'mistralai/mistral-large-4-1t-a52b' has reached its end of life on 2026-12-15T09:00:00Z and is no longer avail"
-    },
-    {
-      "provider": "nvidia",
-      "role": "coder",
-      "model": "mistralai/mistral-large-4-1t-a52b",
-      "reasoning_level": null,
-      "challenge": "syntax_precision",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 104,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "HTTP 410: {\"type\":\"about:blank\",\"title\":\"Gone\",\"status\":410,\"detail\":\"The model 'mistralai/mistral-large-4-1t-a52b' has reached its end of life on 2026-12-15T09:00:00Z and is no longer avail"
-    },
-    {
-      "provider": "nvidia",
-      "role": "coder",
-      "model": "mistralai/mistral-large-4-1t-a52b",
-      "reasoning_level": null,
-      "challenge": "weight_usage",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 118,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "HTTP 410: {\"type\":\"about:blank\",\"title\":\"Gone\",\"status\":410,\"detail\":\"The model 'mistralai/mistral-large-4-1t-a52b' has reached its end of life on 2026-12-15T09:00:00Z and is no longer avail"
-    },
-    {
-      "provider": "nvidia",
-      "role": "coder",
-      "model": "moonshotai/kimi-k3.1-pro",
-      "reasoning_level": null,
-      "challenge": "error_comprehension",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 120147,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "The read operation timed out"
-    },
-    {
-      "provider": "nvidia",
-      "role": "coder",
-      "model": "moonshotai/kimi-k3.1-pro",
       "reasoning_level": null,
       "challenge": "long_form_coherence",
       "score": 0.0,
@@ -3427,12 +3484,124 @@
     {
       "provider": "nvidia",
       "role": "coder",
+      "model": "minimaxai/minimax-m3.1-flash",
+      "reasoning_level": null,
+      "challenge": "syntax_precision",
+      "score": 0.0,
+      "checks": {},
+      "latency_ms": 120205,
+      "payload_variant": null,
+      "ok": false,
+      "content_len": 0,
+      "error": "The read operation timed out"
+    },
+    {
+      "provider": "nvidia",
+      "role": "coder",
+      "model": "minimaxai/minimax-m3.1-flash",
+      "reasoning_level": null,
+      "challenge": "weight_usage",
+      "score": 0.0,
+      "checks": {},
+      "latency_ms": 120146,
+      "payload_variant": null,
+      "ok": false,
+      "content_len": 0,
+      "error": "The read operation timed out"
+    },
+    {
+      "provider": "nvidia",
+      "role": "coder",
+      "model": "mistralai/mistral-large-4-1t-a52b",
+      "reasoning_level": null,
+      "challenge": "error_comprehension",
+      "score": 0.0,
+      "checks": {},
+      "latency_ms": 116,
+      "payload_variant": null,
+      "ok": false,
+      "content_len": 0,
+      "error": "HTTP 410: {\"type\":\"about:blank\",\"title\":\"Gone\",\"status\":410,\"detail\":\"The model 'mistralai/mistral-large-4-1t-a52b' has reached its end of life on 2026-12-15T09:00:00Z and is no longer avail"
+    },
+    {
+      "provider": "nvidia",
+      "role": "coder",
+      "model": "mistralai/mistral-large-4-1t-a52b",
+      "reasoning_level": null,
+      "challenge": "long_form_coherence",
+      "score": 0.0,
+      "checks": {},
+      "latency_ms": 123,
+      "payload_variant": null,
+      "ok": false,
+      "content_len": 0,
+      "error": "HTTP 410: {\"type\":\"about:blank\",\"title\":\"Gone\",\"status\":410,\"detail\":\"The model 'mistralai/mistral-large-4-1t-a52b' has reached its end of life on 2026-12-15T09:00:00Z and is no longer avail"
+    },
+    {
+      "provider": "nvidia",
+      "role": "coder",
+      "model": "mistralai/mistral-large-4-1t-a52b",
+      "reasoning_level": null,
+      "challenge": "syntax_precision",
+      "score": 0.0,
+      "checks": {},
+      "latency_ms": 140,
+      "payload_variant": null,
+      "ok": false,
+      "content_len": 0,
+      "error": "HTTP 410: {\"type\":\"about:blank\",\"title\":\"Gone\",\"status\":410,\"detail\":\"The model 'mistralai/mistral-large-4-1t-a52b' has reached its end of life on 2026-12-15T09:00:00Z and is no longer avail"
+    },
+    {
+      "provider": "nvidia",
+      "role": "coder",
+      "model": "mistralai/mistral-large-4-1t-a52b",
+      "reasoning_level": null,
+      "challenge": "weight_usage",
+      "score": 0.0,
+      "checks": {},
+      "latency_ms": 116,
+      "payload_variant": null,
+      "ok": false,
+      "content_len": 0,
+      "error": "HTTP 410: {\"type\":\"about:blank\",\"title\":\"Gone\",\"status\":410,\"detail\":\"The model 'mistralai/mistral-large-4-1t-a52b' has reached its end of life on 2026-12-15T09:00:00Z and is no longer avail"
+    },
+    {
+      "provider": "nvidia",
+      "role": "coder",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "reasoning_level": null,
+      "challenge": "error_comprehension",
+      "score": 0.0,
+      "checks": {},
+      "latency_ms": 120188,
+      "payload_variant": null,
+      "ok": false,
+      "content_len": 0,
+      "error": "The read operation timed out"
+    },
+    {
+      "provider": "nvidia",
+      "role": "coder",
+      "model": "moonshotai/kimi-k3.1-pro",
+      "reasoning_level": null,
+      "challenge": "long_form_coherence",
+      "score": 0.0,
+      "checks": {},
+      "latency_ms": 120177,
+      "payload_variant": null,
+      "ok": false,
+      "content_len": 0,
+      "error": "The read operation timed out"
+    },
+    {
+      "provider": "nvidia",
+      "role": "coder",
       "model": "moonshotai/kimi-k3.1-pro",
       "reasoning_level": null,
       "challenge": "syntax_precision",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 120123,
+      "latency_ms": 120133,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -3446,7 +3615,7 @@
       "challenge": "weight_usage",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 120167,
+      "latency_ms": 120172,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -3460,7 +3629,7 @@
       "challenge": "error_comprehension",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 464,
+      "latency_ms": 497,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -3474,7 +3643,7 @@
       "challenge": "long_form_coherence",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 494,
+      "latency_ms": 535,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -3488,11 +3657,11 @@
       "challenge": "syntax_precision",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 254,
+      "latency_ms": 531,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
-      "error": "HTTP 502: {\"type\":\"about:blank\",\"title\":\"Bad Gateway\",\"status\":502,\"detail\":\"Upstream request failed.\"} "
+      "error": "HTTP 400: {\"status\":400,\"title\":\"Bad Request\",\"detail\":\"Function id '499210d3-3bf7-44bf-88b5-9460edfa8a38': DEGRADED function cannot be invoked\"}"
     },
     {
       "provider": "nvidia",
@@ -3502,7 +3671,7 @@
       "challenge": "weight_usage",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 483,
+      "latency_ms": 524,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -3521,7 +3690,7 @@
         "adds_rmsnorm": true,
         "no_randn_for_reference": true
       },
-      "latency_ms": 1702,
+      "latency_ms": 1837,
       "payload_variant": 0,
       "ok": true,
       "content_len": 307
@@ -3543,10 +3712,10 @@
         "uses_module_weights": false,
         "has_grid_validation": true
       },
-      "latency_ms": 11466,
+      "latency_ms": 6558,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 2923
+      "content_len": 2470
     },
     {
       "provider": "nvidia",
@@ -3562,10 +3731,10 @@
         "no_torch_randn": true,
         "uses_rmsnorm_formula": false
       },
-      "latency_ms": 5832,
+      "latency_ms": 2135,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 909
+      "content_len": 702
     },
     {
       "provider": "nvidia",
@@ -3573,19 +3742,19 @@
       "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
       "reasoning_level": null,
       "challenge": "weight_usage",
-      "score": 0.8333333333333334,
+      "score": 1.0,
       "checks": {
         "parses_as_python": true,
         "accesses_gate_weight": true,
         "accesses_up_weight": true,
         "accesses_down_weight": true,
         "no_randn_for_reference": true,
-        "uses_manual_matmul": false
+        "uses_manual_matmul": true
       },
-      "latency_ms": 3373,
+      "latency_ms": 3563,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 1041
+      "content_len": 1664
     },
     {
       "provider": "nvidia",
@@ -3593,13 +3762,17 @@
       "model": "nvidia/nemotron-3-ultra-550b-a55b",
       "reasoning_level": null,
       "challenge": "error_comprehension",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 206,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "HTTP 404: {\"status\":404,\"title\":\"Not Found\",\"detail\":\"Function '8c5526a6-7ce6-4d65-b5d6-62c72144cf15': Not found for account 'oHZ-ThxADWBY_HObezTL_nBqHYCVULcv0eDojne2MrU'\"}"
+      "score": 0.75,
+      "checks": {
+        "parses_as_python": false,
+        "uses_module_weights": true,
+        "adds_rmsnorm": true,
+        "no_randn_for_reference": true
+      },
+      "latency_ms": 1455,
+      "payload_variant": 0,
+      "ok": true,
+      "content_len": 250
     },
     {
       "provider": "nvidia",
@@ -3607,13 +3780,21 @@
       "model": "nvidia/nemotron-3-ultra-550b-a55b",
       "reasoning_level": null,
       "challenge": "long_form_coherence",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 203,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "HTTP 404: {\"status\":404,\"title\":\"Not Found\",\"detail\":\"Function '8c5526a6-7ce6-4d65-b5d6-62c72144cf15': Not found for account 'oHZ-ThxADWBY_HObezTL_nBqHYCVULcv0eDojne2MrU'\"}"
+      "score": 1.0,
+      "checks": {
+        "parses_as_python": true,
+        "starts_with_future": true,
+        "has_two_tests": true,
+        "no_randn_for_reference": true,
+        "has_reshape": true,
+        "has_permute": true,
+        "uses_module_weights": true,
+        "has_grid_validation": true
+      },
+      "latency_ms": 13565,
+      "payload_variant": 0,
+      "ok": true,
+      "content_len": 4247
     },
     {
       "provider": "nvidia",
@@ -3621,13 +3802,18 @@
       "model": "nvidia/nemotron-3-ultra-550b-a55b",
       "reasoning_level": null,
       "challenge": "syntax_precision",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 218,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "HTTP 404: {\"status\":404,\"title\":\"Not Found\",\"detail\":\"Function '8c5526a6-7ce6-4d65-b5d6-62c72144cf15': Not found for account 'oHZ-ThxADWBY_HObezTL_nBqHYCVULcv0eDojne2MrU'\"}"
+      "score": 1.0,
+      "checks": {
+        "parses_as_python": true,
+        "starts_with_future": true,
+        "has_test_function": true,
+        "no_torch_randn": true,
+        "uses_rmsnorm_formula": true
+      },
+      "latency_ms": 6432,
+      "payload_variant": 0,
+      "ok": true,
+      "content_len": 809
     },
     {
       "provider": "nvidia",
@@ -3635,13 +3821,19 @@
       "model": "nvidia/nemotron-3-ultra-550b-a55b",
       "reasoning_level": null,
       "challenge": "weight_usage",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 211,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "HTTP 404: {\"status\":404,\"title\":\"Not Found\",\"detail\":\"Function '8c5526a6-7ce6-4d65-b5d6-62c72144cf15': Not found for account 'oHZ-ThxADWBY_HObezTL_nBqHYCVULcv0eDojne2MrU'\"}"
+      "score": 1.0,
+      "checks": {
+        "parses_as_python": true,
+        "accesses_gate_weight": true,
+        "accesses_up_weight": true,
+        "accesses_down_weight": true,
+        "no_randn_for_reference": true,
+        "uses_manual_matmul": true
+      },
+      "latency_ms": 7193,
+      "payload_variant": 0,
+      "ok": true,
+      "content_len": 1455
     },
     {
       "provider": "nvidia",
@@ -3651,7 +3843,7 @@
       "challenge": "error_comprehension",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 120116,
+      "latency_ms": 120195,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -3665,7 +3857,7 @@
       "challenge": "long_form_coherence",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 120118,
+      "latency_ms": 120210,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -3679,7 +3871,7 @@
       "challenge": "syntax_precision",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 120207,
+      "latency_ms": 120167,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -3693,7 +3885,7 @@
       "challenge": "weight_usage",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 120211,
+      "latency_ms": 120253,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -3712,10 +3904,10 @@
         "adds_rmsnorm": true,
         "no_randn_for_reference": true
       },
-      "latency_ms": 1248,
+      "latency_ms": 1544,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 324
+      "content_len": 288
     },
     {
       "provider": "nvidia",
@@ -3734,10 +3926,10 @@
         "uses_module_weights": true,
         "has_grid_validation": true
       },
-      "latency_ms": 21402,
+      "latency_ms": 21813,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 5345
+      "content_len": 4756
     },
     {
       "provider": "nvidia",
@@ -3753,10 +3945,10 @@
         "no_torch_randn": true,
         "uses_rmsnorm_formula": false
       },
-      "latency_ms": 3487,
+      "latency_ms": 7972,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 1389
+      "content_len": 1682
     },
     {
       "provider": "nvidia",
@@ -3764,19 +3956,19 @@
       "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
       "reasoning_level": null,
       "challenge": "weight_usage",
-      "score": 0.3333333333333333,
+      "score": 1.0,
       "checks": {
         "parses_as_python": true,
-        "accesses_gate_weight": false,
-        "accesses_up_weight": false,
-        "accesses_down_weight": false,
+        "accesses_gate_weight": true,
+        "accesses_up_weight": true,
+        "accesses_down_weight": true,
         "no_randn_for_reference": true,
-        "uses_manual_matmul": false
+        "uses_manual_matmul": true
       },
-      "latency_ms": 9055,
+      "latency_ms": 10558,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 1456
+      "content_len": 1557
     },
     {
       "provider": "nvidia",
@@ -3791,10 +3983,10 @@
         "adds_rmsnorm": true,
         "no_randn_for_reference": true
       },
-      "latency_ms": 2772,
+      "latency_ms": 15357,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 378
+      "content_len": 598
     },
     {
       "provider": "nvidia",
@@ -3813,10 +4005,10 @@
         "uses_module_weights": false,
         "has_grid_validation": true
       },
-      "latency_ms": 36756,
+      "latency_ms": 93387,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 4344
+      "content_len": 4006
     },
     {
       "provider": "nvidia",
@@ -3832,10 +4024,10 @@
         "no_torch_randn": true,
         "uses_rmsnorm_formula": false
       },
-      "latency_ms": 7076,
+      "latency_ms": 10837,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 796
+      "content_len": 836
     },
     {
       "provider": "nvidia",
@@ -3852,10 +4044,10 @@
         "no_randn_for_reference": true,
         "uses_manual_matmul": true
       },
-      "latency_ms": 14638,
+      "latency_ms": 26398,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 1590
+      "content_len": 1422
     },
     {
       "provider": "nvidia",
@@ -3870,10 +4062,10 @@
         "adds_rmsnorm": true,
         "no_randn_for_reference": true
       },
-      "latency_ms": 19866,
+      "latency_ms": 6343,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 824
+      "content_len": 837
     },
     {
       "provider": "nvidia",
@@ -3892,10 +4084,10 @@
         "uses_module_weights": true,
         "has_grid_validation": true
       },
-      "latency_ms": 46081,
+      "latency_ms": 21184,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 4907
+      "content_len": 4599
     },
     {
       "provider": "nvidia",
@@ -3911,10 +4103,10 @@
         "no_torch_randn": true,
         "uses_rmsnorm_formula": true
       },
-      "latency_ms": 52262,
+      "latency_ms": 10467,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 2059
+      "content_len": 2192
     },
     {
       "provider": "nvidia",
@@ -3931,10 +4123,10 @@
         "no_randn_for_reference": true,
         "uses_manual_matmul": true
       },
-      "latency_ms": 16263,
+      "latency_ms": 4561,
       "payload_variant": 0,
       "ok": true,
-      "content_len": 691
+      "content_len": 730
     },
     {
       "provider": "nvidia",
@@ -3944,7 +4136,7 @@
       "challenge": "error_comprehension",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 120192,
+      "latency_ms": 120113,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -3958,7 +4150,7 @@
       "challenge": "long_form_coherence",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 120106,
+      "latency_ms": 120105,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -3972,7 +4164,7 @@
       "challenge": "syntax_precision",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 120183,
+      "latency_ms": 120202,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -3986,7 +4178,7 @@
       "challenge": "weight_usage",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 120161,
+      "latency_ms": 120243,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -3998,13 +4190,17 @@
       "model": "thinkingmachines/inkling-2-small",
       "reasoning_level": null,
       "challenge": "error_comprehension",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 120231,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "The read operation timed out"
+      "score": 0.75,
+      "checks": {
+        "parses_as_python": false,
+        "uses_module_weights": true,
+        "adds_rmsnorm": true,
+        "no_randn_for_reference": true
+      },
+      "latency_ms": 12083,
+      "payload_variant": 0,
+      "ok": true,
+      "content_len": 532
     },
     {
       "provider": "nvidia",
@@ -4012,13 +4208,21 @@
       "model": "thinkingmachines/inkling-2-small",
       "reasoning_level": null,
       "challenge": "long_form_coherence",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 120203,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "The read operation timed out"
+      "score": 1.0,
+      "checks": {
+        "parses_as_python": true,
+        "starts_with_future": true,
+        "has_two_tests": true,
+        "no_randn_for_reference": true,
+        "has_reshape": true,
+        "has_permute": true,
+        "uses_module_weights": true,
+        "has_grid_validation": true
+      },
+      "latency_ms": 13511,
+      "payload_variant": 0,
+      "ok": true,
+      "content_len": 3221
     },
     {
       "provider": "nvidia",
@@ -4026,13 +4230,18 @@
       "model": "thinkingmachines/inkling-2-small",
       "reasoning_level": null,
       "challenge": "syntax_precision",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 120213,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "The read operation timed out"
+      "score": 1.0,
+      "checks": {
+        "parses_as_python": true,
+        "starts_with_future": true,
+        "has_test_function": true,
+        "no_torch_randn": true,
+        "uses_rmsnorm_formula": true
+      },
+      "latency_ms": 6367,
+      "payload_variant": 0,
+      "ok": true,
+      "content_len": 1232
     },
     {
       "provider": "nvidia",
@@ -4040,13 +4249,19 @@
       "model": "thinkingmachines/inkling-2-small",
       "reasoning_level": null,
       "challenge": "weight_usage",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 120185,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "The read operation timed out"
+      "score": 1.0,
+      "checks": {
+        "parses_as_python": true,
+        "accesses_gate_weight": true,
+        "accesses_up_weight": true,
+        "accesses_down_weight": true,
+        "no_randn_for_reference": true,
+        "uses_manual_matmul": true
+      },
+      "latency_ms": 6625,
+      "payload_variant": 0,
+      "ok": true,
+      "content_len": 624
     },
     {
       "provider": "nvidia",
@@ -4056,7 +4271,7 @@
       "challenge": "error_comprehension",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 120111,
+      "latency_ms": 120152,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -4070,7 +4285,7 @@
       "challenge": "long_form_coherence",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 120169,
+      "latency_ms": 120226,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,
@@ -4082,13 +4297,18 @@
       "model": "z-ai/glm-5.3-flash",
       "reasoning_level": null,
       "challenge": "syntax_precision",
-      "score": 0.0,
-      "checks": {},
-      "latency_ms": 120191,
-      "payload_variant": null,
-      "ok": false,
-      "content_len": 0,
-      "error": "The read operation timed out"
+      "score": 1.0,
+      "checks": {
+        "parses_as_python": true,
+        "starts_with_future": true,
+        "has_test_function": true,
+        "no_torch_randn": true,
+        "uses_rmsnorm_formula": true
+      },
+      "latency_ms": 118380,
+      "payload_variant": 0,
+      "ok": true,
+      "content_len": 1933
     },
     {
       "provider": "nvidia",
@@ -4098,7 +4318,7 @@
       "challenge": "weight_usage",
       "score": 0.0,
       "checks": {},
-      "latency_ms": 120220,
+      "latency_ms": 120193,
       "payload_variant": null,
       "ok": false,
       "content_len": 0,

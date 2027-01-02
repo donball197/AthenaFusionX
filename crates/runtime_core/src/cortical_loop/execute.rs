@@ -175,8 +175,25 @@ impl CorticalLoop {
         session: &mut EpistemicSession,
         action: &AgentAction,
     ) -> bool {
+        let forced_patch_repair_target = if !session.contract.read_only {
+            match action {
+                AgentAction::PatchFunction { path, .. }
+                | AgentAction::ReplaceLines { path, .. }
+                | AgentAction::DiffPatch { path, .. } => {
+                    !crate::cortical::halt_claims::is_report_artifact(path)
+                        && crate::cortical::recovery::patch_phase_forced_for_path(
+                            &session.local_evidence,
+                            path,
+                        )
+                }
+                _ => false,
+            }
+        } else {
+            false
+        };
         let non_mutation_write_blocked = !session.contract.is_mutation_task
             && session.contract.required_artifact_paths.is_empty()
+            && !forced_patch_repair_target
             && matches!(
                 action,
                 AgentAction::WriteFile { .. }
